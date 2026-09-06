@@ -13,5 +13,8 @@ const { View } = require('react-native');
 
 const Map = ({ children, ...props }) => React.createElement(View, props, children);
 const Camera = () => null;
+const GeoJSONSource = ({ children }) => React.createElement(View, null, children);
+const Layer = () => null;
+const Marker = ({ children }) => React.createElement(View, null, children);
 
-module.exports = { Map, Camera };
+module.exports = { Map, Camera, GeoJSONSource, Layer, Marker };
