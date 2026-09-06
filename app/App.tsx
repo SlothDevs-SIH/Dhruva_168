@@ -1,13 +1,18 @@
 /**
  * DHRUVA — prototype app shell.
  *
- * Day 1 target (see PROTOTYPE_PLAN.md): map renders, raw sensor streams
- * flow into JS, AND the orientation + fusion filters run live with GPS
- * speed standing in for the trained model's velocity observation (Day 2's
- * job, per the Integration Engineer's task, is swapping that placeholder
- * for the real TFLite model output). The fused local x/y/heading/
- * uncertainty are shown numerically in the HUD; reprojecting them onto the
- * map as their own marker is Day 2 scope, not done here.
+ * Day 1 (done): map renders, raw sensor streams flow into JS, orientation +
+ * fusion filters run live with GPS speed standing in for the trained
+ * model's velocity observation.
+ *
+ * Day 2 (this file, now): the placeholder is gone. The trained CNN-LSTM
+ * speed model (ml/speed_model.tflite) runs live on-device via
+ * src/fusion/speedModel.ts, and its output is what the fusion filter's
+ * velocity observation actually is — this is the single highest-risk
+ * integration step flagged in PROTOTYPE_PLAN.md. Reprojecting the fused
+ * position onto the map as its own marker (rather than just the numeric
+ * HUD) is still open — offline MBTiles + a real marker layer is the
+ * Systems/Infra + Mobile App Engineer's next piece, not this file's job.
  *
  * @format
  */
@@ -30,12 +35,15 @@ import {
   accelerometer,
   gyroscope,
   magnetometer,
+  gravity,
   setUpdateIntervalForType,
   SensorTypes,
 } from 'react-native-sensors';
 import Geolocation from '@react-native-community/geolocation';
 import { OrientationFilter } from './src/fusion/orientation';
 import { SimpleFusionFilter, FusionState } from './src/fusion/kalmanFilter';
+import { loadSpeedModel, SpeedModel } from './src/fusion/speedModel';
+import type { TensorflowModel } from 'react-native-fast-tflite';
 
 // TARGET_UPDATE_HZ matches the problem statement's 10Hz mobile update rate
 // (see DHRUVA_PROJECT_CONTEXT.md "Mandated benchmarks").
@@ -45,6 +53,7 @@ const UPDATE_INTERVAL_MS = 1000 / TARGET_UPDATE_HZ;
 setUpdateIntervalForType(SensorTypes.accelerometer, UPDATE_INTERVAL_MS);
 setUpdateIntervalForType(SensorTypes.gyroscope, UPDATE_INTERVAL_MS);
 setUpdateIntervalForType(SensorTypes.magnetometer, UPDATE_INTERVAL_MS);
+setUpdateIntervalForType(SensorTypes.gravity, UPDATE_INTERVAL_MS);
 
 // PLACEHOLDER map style — MapLibre's public demo tiles, used only so the
 // map renders during scaffolding. This makes a live network call, which
@@ -114,18 +123,22 @@ function SensorHud() {
   const [fused, setFused] = useState<FusionState | null>(null);
   const [headingDeg, setHeadingDeg] = useState<number | null>(null);
   const [uncertaintyM, setUncertaintyM] = useState<number | null>(null);
+  const [modelStatus, setModelStatus] = useState('loading…');
+  const [modelVelocityKmh, setModelVelocityKmh] = useState<number | null>(null);
 
   // Latest raw readings, kept in refs (not state) so the 10Hz fusion tick
   // always reads the freshest value without re-subscribing every render.
   const latestAccel = useRef<Vector3 | null>(null);
   const latestGyro = useRef<Vector3 | null>(null);
   const latestMag = useRef<Vector3 | null>(null);
+  const latestGrav = useRef<Vector3 | null>(null);
   const latestGpsSpeedMs = useRef<number | null>(null);
   const originRef = useRef<{ lat: number; lon: number } | null>(null);
   const lastTickMsRef = useRef<number | null>(null);
 
   const orientationFilterRef = useRef<OrientationFilter | undefined>(undefined);
   const fusionFilterRef = useRef<SimpleFusionFilter | undefined>(undefined);
+  const speedModelRef = useRef<SpeedModel | undefined>(undefined);
   if (!orientationFilterRef.current) {
     orientationFilterRef.current = new OrientationFilter(TARGET_UPDATE_HZ);
   }
@@ -153,6 +166,24 @@ function SensorHud() {
       setMag(v);
       maybeLog('mag', v);
     });
+    const gravSub = gravity.subscribe(v => {
+      latestGrav.current = v;
+      maybeLog('grav', v);
+    });
+
+    let cancelled = false;
+    loadSpeedModel()
+      .then((model: TensorflowModel) => {
+        if (cancelled) {
+          return;
+        }
+        speedModelRef.current = new SpeedModel(model);
+        setModelStatus('loaded, filling window…');
+      })
+      .catch((err: Error) => {
+        console.log('[speedModel] failed to load:', err.message);
+        setModelStatus(`load failed: ${err.message}`);
+      });
 
     function maybeLog(label: string, v: Vector3) {
       const now = Date.now();
@@ -188,14 +219,35 @@ function SensorHud() {
 
       fusionFilterRef.current!.predict(headingRad, dt);
 
-      // PLACEHOLDER velocity observation: raw GPS speed stands in for the
-      // trained CNN-LSTM speed model's output until the Integration
-      // Engineer wires the real TFLite model in (Day 2). Using 0 when GPS
-      // speed is unavailable is intentional — it's what "no velocity
-      // observation this tick" looks like for this stub, not a real
-      // dead-reckoning speed estimate.
-      const placeholderSpeedMs = latestGpsSpeedMs.current ?? 0;
-      fusionFilterRef.current!.updateVelocityObservation(placeholderSpeedMs, 4.0);
+      // Real velocity observation from the trained speed model — replaces
+      // the Day 1 GPS-speed placeholder. Per DHRUVA_PROJECT_CONTEXT.md's
+      // communication rules ("say velocity observation, not speed
+      // prediction"): this enters the filter as a measurement with its own
+      // noise, not written directly into state.
+      const model = speedModelRef.current;
+      if (model && latestGrav.current) {
+        model.pushSample({
+          accelX: latestAccel.current.x, accelY: latestAccel.current.y, accelZ: latestAccel.current.z,
+          gravX: latestGrav.current.x, gravY: latestGrav.current.y, gravZ: latestGrav.current.z,
+          gyroX: latestGyro.current.x, gyroY: latestGyro.current.y, gyroZ: latestGyro.current.z,
+        });
+        const predictedMs = model.predictVelocityMs();
+        if (predictedMs != null) {
+          setModelStatus('running');
+          setModelVelocityKmh(predictedMs * 3.6);
+          // Measurement noise: fixed for now, not learned — the "adaptive
+          // noise network" from the full architecture (Stage 3) is a
+          // documented v1 simplification, same as the GNSS trust weighting
+          // (see dhruva_prototype_showcase.html's component inventory).
+          fusionFilterRef.current!.updateVelocityObservation(predictedMs, 4.0);
+        }
+      } else if (!model) {
+        // Model still loading — fall back to raw GPS speed (or 0 with no
+        // fix yet) so the fusion loop has *something* rather than stalling
+        // entirely during the async load window at app startup.
+        const fallbackSpeedMs = latestGpsSpeedMs.current ?? 0;
+        fusionFilterRef.current!.updateVelocityObservation(fallbackSpeedMs, 4.0);
+      }
 
       setFused(fusionFilterRef.current!.getState());
       setUncertaintyM(fusionFilterRef.current!.getPositionUncertaintyMetres());
@@ -238,9 +290,11 @@ function SensorHud() {
     });
 
     return () => {
+      cancelled = true;
       accelSub.unsubscribe();
       gyroSub.unsubscribe();
       magSub.unsubscribe();
+      gravSub.unsubscribe();
       clearInterval(tickInterval);
       if (watchId != null) {
         Geolocation.clearWatch(watchId);
@@ -250,7 +304,7 @@ function SensorHud() {
 
   return (
     <View style={styles.hud} pointerEvents="none">
-      <Text style={styles.hudTitle}>DHRUVA — sensor + fusion plumbing check</Text>
+      <Text style={styles.hudTitle}>DHRUVA — live speed model + fusion</Text>
       <HudRow label="accel (m/s²)" v={accel} />
       <HudRow label="gyro (rad/s)" v={gyro} />
       <HudRow label="mag (μT)" v={mag} />
@@ -261,13 +315,17 @@ function SensorHud() {
           : ''}
       </Text>
       <Text style={[styles.hudLine, styles.hudDivider]}>
+        speed model [{modelStatus}]{' '}
+        {modelVelocityKmh != null ? `${modelVelocityKmh.toFixed(1)} km/h` : ''}
+      </Text>
+      <Text style={styles.hudLine}>
         heading: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'}
       </Text>
       <Text style={styles.hudLine}>
         fused x,y: {fused ? `${fused.x.toFixed(1)}m, ${fused.y.toFixed(1)}m` : '—'}
       </Text>
       <Text style={styles.hudLine}>
-        fused v: {fused ? `${(fused.v * 3.6).toFixed(1)} km/h (placeholder input)` : '—'}
+        fused v: {fused ? `${(fused.v * 3.6).toFixed(1)} km/h` : '—'}
       </Text>
       <Text style={styles.hudLine}>
         confidence radius: {uncertaintyM != null ? `${uncertaintyM.toFixed(1)}m` : '—'}

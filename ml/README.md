@@ -46,6 +46,38 @@ what this project actually uses, a few GB instead of the full 30-40GB set.)
   the project context doc: naive double-integrated dead reckoning plotted
   against the true GPS track for one file. Run this first, on any one
   synchronised file pair, to get a number and a plot before any model exists.
+- `train_speed_model.py` — trains the CNN-LSTM speed model and exports it to
+  `speed_model.tflite`. See the "Speed model" section below for real timing
+  and result numbers.
+- `edge_engine.py` — the standalone edge-deployable engine deliverable: runs
+  the same trained TFLite model on an IMU CSV with no phone, no Android
+  runtime, no app involved at all. See its own section below.
+
+## Edge-deployable engine (Sept 5)
+
+```
+python edge_engine.py "<path to an S-*.csv>" [--max-seconds N]
+```
+
+Confirmed working on real data: loads `speed_model.tflite`, runs windowed
+inference (window 100 @ stride 10 — denser than training's stride 50,
+since inference wants a velocity roughly every sample rather than every
+half-window), then does heading-only dead reckoning using the *model's*
+velocity instead of double-integrated acceleration. Produces a two-panel
+plot: position vs true GPS, and the raw velocity output over time.
+
+Real result on `S-M.csv`'s first session (44,226 rows after the session-
+reset split): **47.8% drift**, vastly better than the naive baseline's
+10,978% on the same file, and an honest, expected result — no map-matching
+or GNSS fusion is applied here, so it's not meant to hit the <10% target on
+its own. That's what stages 3-4 of the full architecture are for; this
+script's job is proving the model runs standalone, not replacing the app's
+fusion filter.
+
+Runs on any machine with `tensorflow` installed (already a project
+dependency) — falls back to the lighter `tflite-runtime` package if
+`tensorflow` isn't available, which is the more realistic choice for an
+actual resource-constrained edge target.
 
 ## Scope decision: synchronised tree only
 

@@ -14,10 +14,12 @@ module.exports = {
   accelerometer: neverFiringSensor,
   gyroscope: neverFiringSensor,
   magnetometer: neverFiringSensor,
+  gravity: neverFiringSensor,
   setUpdateIntervalForType: () => {},
   SensorTypes: {
     accelerometer: 'accelerometer',
     gyroscope: 'gyroscope',
     magnetometer: 'magnetometer',
+    gravity: 'gravity',
   },
 };

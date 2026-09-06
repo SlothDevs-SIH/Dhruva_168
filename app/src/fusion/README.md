@@ -46,13 +46,26 @@ regardless of whether a GPS fix has ever arrived — there's no branch on GPS
 availability in the predict path. That's the whole point, not an
 implementation detail.
 
-## What's still a placeholder (Day 2 work, not this file)
+## Day 2 update: the placeholder is gone
 
-`App.tsx` currently feeds raw GPS speed into `updateVelocityObservation()`
-as a stand-in for the trained CNN-LSTM speed model's output. The Integration
-Engineer's job is swapping that placeholder for the real TFLite model
-(`ml/speed_model.tflite`) once it's wired into the app — see
-`dhruva_team_structure.html` role 5.
+`speedModel.ts` now runs the real trained CNN-LSTM (`ml/speed_model.tflite`,
+bundled at `src/assets/speed_model.tflite`) live on-device via
+`react-native-fast-tflite` (Nitro-modules based — requires New Architecture,
+already on in this project). `App.tsx` feeds it a rolling 100-sample window
+of accel/gravity/gyro at 10Hz and uses its output as the fusion filter's
+velocity observation, falling back to raw GPS speed only while the model is
+still loading at app startup.
+
+Confirmed the exported model's actual I/O shape before wiring the TS side
+to it — input `[1, 100, 9]` float32, output `[1, 1]` float32, both
+unquantized despite `Optimize.DEFAULT` (that flag only compressed weights,
+given no representative dataset was provided) — so `speedModel.ts` reads
+and writes plain `Float32Array`s with no dequantization step needed.
+
+See `speedModel.ts`'s header comment for the exact input channel order and
+the carried-forward assumption about gyro axis semantics (same unverified
+Yaw/Pitch/Roll-vs-X/Y/Z question already flagged in `ml/schema.py` and
+`ml/README.md` — not resolved here, just inherited consistently).
 
 ## What's honestly missing, not hidden
 
