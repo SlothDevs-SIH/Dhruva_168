@@ -37,9 +37,15 @@
 // driving data showed 1s was enough to tell "genuinely still" apart from
 // "brief pause at a red light" without lagging real stop-start motion.
 export const STATIONARY_CHECK_SAMPLES = 10;
+<<<<<<< HEAD
 export const STATIONARY_DYNAMIC_ACCEL_THRESHOLD = 0.85; // m/s^2 — dynamic linear motion threshold (gravity removed per-axis)
 export const STATIONARY_ACCEL_STD_THRESHOLD = 1.1; // m/s^2 — vibration/shake threshold
 export const STATIONARY_GYRO_MEAN_THRESHOLD = 0.40; // rad/s — rotation threshold
+=======
+export const STATIONARY_DYNAMIC_ACCEL_THRESHOLD = 1.25; // m/s^2 — dynamic linear motion threshold (ignoring gravity tilt and hand tremor)
+export const STATIONARY_ACCEL_STD_THRESHOLD = 1.85; // m/s^2 — vibration/shake threshold (filters tapping screen and desk bumps)
+export const STATIONARY_GYRO_MEAN_THRESHOLD = 0.75; // rad/s — rotation threshold (filters hand tilt and compass alignment movements)
+>>>>>>> 12963f1 (feat: implement sensor fusion pipeline and unscented Kalman filter for real-time localization)
 
 /**
  * `rows` are in [accelX,Y,Z, gravX,Y,Z, gyroX,Y,Z] column order — the same

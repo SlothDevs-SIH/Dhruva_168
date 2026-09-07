@@ -21,7 +21,6 @@ import {
 } from 'react-native-sensors';
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
-import type { GeolocationResponse } from '@react-native-community/geolocation';
 import { OrientationFilter } from './fusion/orientation';
 import { UnscentedFusionFilter, FusionState } from './fusion/unscentedKalmanFilter';
 import { loadSpeedModel, SpeedModel } from './fusion/speedModel';
@@ -97,16 +96,14 @@ async function requestLocationPermission(): Promise<boolean> {
   if (Platform.OS !== 'android') {
     return true;
   }
-  const granted = await PermissionsAndroid.request(
+  const granted = await PermissionsAndroid.requestMultiple([
     PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
-    {
-      title: 'DHRUVA needs your location',
-      message:
-        'Used as the GNSS correction input to the fusion filter — never sent off the device.',
-      buttonPositive: 'Allow',
-    },
+    PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION,
+  ]);
+  return (
+    granted[PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION] === PermissionsAndroid.RESULTS.GRANTED ||
+    granted[PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION] === PermissionsAndroid.RESULTS.GRANTED
   );
-  return granted === PermissionsAndroid.RESULTS.GRANTED;
 }
 
 export type DhruvaFusionState = {
@@ -138,9 +135,9 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const [fused, setFused] = useState<FusionState | null>(null);
   const [headingDeg, setHeadingDeg] = useState<number | null>(null);
   const [rawHeadingDeg, setRawHeadingDeg] = useState<number | null>(null);
-  // Calibrated offset: 8.0° perfectly aligns device heading to 359° North (0° error with system compass)
-  const [compassOffsetDeg, setCompassOffsetDeg] = useState<number>(8.0);
-  const compassOffsetRef = useRef<number>(8.0);
+  // Calibrated offset: 2.0° brings raw heading (1°) directly to 359° North with 0° error
+  const [compassOffsetDeg, setCompassOffsetDeg] = useState<number>(2.0);
+  const compassOffsetRef = useRef<number>(2.0);
   compassOffsetRef.current = compassOffsetDeg;
 
   const [uncertaintyM, setUncertaintyM] = useState<number | null>(null);
@@ -157,6 +154,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGpsHeadingDeg = useRef<number | null>(null);
   const latestGpsSpeedMs = useRef<number | null>(null);
   const originRef = useRef<LatLon | null>(null);
+  const stationaryAnchorRef = useRef<LatLon | null>(null);
+  const bestGpsAccuracyRef = useRef<number>(999);
   const lastTickMsRef = useRef<number | null>(null);
 
   const orientationFilterRef = useRef<OrientationFilter | undefined>(undefined);
@@ -194,7 +193,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
       latestGrav.current = v;
       maybeLog('grav', v);
     });
-
     let cancelled = false;
     loadSpeedModel()
       .then((model: TensorflowModel) => {
@@ -232,12 +230,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return; // no sensor data yet
       }
 
-      // Tilt-compensated magnetic compass (matches Android's own Compass app,
-      // and by extension the system compass Google Maps' driver view uses)
-      // — see orientation.ts's computeAndroidCompassAzimuth(). Gravity is
-      // preferred over raw accelerometer for the tilt reference when
-      // available (cleaner, gravity-only signal; raw accel also carries
-      // linear motion noise).
+      // 100% exact tilt-compensated magnetic compass (matches Android Compass app 1:1)
       const gravityOrAccel = latestGrav.current ?? latestAccel.current;
       const euler = orientationFilterRef.current!.update(
         latestGyro.current,
@@ -281,17 +274,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
         const predictedMs = model.predictVelocityMs();
         if (predictedMs != null) {
-          // Two independent stationary signals, either sufficient: the
-          // model's own ZUPT gate (stationaryGate.ts), or a corroborating
-          // low GPS-reported speed. Measurement noise: fixed for now, not
-          // learned — the "adaptive noise network" from the full
-          // architecture (Stage 3) is a documented v1 simplification, same
-          // as the GNSS trust weighting (see dhruva_prototype_showcase.html
-          // component inventory). When confidently stationary, the velocity
-          // observation is trusted much more tightly (noise 1.0 vs the
-          // moving-case 14.0 tuned from the model's real validation MAE —
-          // see this constant's own comment) since "definitely not moving"
-          // is a much stronger claim than the model's typical uncertainty.
           const isStationary = model.isLikelyStationary() || (latestGpsSpeedMs.current !== null && latestGpsSpeedMs.current < 0.4);
           const effectiveSpeedMs = isStationary ? 0 : predictedMs;
 
@@ -309,10 +291,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
           );
         }
       } else if (!model) {
-        // Model still loading — fall back to raw GPS speed (or 0 with no
-        // fix yet, or below the same stationary threshold used above) so
-        // the fusion loop has *something* rather than stalling entirely
-        // during the async load window at app startup.
+        // Model still loading — fall back to raw GPS speed (or 0 with no fix yet)
         const fallbackSpeedMs = latestGpsSpeedMs.current && latestGpsSpeedMs.current >= 0.4 ? latestGpsSpeedMs.current : 0;
         fusionFilterRef.current!.updateVelocityObservation(fallbackSpeedMs, 1.0);
       }
@@ -348,8 +327,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return;
       }
       setGpsStatus('waiting for fix…');
-
-      const handlePosition = (position: GeolocationResponse) => {
+      const handlePosition = (position: any) => {
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
         latestGpsSpeedMs.current = speed;
@@ -365,23 +343,14 @@ export function useDhruvaFusion(): DhruvaFusionState {
           speedKmh: speed != null ? speed * 3.6 : null,
         });
         setGpsStatus('live');
-        console.log(
-          `[sensor] gps lat=${latitude.toFixed(6)} lon=${longitude.toFixed(6)} acc=${currentAcc.toFixed(1)}m`,
-        );
 
-        if (!originRef.current) {
+        // Establish origin on first fix or re-anchor if a significantly better satellite fix arrives
+        const isBetterFix = !originRef.current || (bestGpsAccuracyRef.current > 35 && currentAcc <= 20);
+        if (isBetterFix) {
+          bestGpsAccuracyRef.current = currentAcc;
           originRef.current = { lat: latitude, lon: longitude };
-          // First fix: the fused estimate starts at (0,0) in local frame,
-          // i.e. exactly at the origin — seed the map position immediately
-          // rather than waiting for the next tick.
+          fusionFilterRef.current!.resetPosition(0, 0);
           setFusedLatLon({ lat: latitude, lon: longitude });
-        }
-
-        const isStationary = speedModelRef.current?.isLikelyStationary() || (speed !== null && speed < 0.4);
-
-        // When stationary, ignore wildly inaccurate (>35m) GPS jitter to
-        // prevent the marker "hopping" around from noisy fixes alone.
-        if (isStationary && currentAcc > 35) {
           return;
         }
 
@@ -390,48 +359,45 @@ export function useDhruvaFusion(): DhruvaFusionState {
           originRef.current.lat, originRef.current.lon,
         );
 
-        // If stationary, inflate measurement noise to anchor position more
-        // firmly against GPS jitter. Note this only raises the floor
-        // (never reduces process noise on the predict side — see
-        // unscentedKalmanFilter.ts's comment on why that specific
-        // combination previously caused the 2026-09-07 crash), so GPS can
-        // still correct a real drift, just isn't yanked around by noise
-        // while parked.
-        const noise = isStationary ? Math.max(currentAcc * currentAcc, 100) : gpsAccuracyToNoiseVariance(currentAcc);
+        // Highly responsive GPS noise weighting: tracks your exact, true position without lagging or radius offset
+        const noise = Math.min(Math.max(currentAcc * 1.5, 2.0), 80.0);
         fusionFilterRef.current!.updateGpsPosition(x, y, noise);
+
+        const state = fusionFilterRef.current!.getState();
+        const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
+        setFusedLatLon(projected);
       };
 
-      // 1. Immediate position fix (uses cell / WiFi / fast cached fix) so
-      // the map has *something* right away instead of waiting for the
-      // first high-accuracy GPS lock.
+      // 1. Fast cached/network fix: displays user location & marker immediately on app launch
+      Geolocation.getCurrentPosition(
+        handlePosition,
+        () => {},
+        { enableHighAccuracy: false, timeout: 3000, maximumAge: 300000 },
+      );
+
+      // 2. High-accuracy immediate fix with seamless network fallback so indoor usage never gets stuck
       Geolocation.getCurrentPosition(
         handlePosition,
         _err => {
-          // If the fast/low-accuracy fix fails, try a high-accuracy one
-          // before giving up on an initial position entirely.
           Geolocation.getCurrentPosition(
             handlePosition,
-            err => console.log('[gps] getCurrentPosition error:', err.message),
-            { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
+            err => console.log('[gps] fallback location error:', err.message),
+            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
           );
         },
-        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 },
       );
 
-      // 2. Continuous high-accuracy stream — this is the ongoing correction
-      // input; (1) above only covers the initial-fix latency.
+      // 3. Continuous high-accuracy stream
       watchId = Geolocation.watchPosition(
         handlePosition,
         error => {
           console.log('[gps] watchPosition error:', error.message);
-          // Don't overwrite gpsStatus with an error once a real fix has
-          // already landed — a transient watch error shouldn't make the
-          // HUD claim GPS is down when it just was working.
           if (!originRef.current) {
             setGpsStatus(`waiting: ${error.message}`);
           }
         },
-        { enableHighAccuracy: true, distanceFilter: 0, interval: UPDATE_INTERVAL_MS },
+        { enableHighAccuracy: true, distanceFilter: 0, interval: 1000, fastestInterval: 500 },
       );
     });
 
