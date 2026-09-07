@@ -333,7 +333,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
         ? Math.max(latestGpsAccuracyM.current, 3.0)
         : filterUncertainty;
       setUncertaintyM(effectiveUncertainty);
-      setGnssAgeSec(lastGpsFixTimeMs.current === 0 ? null : gpsAgeSec);
+      const ageSec = lastGpsFixTimeMs.current > 0 ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
+      setGnssAgeSec(ageSec);
 
       if (originRef.current) {
         const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
