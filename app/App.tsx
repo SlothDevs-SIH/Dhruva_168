@@ -9,19 +9,37 @@
  * (ml/speed_model.tflite) runs live on-device via src/fusion/speedModel.ts,
  * feeding the fusion filter's velocity observation directly.
  *
- * Day 2b (this file, now): the fused position is wired onto the map as an
- * actual marker, with a real geographic confidence circle (a GeoJSON
- * polygon sized in true metres from the filter's own covariance, not a
- * fixed-size screen icon) — see dhruva_explained.html section 10 on why
- * this circle is "more honest than Google Maps' confident dot." The camera
- * follows the marker. Offline MBTiles replacing the live-network demo
- * style is still the Systems/Infra Engineer's open item, not this file's.
+ * Day 2b: the fused position is wired onto the map as an actual marker,
+ * with a real geographic confidence circle (a GeoJSON polygon sized in
+ * true metres from the filter's own covariance, not a fixed-size screen
+ * icon) — see dhruva_explained.html section 10 on why this circle is
+ * "more honest than Google Maps' confident dot." The camera follows the
+ * marker.
+ *
+ * Day 2c: the "zero network calls during navigation" claim gets a real
+ * mechanism, not just a placeholder-map disclaimer. src/offline/offlinePack.ts
+ * wraps MapLibre's built-in OfflineManager to pre-download the map tiles
+ * for an area while online, so the app keeps rendering with the phone in
+ * airplane mode afterward. See MAP_STYLE_URL below for the tile source
+ * itself (OpenFreeMap, not MapLibre's own demo tiles — that switch is what
+ * fixed a real native crash, see that constant's comment) — swapping the
+ * style is an orthogonal decision from the offline mechanism, which works
+ * the same regardless of which style backs it.
+ *
+ * Day 3 (this file, now): a zero-velocity-update gate
+ * (src/fusion/stationaryGate.ts) fixes a real on-device finding — the
+ * speed model reported ~22-24 km/h while the phone was genuinely
+ * stationary, a train/test distribution gap (IO-VNBD has no "not in a
+ * vehicle at all" examples), not a code bug. Also: this build is a release
+ * APK with the JS bundle embedded, not a debug build tethered to this
+ * laptop's Metro server — see PROTOTYPE_PLAN.md Day 3 for why that
+ * mattered urgently.
  *
  * @format
  */
 
 import React from 'react';
-import { Platform, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { Platform, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
@@ -40,15 +58,32 @@ import {
   GpsFix,
   LatLon,
 } from './src/useDhruvaFusion';
+import { useOfflineMapPack, OfflinePackUiState } from './src/offline/offlinePack';
 
-// PLACEHOLDER map style — MapLibre's public demo tiles, used only so the
-// map renders during scaffolding. This makes a live network call, which
-// contradicts the "zero network calls during navigation" thesis in
-// DHRUVA_PROJECT_CONTEXT.md — the Systems/Infra Engineer's offline MBTiles
-// extract replaces this before the real demo. Do not present this build
-// as the offline claim.
-const PLACEHOLDER_MAP_STYLE =
-  'https://demotiles.maplibre.org/style.json';
+// Map style / tile SOURCE — OpenFreeMap's free, no-API-key "liberty" style,
+// with real street-level vector detail. This is an orthogonal concern from
+// the OFFLINE MECHANISM in src/offline/offlinePack.ts: OfflineManager
+// pre-downloads tiles from *whatever* style URL is configured here, so
+// swapping this constant for a different production style later doesn't
+// change how offline works, just what map gets shown.
+//
+// NOT MapLibre's own demotiles.maplibre.org demo style, deliberately: that
+// style's glyphs are hosted on demotiles.maplibre.org itself, which hits a
+// confirmed, currently-open upstream bug in MapLibre Native's offline-pack
+// code — the glyph URL's host matches the SDK's own hardcoded default
+// config, so OfflineManager.createPack's internal URL canonicalization
+// path (mbgl::util::mapbox::createTokenMap, src/mbgl/util/mapbox.cpp:84)
+// builds an invalid std::regex from the un-escaped {fontstack}/{range}
+// placeholders and the app SIGABRTs on the native DatabaseFileSource
+// thread — reproduced live on-device, confirmed against
+// https://github.com/maplibre/maplibre-native/issues/4403 (open as of
+// 2026-09-03, affects both iOS and Android via the shared C++ code). The
+// upstream-recommended workaround is exactly this: host glyphs (and by
+// extension, use a whole style) on any domain other than
+// demotiles.maplibre.org, which keeps execution off the buggy code path
+// entirely. Confirmed OpenFreeMap's glyphs are hosted at
+// tiles.openfreemap.org, not demotiles.maplibre.org.
+const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
 
 const DEFAULT_ZOOM = 17; // close enough that a single-digit-metre confidence circle is actually visible
 
@@ -133,10 +168,46 @@ function HudRow({ label, v }: { label: string; v: Vector3 | null }) {
   );
 }
 
+function offlinePackStatusLabel(state: OfflinePackUiState): string {
+  switch (state.phase) {
+    case 'idle':
+      return 'Download offline map area';
+    case 'downloading':
+      return `Downloading offline map… ${state.percentage.toFixed(0)}% (${state.tileCount} tiles)`;
+    case 'complete':
+      return `Offline map ready (${state.tileCount} tiles) — tap to redownload`;
+    case 'error':
+      return `Download failed: ${state.message} — tap to retry`;
+  }
+}
+
+function OfflinePackButton({
+  fusedLatLon,
+  gps,
+}: {
+  fusedLatLon: LatLon | null;
+  gps: GpsFix | null;
+}) {
+  const { state, download } = useOfflineMapPack(MAP_STYLE_URL);
+  const center = fusedLatLon ?? (gps ? { lat: gps.lat, lon: gps.lon } : null);
+
+  return (
+    <TouchableOpacity
+      style={styles.offlineButton}
+      disabled={!center || state.phase === 'downloading'}
+      onPress={() => center && download(center)}
+    >
+      <Text style={styles.offlineButtonText}>
+        {center ? offlinePackStatusLabel(state) : 'Waiting for a position fix before downloading…'}
+      </Text>
+    </TouchableOpacity>
+  );
+}
+
 function AppContent() {
   const insets = useSafeAreaInsets();
   const state = useDhruvaFusion();
-  const { fusedLatLon, uncertaintyM } = state;
+  const { fusedLatLon, uncertaintyM, gps } = state;
 
   const confidenceCircle = fusedLatLon
     ? makeConfidenceCirclePolygon(fusedLatLon, Math.max(uncertaintyM ?? 5, 2))
@@ -144,7 +215,7 @@ function AppContent() {
 
   return (
     <View style={styles.container}>
-      <MapLibreMap style={styles.map} mapStyle={PLACEHOLDER_MAP_STYLE}>
+      <MapLibreMap style={styles.map} mapStyle={MAP_STYLE_URL}>
         <MapLibreCamera
           center={fusedLatLon ? [fusedLatLon.lon, fusedLatLon.lat] : [0, 0]}
           zoom={DEFAULT_ZOOM}
@@ -174,6 +245,7 @@ function AppContent() {
       </MapLibreMap>
       <View style={[styles.hudContainer, { top: insets.top + 8 }]}>
         <SensorHud {...state} />
+        <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} />
       </View>
     </View>
   );
@@ -220,6 +292,18 @@ const styles = StyleSheet.create({
     fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo' }),
     fontSize: 12,
     marginBottom: 2,
+  },
+  offlineButton: {
+    marginTop: 8,
+    backgroundColor: 'rgba(29, 95, 168, 0.92)',
+    borderRadius: 10,
+    padding: 12,
+  },
+  offlineButtonText: {
+    color: '#fff',
+    fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo' }),
+    fontSize: 12,
+    textAlign: 'center',
   },
   hudDivider: {
     marginTop: 6,

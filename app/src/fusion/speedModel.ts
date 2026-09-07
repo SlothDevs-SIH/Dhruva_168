@@ -44,7 +44,35 @@
  * changing this file.
  */
 
-import { loadTensorflowModel, TensorflowModel } from 'react-native-fast-tflite';
+import { TensorflowModel } from 'react-native-fast-tflite';
+import type { TfliteModule } from 'react-native-fast-tflite/src/specs/Tflite.nitro';
+import { NitroModules } from 'react-native-nitro-modules';
+import { computeIsStationary } from './stationaryGate';
+import { SPEED_MODEL_BASE64 } from '../assets/speedModelData';
+
+const BASE64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** Dependency-free base64 -> ArrayBuffer decode. Hermes doesn't reliably
+ * provide atob/Buffer, so this avoids pulling in a polyfill just to decode
+ * a constant embedded at build time (see loadSpeedModel()'s doc comment). */
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const clean = base64.replace(/=+$/, '');
+  const byteLength = Math.floor((clean.length * 6) / 8);
+  const bytes = new Uint8Array(byteLength);
+  let bitBuffer = 0;
+  let bitCount = 0;
+  let byteIndex = 0;
+  for (let i = 0; i < clean.length; i++) {
+    const value = BASE64_CHARS.indexOf(clean[i]);
+    bitBuffer = (bitBuffer << 6) | value;
+    bitCount += 6;
+    if (bitCount >= 8) {
+      bitCount -= 8;
+      bytes[byteIndex++] = (bitBuffer >> bitCount) & 0xff;
+    }
+  }
+  return bytes.buffer;
+}
 
 export const SPEED_MODEL_WINDOW_SIZE = 100; // matches WINDOW_SIZE in ml/train_speed_model.py
 const N_CHANNELS = 9;
@@ -64,11 +92,36 @@ function isFiniteSample(s: SpeedModelSample): boolean {
 }
 
 /**
- * Loads speed_model.tflite from the app bundle. Call once at app startup;
- * the returned model is reused across the whole session by SpeedModel.
+ * Loads speed_model.tflite from an embedded base64 constant (src/assets/
+ * speedModelData.ts, generated from ml/speed_model.tflite) rather than via
+ * loadTensorflowModel(require(...)).
+ *
+ * Root cause of the switch (confirmed on-device, Sept 6/7, release build):
+ * loadTensorflowModel()'s require() path resolves the asset via RN's
+ * Image.resolveAssetSource(), then hands that URI to react-native-fast-tflite's
+ * native AssetLoader, which does a bare `URL(path).readBytes()` — i.e. it
+ * only ever handles real http(s)/file URLs. In a DEBUG build,
+ * resolveAssetSource() returns a real http://localhost:8081/... URL (Metro
+ * serves the asset), so it works. In a RELEASE build, Android packages a
+ * non-image asset like a raw resource, and resolveAssetSource() returns a
+ * bare resource name with no scheme at all (e.g. "src_assets_speed_model")
+ * — `URL(...)` throws MalformedURLException: no protocol. This is a real
+ * gap in the library for non-image bundled assets in release mode, not a
+ * config mistake on this app's side.
+ *
+ * Fix: skip the URL-based AssetLoader entirely. Decode the model's own
+ * bytes from a plain JS string constant (produced once via
+ * `Buffer.toString('base64')`, see the generation command in
+ * speedModelData.ts) and hand them straight to TfliteModule.createModel(),
+ * which is the same lower-level call loadTensorflowModel() itself ends
+ * with — just without the asset-resolution step that breaks in release.
+ * Works identically in debug and release since no Metro/asset-system
+ * involvement is needed at all.
  */
 export async function loadSpeedModel(): Promise<TensorflowModel> {
-  return loadTensorflowModel(require('../assets/speed_model.tflite') as number, []);
+  const tfliteModule = NitroModules.createHybridObject<TfliteModule>('TfliteModule');
+  const modelData = base64ToArrayBuffer(SPEED_MODEL_BASE64);
+  return tfliteModule.createModel(modelData, []) as unknown as TensorflowModel;
 }
 
 /**
@@ -108,6 +161,12 @@ export class SpeedModel {
     return this.rows.length >= SPEED_MODEL_WINDOW_SIZE;
   }
 
+  /** Zero-velocity update gate — see stationaryGate.ts for the full
+   * explanation of why this exists and what it's compensating for. */
+  isLikelyStationary(): boolean {
+    return computeIsStationary(this.rows);
+  }
+
   /**
    * Runs inference over the current window and returns predicted velocity
    * in m/s (converted from the model's trained km/h output — see
@@ -127,6 +186,12 @@ export class SpeedModel {
     if (!this.isReady()) {
       return null;
     }
+
+    if (this.isLikelyStationary()) {
+      this.lastGoodVelocityMs = 0;
+      return 0; // skips running the model entirely — see isLikelyStationary()'s doc comment
+    }
+
     const flat = new Float32Array(SPEED_MODEL_WINDOW_SIZE * N_CHANNELS);
     for (let t = 0; t < SPEED_MODEL_WINDOW_SIZE; t++) {
       const row = this.rows[t];

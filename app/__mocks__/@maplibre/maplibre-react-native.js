@@ -17,4 +17,9 @@ const GeoJSONSource = ({ children }) => React.createElement(View, null, children
 const Layer = () => null;
 const Marker = ({ children }) => React.createElement(View, null, children);
 
-module.exports = { Map, Camera, GeoJSONSource, Layer, Marker };
+const OfflineManager = {
+  createPack: () => Promise.resolve({ id: 'mock-pack' }),
+  deletePack: () => Promise.resolve(),
+};
+
+module.exports = { Map, Camera, GeoJSONSource, Layer, Marker, OfflineManager };

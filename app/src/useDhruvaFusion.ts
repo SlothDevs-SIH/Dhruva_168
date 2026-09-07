@@ -150,6 +150,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   // Throttled console logging so the JS thread isn't spammed at 10Hz*3
   // sensors — still enough to eyeball real values during Day 1 smoke tests.
   const lastLogRef = useRef(0);
+  const lastModelLogRef = useRef(0);
 
   useEffect(() => {
     const accelSub = accelerometer.subscribe(v => {
@@ -235,6 +236,12 @@ export function useDhruvaFusion(): DhruvaFusionState {
         if (predictedMs != null) {
           setModelStatus('running');
           setModelVelocityKmh(predictedMs * 3.6);
+          if (Date.now() - lastModelLogRef.current > 1000) {
+            console.log(
+              `[speedModel] v=${(predictedMs * 3.6).toFixed(1)}km/h stationary=${model.isLikelyStationary()}`,
+            );
+            lastModelLogRef.current = Date.now();
+          }
           // Measurement noise: fixed for now, not learned — the "adaptive
           // noise network" from the full architecture (Stage 3) is a
           // documented v1 simplification, same as the GNSS trust weighting
