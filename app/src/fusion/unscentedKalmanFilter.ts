@@ -215,15 +215,6 @@ export class UnscentedFusionFilter {
     if (!Number.isFinite(headingRad) || !Number.isFinite(dtSec) || dtSec < 0) {
       return;
     }
-<<<<<<< HEAD
-    const cosH = Math.cos(headingRad);
-    const sinH = Math.sin(headingRad);
-    const f = (s: StateVec): StateVec => [
-      s[0] + s[2] * cosH * dtSec,
-      s[1] + s[2] * sinH * dtSec,
-      s[2],
-    ];
-=======
     const sinH = Math.sin(headingRad);
     const cosH = Math.cos(headingRad);
     // In geographic ENU: x is East, y is North.
@@ -237,20 +228,11 @@ export class UnscentedFusionFilter {
         speed,
       ];
     };
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 
     const sigmas = sigmaPoints(this.state, this.P).map(f);
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
-<<<<<<< HEAD
-    const Q: Mat3 = [
-      [this.config.processNoisePosition * dtSec, 0, 0],
-      [0, this.config.processNoisePosition * dtSec, 0],
-      [0, 0, this.config.processNoiseVelocity * dtSec],
-    ];
-    this.state = mean;
-=======
     const isStationary = this.state[2] < 0.25;
     const posNoise = isStationary ? 0.05 : this.config.processNoisePosition;
 
@@ -260,7 +242,6 @@ export class UnscentedFusionFilter {
       [0, 0, this.config.processNoiseVelocity * dtSec],
     ];
     this.state = [mean[0], mean[1], mean[2] < 0.25 ? 0 : mean[2]];
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
     this.P = [
       [cov[0][0] + Q[0][0], cov[0][1], cov[0][2]],
       [cov[1][0], cov[1][1] + Q[1][1], cov[1][2]],
@@ -288,19 +269,12 @@ export class UnscentedFusionFilter {
     const K = Pxz.map(row => row[0] / Pzz); // 3x1
     const innovation = measuredV - zMean[0];
 
-<<<<<<< HEAD
-    const newState: StateVec = [
-      this.state[0] + K[0] * innovation,
-      this.state[1] + K[1] * innovation,
-      this.state[2] + K[2] * innovation,
-=======
     const finalV = measuredV === 0 ? 0 : Math.max(this.state[2] + K[2] * innovation, 0);
 
     const newState: StateVec = [
       this.state[0] + K[0] * innovation,
       this.state[1] + K[1] * innovation,
       finalV,
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
     ];
     const newP: Mat3 = this.P.map((row, a) =>
       row.map((val, b) => val - K[a] * Pzz * K[b]),

@@ -145,11 +145,6 @@ function SensorHud({
         {modelVelocityKmh != null ? `${modelVelocityKmh.toFixed(1)} km/h` : ''}
       </Text>
       <Text style={styles.hudLine}>
-<<<<<<< HEAD
-        heading: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'}
-      </Text>
-      <Text style={styles.hudLine}>
-=======
         calibrated compass: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'} (offset: {state.compassOffsetDeg?.toFixed(1) ?? 0}°)
       </Text>
       <Text style={styles.hudLine}>
@@ -186,7 +181,6 @@ function SensorHud({
         </TouchableOpacity>
       </View>
       <Text style={styles.hudLine}>
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
         fused x,y: {fused ? `${fused.x.toFixed(1)}m, ${fused.y.toFixed(1)}m` : '—'}
       </Text>
       <Text style={styles.hudLine}>
@@ -243,25 +237,19 @@ function OfflinePackButton({
   );
 }
 
-<<<<<<< HEAD
-function AppContent() {
-  const insets = useSafeAreaInsets();
-  const state = useDhruvaFusion();
-  const { fusedLatLon, uncertaintyM, gps } = state;
-=======
 function DirectionalPointer({
   headingDeg,
-  mapBearing,
+  mapBearing = 0,
 }: {
   headingDeg: number | null;
-  mapBearing: number;
+  mapBearing?: number;
 }) {
-  // Compensate for map rotation so pointer stays aligned with real road direction
+  // Arrow shows real-world heading relative to the rendered map:
+  // (headingDeg - mapBearing) keeps the arrow locked to true world direction (stationary on the map)
+  // regardless of how the user spins or rotates the map with two fingers.
   const effectiveRotation =
-    headingDeg != null
-      ? Math.round((headingDeg - mapBearing + 360) % 360)
-      : 0;
-  const rotationStr = `${effectiveRotation}deg`;
+    headingDeg != null ? (headingDeg - mapBearing + 360) % 360 : 0;
+  const rotationStr = `${Math.round(effectiveRotation)}deg`;
 
   return (
     <View style={styles.pointerContainer}>
@@ -403,7 +391,6 @@ function AppContent() {
       }
     }
   };
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 
   const confidenceCircle = fusedLatLon
     ? makeConfidenceCirclePolygon(fusedLatLon, Math.max(uncertaintyM ?? 5, 2))
@@ -411,20 +398,20 @@ function AppContent() {
 
   return (
     <View style={styles.container}>
-<<<<<<< HEAD
-      <MapLibreMap style={styles.map} mapStyle={MAP_STYLE_URL}>
-        <MapLibreCamera
-          center={fusedLatLon ? [fusedLatLon.lon, fusedLatLon.lat] : [0, 0]}
-          zoom={DEFAULT_ZOOM}
-          duration={300}
-=======
       <MapLibreMap
         style={styles.map}
         mapStyle={MAP_STYLE_URL}
         onTouchStart={() => setIsFollowingUser(false)}
-        onCameraChanged={(e: any) => {
-          if (e?.properties?.heading !== undefined) {
-            setMapBearing(e.properties.heading);
+        onRegionIsChanging={(e: any) => {
+          const b = e?.nativeEvent?.bearing ?? e?.bearing ?? e?.properties?.heading;
+          if (b != null && typeof b === 'number') {
+            setMapBearing(b);
+          }
+        }}
+        onRegionDidChange={(e: any) => {
+          const b = e?.nativeEvent?.bearing ?? e?.bearing ?? e?.properties?.heading;
+          if (b != null && typeof b === 'number') {
+            setMapBearing(b);
           }
         }}
       >
@@ -440,7 +427,6 @@ function AppContent() {
               : undefined
           }
           duration={isFollowingUser ? 250 : 0}
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
         />
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
@@ -448,35 +434,18 @@ function AppContent() {
               id="dhruvaConfidenceFill"
               type="fill"
               source="dhruvaConfidenceSource"
-<<<<<<< HEAD
-              paint={{ 'fill-color': '#1D5FA8', 'fill-opacity': 0.18 }}
-=======
               paint={{ 'fill-color': '#1976D2', 'fill-opacity': 0.15 }}
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
             />
             <Layer
               id="dhruvaConfidenceOutline"
               type="line"
               source="dhruvaConfidenceSource"
-<<<<<<< HEAD
-              paint={{ 'line-color': '#1D5FA8', 'line-width': 1.5, 'line-opacity': 0.6 }}
-=======
               paint={{ 'line-color': '#1976D2', 'line-width': 1.5, 'line-opacity': 0.5 }}
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
             />
           </GeoJSONSource>
         )}
         {fusedLatLon && (
           <Marker lngLat={[fusedLatLon.lon, fusedLatLon.lat]} anchor="center">
-<<<<<<< HEAD
-            <View style={styles.positionDot} />
-          </Marker>
-        )}
-      </MapLibreMap>
-      <View style={[styles.hudContainer, { top: insets.top + 8 }]}>
-        <SensorHud {...state} />
-        <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} />
-=======
             <DirectionalPointer headingDeg={headingDeg} mapBearing={mapBearing} />
           </Marker>
         )}
@@ -512,7 +481,6 @@ function AppContent() {
             <Text style={styles.recenterIcon}>🎯</Text>
           </TouchableOpacity>
         </View>
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
       </View>
     </View>
   );
@@ -521,37 +489,13 @@ function AppContent() {
 function App() {
   return (
     <SafeAreaProvider>
-<<<<<<< HEAD
-      <StatusBar barStyle="light-content" />
-=======
       <StatusBar barStyle="dark-content" />
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
       <AppContent />
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-<<<<<<< HEAD
-  container: { flex: 1 },
-  map: { flex: 1 },
-  positionDot: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: '#1D5FA8',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-  },
-  hudContainer: {
-    position: 'absolute',
-    left: 8,
-    right: 8,
-  },
-  hud: {
-    backgroundColor: 'rgba(20, 28, 40, 0.85)',
-    borderRadius: 10,
-=======
   container: { flex: 1, backgroundColor: '#E8EAED' },
   map: { flex: 1 },
 
@@ -718,41 +662,10 @@ const styles = StyleSheet.create({
     marginTop: 8,
     backgroundColor: 'rgba(15, 23, 42, 0.92)',
     borderRadius: 12,
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
     padding: 12,
   },
   hudTitle: {
     color: '#fff',
-<<<<<<< HEAD
-    fontWeight: '600',
-    marginBottom: 6,
-    fontSize: 13,
-  },
-  hudLine: {
-    color: '#DDE1E8',
-    fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo' }),
-    fontSize: 12,
-    marginBottom: 2,
-  },
-  offlineButton: {
-    marginTop: 8,
-    backgroundColor: 'rgba(29, 95, 168, 0.92)',
-    borderRadius: 10,
-    padding: 12,
-  },
-  offlineButtonText: {
-    color: '#fff',
-    fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo' }),
-    fontSize: 12,
-    textAlign: 'center',
-  },
-  hudDivider: {
-    marginTop: 6,
-    paddingTop: 6,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(255,255,255,0.2)',
-  },
-=======
     fontWeight: '700',
     marginBottom: 6,
     fontSize: 12,
@@ -844,7 +757,6 @@ const styles = StyleSheet.create({
   recenterIcon: {
     fontSize: 22,
   },
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 });
 
 export default App;

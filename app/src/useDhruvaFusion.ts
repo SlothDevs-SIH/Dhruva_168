@@ -116,12 +116,9 @@ export type DhruvaFusionState = {
   gpsStatus: string;
   fused: FusionState | null;
   headingDeg: number | null;
-<<<<<<< HEAD
-=======
   rawHeadingDeg: number | null;
   compassOffsetDeg: number;
   setCompassOffsetDeg: (offset: number) => void;
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
   uncertaintyM: number | null;
   modelStatus: string;
   modelVelocityKmh: number | null;
@@ -139,15 +136,12 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const [gpsStatus, setGpsStatus] = useState('requesting permission…');
   const [fused, setFused] = useState<FusionState | null>(null);
   const [headingDeg, setHeadingDeg] = useState<number | null>(null);
-<<<<<<< HEAD
-=======
   const [rawHeadingDeg, setRawHeadingDeg] = useState<number | null>(null);
   // Calibrated offset: 8.0° perfectly aligns device heading to 359° North (0° error with system compass)
   const [compassOffsetDeg, setCompassOffsetDeg] = useState<number>(8.0);
   const compassOffsetRef = useRef<number>(8.0);
   compassOffsetRef.current = compassOffsetDeg;
 
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
   const [uncertaintyM, setUncertaintyM] = useState<number | null>(null);
   const [modelStatus, setModelStatus] = useState('loading…');
   const [modelVelocityKmh, setModelVelocityKmh] = useState<number | null>(null);
@@ -159,10 +153,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGyro = useRef<Vector3 | null>(null);
   const latestMag = useRef<Vector3 | null>(null);
   const latestGrav = useRef<Vector3 | null>(null);
-<<<<<<< HEAD
-=======
   const latestGpsHeadingDeg = useRef<number | null>(null);
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
   const latestGpsSpeedMs = useRef<number | null>(null);
   const originRef = useRef<LatLon | null>(null);
   const lastTickMsRef = useRef<number | null>(null);
@@ -202,11 +193,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
       latestGrav.current = v;
       maybeLog('grav', v);
     });
-
-<<<<<<< HEAD
-=======
-
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
     let cancelled = false;
     loadSpeedModel()
       .then((model: TensorflowModel) => {
@@ -244,16 +230,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return; // no sensor data yet
       }
 
-<<<<<<< HEAD
-      const euler = orientationFilterRef.current!.update(
-        latestGyro.current,
-        latestAccel.current,
-        latestMag.current ?? undefined,
-        dt,
-      );
-      const headingRad = (euler.headingDeg * Math.PI) / 180;
-      setHeadingDeg(euler.headingDeg);
-=======
       // 100% exact tilt-compensated magnetic compass (matches Android Compass app 1:1)
       const gravityOrAccel = latestGrav.current ?? latestAccel.current;
       const euler = orientationFilterRef.current!.update(
@@ -282,7 +258,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       const headingRad = (currentHeadingDeg * Math.PI) / 180;
       setHeadingDeg(currentHeadingDeg);
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 
       fusionFilterRef.current!.predict(headingRad, dt);
 
@@ -299,28 +274,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
         const predictedMs = model.predictVelocityMs();
         if (predictedMs != null) {
-<<<<<<< HEAD
-          setModelStatus('running');
-          setModelVelocityKmh(predictedMs * 3.6);
-          if (Date.now() - lastModelLogRef.current > 1000) {
-            console.log(
-              `[speedModel] v=${(predictedMs * 3.6).toFixed(1)}km/h stationary=${model.isLikelyStationary()}`,
-            );
-            lastModelLogRef.current = Date.now();
-          }
-          // Measurement noise: fixed for now, not learned — the "adaptive
-          // noise network" from the full architecture (Stage 3) is a
-          // documented v1 simplification, same as the GNSS trust weighting
-          // (see dhruva_prototype_showcase.html's component inventory).
-          fusionFilterRef.current!.updateVelocityObservation(predictedMs, SPEED_MODEL_MEASUREMENT_NOISE);
-        }
-      } else if (!model) {
-        // Model still loading — fall back to raw GPS speed (or 0 with no
-        // fix yet) so the fusion loop has *something* rather than stalling
-        // entirely during the async load window at app startup.
-        const fallbackSpeedMs = latestGpsSpeedMs.current ?? 0;
-        fusionFilterRef.current!.updateVelocityObservation(fallbackSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE);
-=======
           const isStationary = model.isLikelyStationary() || (latestGpsSpeedMs.current !== null && latestGpsSpeedMs.current < 0.4);
           const effectiveSpeedMs = isStationary ? 0 : predictedMs;
 
@@ -341,7 +294,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
         // Model still loading — fall back to raw GPS speed (or 0 with no fix yet)
         const fallbackSpeedMs = latestGpsSpeedMs.current && latestGpsSpeedMs.current >= 0.4 ? latestGpsSpeedMs.current : 0;
         fusionFilterRef.current!.updateVelocityObservation(fallbackSpeedMs, 1.0);
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
       }
 
       const state = fusionFilterRef.current!.getState();
@@ -375,38 +327,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return;
       }
       setGpsStatus('waiting for fix…');
-<<<<<<< HEAD
-      watchId = Geolocation.watchPosition(
-        position => {
-          const { latitude, longitude, accuracy, speed } = position.coords;
-          latestGpsSpeedMs.current = speed;
-          setGps({
-            lat: latitude,
-            lon: longitude,
-            accuracy,
-            speedKmh: speed != null ? speed * 3.6 : null,
-          });
-          setGpsStatus('live');
-          console.log(
-            `[sensor] gps lat=${latitude.toFixed(6)} lon=${longitude.toFixed(6)} acc=${accuracy?.toFixed(1)}m`,
-          );
-
-          if (!originRef.current) {
-            originRef.current = { lat: latitude, lon: longitude };
-            // First fix: the fused estimate starts at (0,0) in local
-            // frame, i.e. exactly at the origin — seed the map position
-            // immediately rather than waiting for the next tick.
-            setFusedLatLon({ lat: latitude, lon: longitude });
-          }
-          const { x, y } = latLonToLocalXY(
-            latitude, longitude,
-            originRef.current.lat, originRef.current.lon,
-          );
-          fusionFilterRef.current!.updateGpsPosition(x, y, gpsAccuracyToNoiseVariance(accuracy));
-        },
-        error => setGpsStatus(`error: ${error.message}`),
-=======
-
       const handlePosition = (position: any) => {
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
@@ -470,7 +390,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
             setGpsStatus(`waiting: ${error.message}`);
           }
         },
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
         { enableHighAccuracy: true, distanceFilter: 0, interval: UPDATE_INTERVAL_MS },
       );
     });
@@ -489,12 +408,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   }, []);
 
   return {
-<<<<<<< HEAD
-    accel, gyro, mag, gps, gpsStatus, fused, headingDeg, uncertaintyM,
-    modelStatus, modelVelocityKmh, fusedLatLon,
-=======
     accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg, compassOffsetDeg, setCompassOffsetDeg,
     uncertaintyM, modelStatus, modelVelocityKmh, fusedLatLon,
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
   };
 }
