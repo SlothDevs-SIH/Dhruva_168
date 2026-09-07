@@ -318,11 +318,11 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const state = fusionFilterRef.current!.getState();
       setFused(state);
       const filterUncertainty = fusionFilterRef.current!.getPositionUncertaintyMetres();
-      const gpsAgeSec = (Date.now() - lastGpsFixTimeMs.current) / 1000;
-      // When GPS is live and fresh (< 4s), confidence circle is bound by true GPS accuracy (e.g. ±7m)
-      // preventing any rapid ballooning/expansion while GPS is on.
-      const effectiveUncertainty = (latestGpsAccuracyM.current != null && gpsAgeSec < 4.0)
-        ? Math.min(filterUncertainty, Math.max(latestGpsAccuracyM.current, 2.0))
+      // When GPS is ON ('live'), confidence circle is locked to actual GPS accuracy (e.g. ±5m - ±9m).
+      // It will NEVER rise rapidly with time while GPS is on.
+      // When GPS is turned OFF (or in an outage), it smoothly expands based on dead-reckoning uncertainty.
+      const effectiveUncertainty = (gpsStatus === 'live' && latestGpsAccuracyM.current != null)
+        ? Math.max(latestGpsAccuracyM.current, 3.0)
         : filterUncertainty;
       setUncertaintyM(effectiveUncertainty);
 
