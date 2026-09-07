@@ -84,12 +84,6 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
               : t.searchDestination || 'Search destination…'}
           </Text>
         </View>
-
-        {!isGpsOff && (
-          <View style={styles.micSlot}>
-            <Text style={styles.micIcon}>🎙️</Text>
-          </View>
-        )}
       </TouchableOpacity>
 
       {/* Search & Suggestions Modal */}
@@ -218,13 +212,6 @@ const styles = StyleSheet.create({
     fontStyle: 'italic',
     fontSize: 13,
   },
-  micSlot: {
-    marginLeft: 8,
-  },
-  micIcon: {
-    fontSize: 16,
-  },
-
   /* Modal Styles */
   modalOverlay: {
     flex: 1,
