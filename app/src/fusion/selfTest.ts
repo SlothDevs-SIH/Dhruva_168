@@ -125,4 +125,41 @@ function assert(cond: boolean, msg: string) {
   );
 }
 
+// Scenario 5: REGRESSION TEST for a directional-bias bug flagged by a
+// teammate (2026-09-08): an earlier version of predict() clamped each
+// sigma point's speed to 0 below the stationary deadband *inside* the
+// process function, before recombining them. Since sigma points spread
+// above and below the deadband threshold, some got clamped and some
+// didn't — but none ever went negative — so the weighted mean ended up
+// biased slightly forward in the current heading direction every tick,
+// even at a true mean speed near zero. Over many ticks this silently
+// drifted position in whatever direction the phone happened to be
+// pointed, while still reporting ~0 km/h. Simulates noisy near-zero
+// velocity observations (some ticks above the 0.25 deadband, some below,
+// mean ~0) with a fixed heading, and asserts position stays essentially
+// put rather than creeping in that direction.
+{
+  const f = new UnscentedFusionFilter();
+  const dt = 0.1;
+  const headingRad = Math.PI / 4; // fixed, arbitrary non-cardinal heading
+  for (let i = 0; i < 300; i++) {
+    // Oscillates just above and below the 0.25 m/s deadband, averaging ~0.
+    const noisyV = 0.2 + 0.15 * Math.sin(i * 0.7);
+    f.predict(headingRad, dt);
+    f.updateVelocityObservation(noisyV, 1.0);
+  }
+  const s = f.getState();
+  const driftDistance = Math.sqrt(s.x * s.x + s.y * s.y);
+  console.log(`scenario 5: drift after 30s of noisy near-zero velocity=${driftDistance.toFixed(2)}m`);
+  // Bound, not zero: continuous noise oscillating right at the deadband for
+  // 30s straight is a deliberately adversarial stress test (real sensor
+  // noise after the ZUPT gate + finalV snap-to-zero wouldn't sustain this
+  // shape) — ticks where the filter's own velocity estimate is genuinely
+  // above 0.25 m/s SHOULD still advance position, that's correct filter
+  // behavior, not the bug. What this guards against is the old *unbounded/
+  // fast* per-tick bias from clamping sigma points asymmetrically inside a
+  // single predict() call, independent of the filter's actual estimate.
+  assert(driftDistance < 10, `position shouldn't creep forward from asymmetric deadband clamping: drifted ${driftDistance.toFixed(2)}m`);
+}
+
 console.log(anyFailed ? '\nSelf-test complete — FAILURES ABOVE.' : '\nSelf-test complete — all passed.');

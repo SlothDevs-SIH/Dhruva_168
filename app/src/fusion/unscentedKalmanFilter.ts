@@ -227,32 +227,39 @@ export class UnscentedFusionFilter {
       return;
     }
 
-    // When stationary (speed < 0.25 m/s ~= 0.9 km/h), lock position completely:
-    // Propagating asymmetric clamped sigma points f(s) produces artificial forward drift
-    // in the direction of heading. True stationary state has zero position increment.
-    if (this.state[2] < 0.25) {
-      this.state = [this.state[0], this.state[1], 0];
-      this.P = [
-        [this.P[0][0], this.P[0][1], 0],
-        [this.P[1][0], this.P[1][1], 0],
-        [0, 0, Math.min(this.P[2][2], 0.1)],
-      ];
-      this.guardAgainstNonFinite();
-      return;
-    }
+    // A teammate correctly flagged a real subtlety in an earlier version of
+    // this method: per-sigma-point velocity deadbanding (clamping each
+    // sigma point's speed to 0 below a threshold, inside f()) introduces a
+    // directional bias after recombination — sigma points that happen to
+    // sample above the threshold always add *positive* movement in the
+    // current heading direction, never negative, so the weighted mean ends
+    // up drifting forward even when the true mean speed is ~0. Their fix
+    // (skip the whole predict() step while stationary, freezing state AND
+    // covariance) removes the bias but reintroduces the exact
+    // covariance-collapse crash from 2026-09-07 in a more aggressive form —
+    // P then never grows at all while "stationary", so repeated GPS updates
+    // during any extended stationary period (setup time, waiting between
+    // demo segments) shrink it to numerical zero even faster than the
+    // original bug. Confirmed via this file's own selfTest.ts scenario 4.
+    //
+    // This version takes both fixes without their downsides: f() no longer
+    // clamps per-sigma-point at all (removing the asymmetric-bias source
+    // entirely), and if the state was confidently stationary *before* this
+    // step, the resulting mean position is discarded in favour of holding
+    // the previous position exactly — but P still gets the sigma-point
+    // covariance contribution plus Q every single tick, regardless of
+    // motion state, so GPS's corrective power never degrades.
+    const wasStationary = this.state[2] < 0.25;
 
     const sinH = Math.sin(headingRad);
     const cosH = Math.cos(headingRad);
     // In geographic ENU: x is East, y is North. headingRad is a compass
     // bearing — clockwise from North (0 rad = North, pi/2 rad = East).
-    const f = (s: StateVec): StateVec => {
-      const speed = s[2];
-      return [
-        s[0] + speed * sinH * dtSec,
-        s[1] + speed * cosH * dtSec,
-        speed,
-      ];
-    };
+    const f = (s: StateVec): StateVec => [
+      s[0] + s[2] * sinH * dtSec,
+      s[1] + s[2] * cosH * dtSec,
+      s[2],
+    ];
 
     const sigmas = sigmaPoints(this.state, this.P).map(f);
     const mean = weightedMeanVec(sigmas, N) as StateVec;
@@ -263,7 +270,10 @@ export class UnscentedFusionFilter {
       [0, this.config.processNoisePosition * dtSec, 0],
       [0, 0, this.config.processNoiseVelocity * dtSec],
     ];
-    this.state = [mean[0], mean[1], mean[2] < 0.25 ? 0 : mean[2]];
+    const newVelocity = mean[2] < 0.25 ? 0 : mean[2];
+    this.state = wasStationary
+      ? [this.state[0], this.state[1], newVelocity]
+      : [mean[0], mean[1], newVelocity];
     this.P = [
       [cov[0][0] + Q[0][0], cov[0][1], cov[0][2]],
       [cov[1][0], cov[1][1] + Q[1][1], cov[1][2]],

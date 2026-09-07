@@ -21,6 +21,7 @@ import {
 } from 'react-native-sensors';
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
+import type { GeolocationResponse } from '@react-native-community/geolocation';
 import { OrientationFilter } from './fusion/orientation';
 import { UnscentedFusionFilter, FusionState } from './fusion/unscentedKalmanFilter';
 import { loadSpeedModel, SpeedModel } from './fusion/speedModel';
@@ -154,7 +155,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGpsHeadingDeg = useRef<number | null>(null);
   const latestGpsSpeedMs = useRef<number | null>(null);
   const originRef = useRef<LatLon | null>(null);
-  const stationaryAnchorRef = useRef<LatLon | null>(null);
   const bestGpsAccuracyRef = useRef<number>(999);
   const lastTickMsRef = useRef<number | null>(null);
 
@@ -327,7 +327,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return;
       }
       setGpsStatus('waiting for fix…');
-      const handlePosition = (position: any) => {
+      const handlePosition = (position: GeolocationResponse) => {
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
         latestGpsSpeedMs.current = speed;
@@ -345,26 +345,38 @@ export function useDhruvaFusion(): DhruvaFusionState {
         setGpsStatus('live');
 
         // Establish origin on first fix or re-anchor if a significantly better satellite fix arrives
-        const isBetterFix = !originRef.current || (bestGpsAccuracyRef.current > 35 && currentAcc <= 20);
+        let origin = originRef.current;
+        const isBetterFix = !origin || (bestGpsAccuracyRef.current > 35 && currentAcc <= 20);
         if (isBetterFix) {
           bestGpsAccuracyRef.current = currentAcc;
-          originRef.current = { lat: latitude, lon: longitude };
+          origin = { lat: latitude, lon: longitude };
+          originRef.current = origin;
           fusionFilterRef.current!.resetPosition(0, 0);
           setFusedLatLon({ lat: latitude, lon: longitude });
           return;
         }
+        if (!origin) {
+          return; // unreachable given isBetterFix's !origin check above — narrows the type for TS
+        }
 
-        const { x, y } = latLonToLocalXY(
-          latitude, longitude,
-          originRef.current.lat, originRef.current.lon,
-        );
+        const { x, y } = latLonToLocalXY(latitude, longitude, origin.lat, origin.lon);
 
-        // Highly responsive GPS noise weighting: tracks your exact, true position without lagging or radius offset
-        const noise = Math.min(Math.max(currentAcc * 1.5, 2.0), 80.0);
-        fusionFilterRef.current!.updateGpsPosition(x, y, noise);
+        // A teammate's independent change replaced this with a flat,
+        // linear-in-accuracy formula (currentAcc * 1.5, capped at 80) for a
+        // more responsive-feeling marker. Reverted to the proper
+        // accuracy-squared variance: GPS accuracy is a 1-sigma standard
+        // deviation, so the Kalman noise parameter (a variance) should be
+        // its square, not a capped linear scaling — otherwise a 100m-bad
+        // fix and a 10m-great fix get nearly the same trust (75 vs ~15),
+        // which directly undermines the "confidence circle honestly
+        // reflects real GPS uncertainty" claim this project's own
+        // presentation materials make. The responsiveness this was chasing
+        // comes from the resetPosition()-based re-anchoring on a
+        // significantly-better fix above, not from weakening this formula.
+        fusionFilterRef.current!.updateGpsPosition(x, y, gpsAccuracyToNoiseVariance(currentAcc));
 
         const state = fusionFilterRef.current!.getState();
-        const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
+        const projected = localXYToLatLon(state.x, state.y, origin.lat, origin.lon);
         setFusedLatLon(projected);
       };
 
