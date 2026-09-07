@@ -371,6 +371,9 @@ function DriverTopCard({
   headingDeg,
   gpsStatus,
   accuracy,
+  isInertialOnly,
+  gnssAgeSec,
+  uncertaintyM,
   onToggleDiagnostics,
   showDiagnostics,
 }: {
@@ -379,6 +382,9 @@ function DriverTopCard({
   headingDeg: number | null;
   gpsStatus: string;
   accuracy: number | null;
+  isInertialOnly: boolean;
+  gnssAgeSec: number | null;
+  uncertaintyM: number | null;
   onToggleDiagnostics: () => void;
   showDiagnostics: boolean;
 }) {
@@ -418,9 +424,16 @@ function DriverTopCard({
               <Text style={styles.calibratedTag}> · Calibrated</Text>
             </Text>
           </TouchableOpacity>
-          <Text style={styles.gpsAccuracyText}>
-            GPS · {gpsStatus === 'live' ? `±${Math.round(accuracy ?? 10)}m` : gpsStatus}
-          </Text>
+          {isInertialOnly ? (
+            <Text style={styles.inertialOnlyText}>
+              GNSS LOST · inertial only{gnssAgeSec != null ? ` · ${Math.round(gnssAgeSec)}s` : ''}
+              {uncertaintyM != null ? ` · ±${Math.round(uncertaintyM)}m` : ''}
+            </Text>
+          ) : (
+            <Text style={styles.gpsAccuracyText}>
+              GNSS · {gpsStatus === 'live' ? `±${Math.round(accuracy ?? 10)}m` : gpsStatus}
+            </Text>
+          )}
         </View>
 
         {/* Diagnostics Button */}
@@ -442,7 +455,15 @@ function DriverTopCard({
 function AppContent() {
   const insets = useSafeAreaInsets();
   const state = useDhruvaFusion();
-  const { fusedLatLon, uncertaintyM, gps, headingDeg, fused, modelVelocityKmh } = state;
+  const { fusedLatLon, uncertaintyM, gps, headingDeg, fused, modelVelocityKmh, gnssAgeSec } = state;
+
+  // "Inertial only" = GNSS corrections have stopped arriving. This is the
+  // demo's headline moment (dead reckoning carrying on alone, with honestly
+  // growing uncertainty), so it drives a visible state change rather than
+  // being left for a judge to infer from a slowly-growing circle. 5s is
+  // comfortably beyond the ~1Hz fix cadence, so a single dropped fix won't
+  // flap the indicator.
+  const isInertialOnly = gnssAgeSec != null && gnssAgeSec > 5;
 
   const cameraRef = React.useRef<any>(null);
   const [isFollowingUser, setIsFollowingUser] = React.useState(true);
@@ -570,13 +591,23 @@ function AppContent() {
               id="dhruvaConfidenceFill"
               type="fill"
               source="dhruvaConfidenceSource"
-              paint={{ 'fill-color': COLORS.accent, 'fill-opacity': 0.13 }}
+              // Amber while running on inertial only — the growing circle
+              // is the honest-uncertainty story, and colour makes the
+              // moment GNSS drops unmistakable from across a room.
+              paint={{
+                'fill-color': isInertialOnly ? COLORS.warn : COLORS.accent,
+                'fill-opacity': isInertialOnly ? 0.18 : 0.13,
+              }}
             />
             <Layer
               id="dhruvaConfidenceOutline"
               type="line"
               source="dhruvaConfidenceSource"
-              paint={{ 'line-color': COLORS.accent, 'line-width': 1.5, 'line-opacity': 0.55 }}
+              paint={{
+                'line-color': isInertialOnly ? COLORS.warn : COLORS.accent,
+                'line-width': isInertialOnly ? 2 : 1.5,
+                'line-opacity': isInertialOnly ? 0.8 : 0.55,
+              }}
             />
           </GeoJSONSource>
         )}
@@ -595,6 +626,9 @@ function AppContent() {
           headingDeg={headingDeg}
           gpsStatus={state.gpsStatus}
           accuracy={gps?.accuracy ?? null}
+          isInertialOnly={isInertialOnly}
+          gnssAgeSec={gnssAgeSec}
+          uncertaintyM={uncertaintyM}
           onToggleDiagnostics={toggleDiagnostics}
           showDiagnostics={showDiagnostics}
         />
@@ -781,6 +815,12 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.slateSoft,
     fontWeight: '500',
+  },
+  inertialOnlyText: {
+    fontSize: 11,
+    color: COLORS.warn,
+    fontWeight: '800',
+    letterSpacing: 0.3,
   },
   diagToggleBtn: {
     paddingVertical: 8,
