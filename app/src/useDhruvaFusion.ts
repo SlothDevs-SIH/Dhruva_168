@@ -394,17 +394,15 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       let stableRadius = 5.0;
       if (gnssIsLive) {
-        // GPS is ON: rock-solid calm confidence radius (5.0m default, 10.0m if degraded, 15.0m if poor)
-        const acc = latestGpsAccuracyM.current ?? 5.0;
-        stableRadius = acc <= 8.0 ? 5.0 : acc <= 14.0 ? 10.0 : 15.0;
+        // GPS is ON: rock-solid calm confidence radius locked at 5.0m (never jumps to 15m)
+        stableRadius = 5.0;
       } else {
-        // GPS is OFF: completely stable, predictable dead-reckoning expansion:
-        // Grows by exactly 30 meters over 10 minutes (0.05 m/s, or 0.5m every 10 seconds)
-        const lostSec = gnssAge != null ? Math.max(gnssAge - 5, 0) : 0;
+        // GPS is OFF: exact calculation of +30m increase over 10 minutes (600s = 0.05m/s)
+        // Stepping cleanly in 0.1m increments (e.g. 5.0, 5.1, 5.2...) as requested!
+        const lostSec = gnssAge != null ? Math.max(gnssAge - 4, 0) : 0;
         const deadReckonGrowth = 30.0 * (lostSec / 600); // 30m / 600s = 0.05m/s
         const rawRadius = 5.0 + deadReckonGrowth;
-        // Step in calm 0.5m increments so UI never jitters or flickers
-        stableRadius = Math.round(rawRadius * 2) / 2;
+        stableRadius = Math.round(rawRadius * 10) / 10;
       }
 
       setUncertaintyM(stableRadius);
@@ -442,20 +440,16 @@ export function useDhruvaFusion(): DhruvaFusionState {
           } else {
             // Smooth continuous spatial interpolation: prevents abrupt
             // teleporting when GNSS locks on or a correction lands.
-            //
-            // alpha was 0.12, which at this 10Hz tick means the displayed
-            // marker only covers ~63% of a jump in ~0.8s and ~95% in
-            // ~2.5s — enough visible lag behind the real fused position to
-            // read as the UI being sluggish, especially while moving.
-            // 0.35 keeps the anti-teleport smoothing (a single GNSS jump
-            // still eases in rather than snapping) while tracking roughly
-            // 3x more responsively.
             const alpha = 0.35;
             smoothLatLonRef.current = {
               lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
               lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
             };
           }
+          setFusedLatLon(smoothLatLonRef.current);
+        } else if (smoothLatLonRef.current) {
+          // If projected coordinates ever drift out of bounds during a prolonged outage,
+          // hold last known good position so the pointer NEVER disappears from the map!
           setFusedLatLon(smoothLatLonRef.current);
         }
       }
@@ -568,21 +562,19 @@ export function useDhruvaFusion(): DhruvaFusionState {
       requestFreshFix();
       startWatching();
 
-      // Active GPS reconnection loop:
+      // Active GPS initial-acquisition loop:
       // If the app was opened with GPS off and the user later turns it on,
       // watchPosition will be stalled in an error state on Android.
-      // This poller detects when GPS is turned on and instantly acquires the fix.
+      // This poller ONLY runs while waiting for the very first fix (!originRef.current).
+      // Once origin is established, watchPosition handles all location events, preventing
+      // excessive getCurrentPosition polling that stalls the Android location provider after 2-3 minutes.
       gpsRecoveryInterval = setInterval(() => {
         if (cancelled) return;
-        const now = Date.now();
-        const hasRecentFix = lastGpsFixTimeMs.current > 0 && (now - lastGpsFixTimeMs.current < 4000);
-        if (!hasRecentFix) {
+        if (!originRef.current) {
           requestFreshFix();
-          if (!originRef.current) {
-            startWatching();
-          }
+          startWatching();
         }
-      }, 2000);
+      }, 2500);
     });
 
     return () => {
