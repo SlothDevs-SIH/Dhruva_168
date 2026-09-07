@@ -1,6 +1,6 @@
 /**
  * Standalone sanity check for computeIsStationary() — same pattern as
- * kalmanFilter's selfTest.ts. Imports only stationaryGate.ts, which has
+ * unscentedKalmanFilter's selfTest.ts. Imports only stationaryGate.ts, which has
  * zero dependencies — NOT speedModel.ts, whose module also imports
  * react-native-fast-tflite, which pulls in React Native internals that
  * don't run under plain Node (require() always eagerly executes a

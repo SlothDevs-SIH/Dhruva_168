@@ -22,7 +22,7 @@ import {
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
 import { OrientationFilter } from './fusion/orientation';
-import { SimpleFusionFilter, FusionState } from './fusion/kalmanFilter';
+import { UnscentedFusionFilter, FusionState } from './fusion/unscentedKalmanFilter';
 import { loadSpeedModel, SpeedModel } from './fusion/speedModel';
 import type { TensorflowModel } from 'react-native-fast-tflite';
 
@@ -30,6 +30,17 @@ import type { TensorflowModel } from 'react-native-fast-tflite';
 // (see DHRUVA_PROJECT_CONTEXT.md "Mandated benchmarks").
 export const TARGET_UPDATE_HZ = 10;
 export const UPDATE_INTERVAL_MS = 1000 / TARGET_UPDATE_HZ;
+
+/** Measurement noise (variance, (m/s)^2) for the speed model's velocity
+ * observation. Retuned 2026-09-07: was a flat 4.0 (~2 m/s std dev), which
+ * understated the model's actual measured validation error (~13.5 km/h
+ * MAE, see ml/train_speed_model.py's training run — roughly 3.75 m/s, so
+ * variance ~14). An understated noise value meant the filter overtrusted
+ * individual noisy model readings, letting transient bad readings (e.g. a
+ * brief slip past the stationary gate) corrupt the velocity state more
+ * than warranted — one contributor to the on-device position-drift crash
+ * (see unscentedKalmanFilter.ts's header for the full root cause). */
+const SPEED_MODEL_MEASUREMENT_NOISE = 14.0;
 
 setUpdateIntervalForType(SensorTypes.accelerometer, UPDATE_INTERVAL_MS);
 setUpdateIntervalForType(SensorTypes.gyroscope, UPDATE_INTERVAL_MS);
@@ -138,13 +149,13 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const lastTickMsRef = useRef<number | null>(null);
 
   const orientationFilterRef = useRef<OrientationFilter | undefined>(undefined);
-  const fusionFilterRef = useRef<SimpleFusionFilter | undefined>(undefined);
+  const fusionFilterRef = useRef<UnscentedFusionFilter | undefined>(undefined);
   const speedModelRef = useRef<SpeedModel | undefined>(undefined);
   if (!orientationFilterRef.current) {
     orientationFilterRef.current = new OrientationFilter(TARGET_UPDATE_HZ);
   }
   if (!fusionFilterRef.current) {
-    fusionFilterRef.current = new SimpleFusionFilter();
+    fusionFilterRef.current = new UnscentedFusionFilter();
   }
 
   // Throttled console logging so the JS thread isn't spammed at 10Hz*3
@@ -246,14 +257,14 @@ export function useDhruvaFusion(): DhruvaFusionState {
           // noise network" from the full architecture (Stage 3) is a
           // documented v1 simplification, same as the GNSS trust weighting
           // (see dhruva_prototype_showcase.html's component inventory).
-          fusionFilterRef.current!.updateVelocityObservation(predictedMs, 4.0);
+          fusionFilterRef.current!.updateVelocityObservation(predictedMs, SPEED_MODEL_MEASUREMENT_NOISE);
         }
       } else if (!model) {
         // Model still loading — fall back to raw GPS speed (or 0 with no
         // fix yet) so the fusion loop has *something* rather than stalling
         // entirely during the async load window at app startup.
         const fallbackSpeedMs = latestGpsSpeedMs.current ?? 0;
-        fusionFilterRef.current!.updateVelocityObservation(fallbackSpeedMs, 4.0);
+        fusionFilterRef.current!.updateVelocityObservation(fallbackSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE);
       }
 
       const state = fusionFilterRef.current!.getState();
@@ -261,7 +272,22 @@ export function useDhruvaFusion(): DhruvaFusionState {
       setUncertaintyM(fusionFilterRef.current!.getPositionUncertaintyMetres());
 
       if (originRef.current) {
-        setFusedLatLon(localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon));
+        const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
+        // Defense in depth against a repeat of the 2026-09-07 crash: a bad
+        // fused position once pushed this out of valid range and crashed
+        // the whole app on MapLibre's LatLng constructor
+        // (IllegalArgumentException, uncaught, main thread). The UKF fix
+        // in unscentedKalmanFilter.ts addresses the root cause, but this
+        // guard means even an unforeseen edge case just skips one frame's
+        // marker update instead of taking down the app before a demo.
+        const valid =
+          Number.isFinite(projected.lat) &&
+          Number.isFinite(projected.lon) &&
+          Math.abs(projected.lat) <= 90 &&
+          Math.abs(projected.lon) <= 180;
+        if (valid) {
+          setFusedLatLon(projected);
+        }
       }
     }, UPDATE_INTERVAL_MS);
 

@@ -11,10 +11,19 @@ inventory.
 
 - `orientation.ts` — wraps the `ahrs` npm package's Madgwick filter. Not
   hand-derived quaternion math — a known-good published implementation.
-- `kalmanFilter.ts` — `SimpleFusionFilter`: linear Kalman filter over
-  `[x, y, v]` (local metres, local metres, speed m/s). **No bias states, no
-  attitude in the state vector** — that's the v1 scope cut from the full
-  design's UKF with `[position, velocity, attitude, IMU bias]`.
+- `unscentedKalmanFilter.ts` — `UnscentedFusionFilter`: unscented Kalman
+  filter over `[x, y, v]` (local metres, local metres, speed m/s). **No bias
+  states, no attitude in the state vector** — that's still the v1 scope cut
+  from the full design's `[position, velocity, attitude, IMU bias]` state;
+  what changed 2026-09-07 is *how* `[x, y, v]` itself is estimated, not the
+  state size. Replaced the earlier linear-KF version (`kalmanFilter.ts`,
+  now deleted) after it caused a real on-device crash: its GPS update
+  shrank position covariance every fix without enough process noise to
+  replenish it, so after a few minutes of runtime the filter's Kalman gain
+  toward GPS effectively vanished and unconstrained dead-reckoning drift
+  eventually pushed the reprojected latitude out of `[-90, 90]`, crashing
+  the app on MapLibre's `LatLng` constructor. See this file's header
+  comment for the full root-cause writeup.
 - `selfTest.ts` — not a Jest suite, a standalone script validating three
   behaviors before anyone wires this into the live app:
   1. Constant-velocity dead reckoning tracks correctly with no GPS.
@@ -25,16 +34,22 @@ inventory.
      re-acquisition-doesn't-snap behavior that's called out as the hardest
      engineering problem in the architecture.
 
+  4. Regression test for the 2026-09-07 crash: after 2 minutes of stationary
+     ticks with repeated GPS fixes (the exact pattern that broke the old
+     filter), a subsequent large GPS disagreement must still meaningfully
+     correct the position — not be powerless against a collapsed covariance.
+
   Run it with:
   ```
-  npx tsc src/fusion/selfTest.ts src/fusion/kalmanFilter.ts --outDir .tmp_selftest --module commonjs --target es2019 --skipLibCheck --ignoreConfig
+  npx tsc src/fusion/selfTest.ts src/fusion/unscentedKalmanFilter.ts --outDir .tmp_selftest --module commonjs --target es2019 --skipLibCheck --ignoreConfig
   node .tmp_selftest/selfTest.js
   rm -rf .tmp_selftest
   ```
-  All three passed on 2026-09-05 (constant-velocity error <5m over 100m,
-  uncertainty 4.47m→4.58m during a simulated 5s outage then down to 2.16m
-  after one GPS fix, and an 80m disagreement pulled the estimate by 59.5m on
-  the first correction rather than snapping the full 80m).
+  All four passed on 2026-09-07 after the UKF rewrite (constant-velocity
+  error <5m over 100m, uncertainty grows/shrinks correctly across a
+  simulated outage/fix, an 80m disagreement pulls the estimate partway not
+  fully, and a 900m disagreement after 2 minutes stationary still gets
+  meaningfully corrected by one GPS fix).
 
 ## The one thing this module exists to prove
 
@@ -69,7 +84,7 @@ Yaw/Pitch/Roll-vs-X/Y/Z question already flagged in `ml/schema.py` and
 
 ## What's honestly missing, not hidden
 
-- No IMU bias states — see file header comment in `kalmanFilter.ts`.
+- No IMU bias states — see file header comment in `unscentedKalmanFilter.ts`.
 - No adaptive Madgwick beta (see `orientation.ts` constructor doc) —
   `DHRUVA_PROJECT_CONTEXT.md` flags this as a known weakness during hard
   acceleration; not implemented here.

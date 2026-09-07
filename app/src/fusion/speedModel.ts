@@ -177,7 +177,7 @@ export class SpeedModel {
    * 10Hz setInterval tick in App.tsx, and the model is small (194KB,
    * dynamic-range quantized), so a synchronous call avoids adding promise
    * scheduling overhead to a real-time loop. Falls back to the last known
-   * good value (mirroring OrientationFilter's and SimpleFusionFilter's
+   * good value (mirroring OrientationFilter's and UnscentedFusionFilter's
    * NaN-guarding pattern) if the model ever produces a non-finite output —
    * defends against the same class of bug already found live on-device in
    * the orientation filter (see src/fusion/README.md).
