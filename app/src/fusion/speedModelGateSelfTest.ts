@@ -54,11 +54,20 @@ function buildRows(n: number, sample: (i: number) => number[]): number[][] {
   assert(!computeIsStationary(rows), 'driving-vibration case should NOT be classified stationary');
 }
 
-// Scenario 3: phone rotating (e.g. being picked up / turned) with steady
-// accel magnitude — gyro alone should be enough to rule out "stationary".
+// Scenario 3: phone rotating in place (e.g. turning to align a compass)
+// with steady, near-zero dynamic linear acceleration — should now be
+// classified stationary. Gyro used to be a third disqualifying signal
+// here (rotation alone would rule out "stationary"), but a teammate
+// correctly flagged a real false-positive this caused: rotating the phone
+// to calibrate/check the compass has negligible linear acceleration, so it
+// isn't vehicle travel, but the old 3-signal AND-logic still called it
+// "not stationary" purely from rotation — which meant the ZUPT gate
+// happily trusted a garbage nonzero speed-model reading during a rotation
+// event the model was never trained on either. Gyro was dropped from the
+// gate; the two accel-based signals alone now decide "moving or not".
 {
   const rows = buildRows(30, () => [0.1, 0.1, 9.8, 0.1, 0.1, 9.8, 0.8, 0.3, -0.5]);
-  assert(!computeIsStationary(rows), 'rotating-in-place case should NOT be classified stationary');
+  assert(computeIsStationary(rows), 'rotating-in-place case (no linear acceleration) SHOULD be classified stationary');
 }
 
 // Scenario 4: too few samples yet — should not claim stationary just

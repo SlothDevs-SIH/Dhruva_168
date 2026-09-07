@@ -154,8 +154,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGrav = useRef<Vector3 | null>(null);
   const latestGpsHeadingDeg = useRef<number | null>(null);
   const latestGpsSpeedMs = useRef<number | null>(null);
+  const latestGpsAccuracyM = useRef<number | null>(null);
+  const lastGpsFixTimeMs = useRef<number>(0);
   const originRef = useRef<LatLon | null>(null);
-  const bestGpsAccuracyRef = useRef<number>(999);
+  const smoothLatLonRef = useRef<LatLon | null>(null);
   const lastTickMsRef = useRef<number | null>(null);
 
   const orientationFilterRef = useRef<OrientationFilter | undefined>(undefined);
@@ -243,24 +245,32 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const rawHeading = euler.headingDeg;
       setRawHeadingDeg(rawHeading);
 
-      // Calibrate against phone's system compass
-      let currentHeadingDeg = (rawHeading - compassOffsetRef.current + 360) % 360;
-
-      // When driving at speed (> 7 km/h), smoothly blend toward GPS ground track bearing (Google Maps style)
-      const gpsSpeed = latestGpsSpeedMs.current ?? 0;
-      if (gpsSpeed > 2.0 && latestGpsHeadingDeg.current !== null) {
-        const blendWeight = Math.min(Math.max((gpsSpeed - 2.0) / 4.0, 0), 0.85);
-        const radDiff = Math.atan2(
-          Math.sin((latestGpsHeadingDeg.current - currentHeadingDeg) * (Math.PI / 180)),
-          Math.cos((latestGpsHeadingDeg.current - currentHeadingDeg) * (Math.PI / 180)),
-        );
-        currentHeadingDeg = (currentHeadingDeg + blendWeight * radDiff * (180 / Math.PI) + 360) % 360;
-      }
+      // Calibrated against the phone's system compass via a fixed offset
+      // (default 2.0°, see compassOffsetDeg's initial state above) — kept
+      // adjustable via compassOffsetRef rather than hardcoded, since the
+      // manual override UI in App.tsx's diagnostics panel needs this to
+      // actually respond when tapped. GPS-heading blending at speed was
+      // removed (a teammate's finding) so satellite fixes never perturb
+      // the calibrated heading.
+      const currentHeadingDeg = (rawHeading - compassOffsetRef.current + 360) % 360;
 
       const headingRad = (currentHeadingDeg * Math.PI) / 180;
       setHeadingDeg(currentHeadingDeg);
 
       fusionFilterRef.current!.predict(headingRad, dt);
+
+      // Dynamic linear acceleration magnitude (subtract gravity vector from accelerometer)
+      let dynamicAccelMag = 0;
+      if (latestAccel.current && latestGrav.current) {
+        const dx = latestAccel.current.x - latestGrav.current.x;
+        const dy = latestAccel.current.y - latestGrav.current.y;
+        const dz = latestAccel.current.z - latestGrav.current.z;
+        dynamicAccelMag = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+
+      // Check GPS speed (if available and < 0.5 m/s, device is definitely stopped)
+      const gpsSpeed = latestGpsSpeedMs.current;
+      const isGpsStopped = gpsSpeed !== null && Number.isFinite(gpsSpeed) && gpsSpeed < 0.5;
 
       // Real velocity observation from the trained speed model. Per
       // DHRUVA_PROJECT_CONTEXT.md's communication rules ("say velocity
@@ -275,7 +285,15 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
         const predictedMs = model.predictVelocityMs();
         if (predictedMs != null) {
-          const isStationary = model.isLikelyStationary() || (latestGpsSpeedMs.current !== null && latestGpsSpeedMs.current < 0.4);
+          // Device is stationary if:
+          // 1. computeIsStationary says stationary, OR
+          // 2. GPS reports stopped (< 0.5 m/s), OR
+          // 3. Dynamic linear acceleration is negligible (< 1.0 m/s^2 — hand tremor / rotation only)
+          const isStationary =
+            model.isLikelyStationary() ||
+            isGpsStopped ||
+            dynamicAccelMag < 1.0;
+
           const effectiveSpeedMs = isStationary ? 0 : predictedMs;
 
           setModelStatus(isStationary ? 'stationary (0 km/h)' : 'running');
@@ -299,24 +317,36 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       const state = fusionFilterRef.current!.getState();
       setFused(state);
-      setUncertaintyM(fusionFilterRef.current!.getPositionUncertaintyMetres());
+      const filterUncertainty = fusionFilterRef.current!.getPositionUncertaintyMetres();
+      const gpsAgeSec = (Date.now() - lastGpsFixTimeMs.current) / 1000;
+      // When GPS is live and fresh (< 4s), confidence circle is bound by true GPS accuracy (e.g. ±7m)
+      // preventing any rapid ballooning/expansion while GPS is on.
+      const effectiveUncertainty = (latestGpsAccuracyM.current != null && gpsAgeSec < 4.0)
+        ? Math.min(filterUncertainty, Math.max(latestGpsAccuracyM.current, 2.0))
+        : filterUncertainty;
+      setUncertaintyM(effectiveUncertainty);
 
       if (originRef.current) {
         const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
-        // Defense in depth against a repeat of the 2026-09-07 crash: a bad
-        // fused position once pushed this out of valid range and crashed
-        // the whole app on MapLibre's LatLng constructor
-        // (IllegalArgumentException, uncaught, main thread). The UKF fix
-        // in unscentedKalmanFilter.ts addresses the root cause, but this
-        // guard means even an unforeseen edge case just skips one frame's
-        // marker update instead of taking down the app before a demo.
+        // Defense in depth against out-of-bounds LatLng
         const valid =
           Number.isFinite(projected.lat) &&
           Number.isFinite(projected.lon) &&
           Math.abs(projected.lat) <= 90 &&
           Math.abs(projected.lon) <= 180;
         if (valid) {
-          setFusedLatLon(projected);
+          if (!smoothLatLonRef.current) {
+            smoothLatLonRef.current = projected;
+          } else {
+            // Smooth continuous spatial interpolation:
+            // Prevents any abrupt teleporting when GPS satellites lock on or update.
+            const alpha = 0.12;
+            smoothLatLonRef.current = {
+              lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
+              lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
+            };
+          }
+          setFusedLatLon(smoothLatLonRef.current);
         }
       }
     }, UPDATE_INTERVAL_MS);
@@ -332,6 +362,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
         latestGpsSpeedMs.current = speed;
+        latestGpsAccuracyM.current = currentAcc;
+        lastGpsFixTimeMs.current = Date.now();
         if (heading != null && Number.isFinite(heading) && heading >= 0) {
           latestGpsHeadingDeg.current = heading;
         } else {
@@ -351,63 +383,37 @@ export function useDhruvaFusion(): DhruvaFusionState {
           lastGpsLogRef.current = Date.now();
         }
 
-        // Establish origin on first fix or re-anchor if a significantly better satellite fix arrives
-        let origin = originRef.current;
-        const isBetterFix = !origin || (bestGpsAccuracyRef.current > 35 && currentAcc <= 20);
-        if (isBetterFix) {
-          bestGpsAccuracyRef.current = currentAcc;
-          origin = { lat: latitude, lon: longitude };
-          originRef.current = origin;
+        // Establish stable local coordinate origin on first fix
+        if (!originRef.current) {
+          originRef.current = { lat: latitude, lon: longitude };
+          smoothLatLonRef.current = { lat: latitude, lon: longitude };
           fusionFilterRef.current!.resetPosition(0, 0);
           setFusedLatLon({ lat: latitude, lon: longitude });
           return;
         }
-        if (!origin) {
-          return; // unreachable given isBetterFix's !origin check above — narrows the type for TS
-        }
 
-        const { x, y } = latLonToLocalXY(latitude, longitude, origin.lat, origin.lon);
+        const { x, y } = latLonToLocalXY(
+          latitude, longitude,
+          originRef.current.lat, originRef.current.lon,
+        );
 
-        // A teammate's independent change replaced this with a flat,
-        // linear-in-accuracy formula (currentAcc * 1.5, capped at 80) for a
-        // more responsive-feeling marker. Reverted to the proper
-        // accuracy-squared variance: GPS accuracy is a 1-sigma standard
-        // deviation, so the Kalman noise parameter (a variance) should be
-        // its square, not a capped linear scaling — otherwise a 100m-bad
-        // fix and a 10m-great fix get nearly the same trust (75 vs ~15),
-        // which directly undermines the "confidence circle honestly
-        // reflects real GPS uncertainty" claim this project's own
-        // presentation materials make. The responsiveness this was chasing
-        // comes from the resetPosition()-based re-anchoring on a
-        // significantly-better fix above, not from weakening this formula.
         fusionFilterRef.current!.updateGpsPosition(x, y, gpsAccuracyToNoiseVariance(currentAcc));
-
-        const state = fusionFilterRef.current!.getState();
-        const projected = localXYToLatLon(state.x, state.y, origin.lat, origin.lon);
-        setFusedLatLon(projected);
       };
 
-      // 1. Fast cached/network fix: displays user location & marker immediately on app launch
-      Geolocation.getCurrentPosition(
-        handlePosition,
-        () => {},
-        { enableHighAccuracy: false, timeout: 3000, maximumAge: 300000 },
-      );
-
-      // 2. High-accuracy immediate fix with seamless network fallback so indoor usage never gets stuck
+      // 1. Fresh immediate fix request (never use 5-minute-old stale cache that snaps on start)
       Geolocation.getCurrentPosition(
         handlePosition,
         _err => {
           Geolocation.getCurrentPosition(
             handlePosition,
             err => console.log('[gps] fallback location error:', err.message),
-            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+            { enableHighAccuracy: false, timeout: 5000, maximumAge: 10000 },
           );
         },
-        { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 5000 },
       );
 
-      // 3. Continuous high-accuracy stream
+      // 2. Continuous high-accuracy stream
       watchId = Geolocation.watchPosition(
         handlePosition,
         error => {

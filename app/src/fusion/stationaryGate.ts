@@ -68,13 +68,12 @@ export function computeIsStationary(rows: readonly number[][]): boolean {
   const accelVariance = accelMags.reduce((a, b) => a + (b - meanAccelMag) ** 2, 0) / accelMags.length;
   const accelStd = Math.sqrt(accelVariance);
 
-  // 3. Gyroscope rotation magnitude.
-  const gyroMags = recent.map(r => Math.sqrt(r[6] ** 2 + r[7] ** 2 + r[8] ** 2));
-  const gyroMeanAbs = gyroMags.reduce((a, b) => a + b, 0) / gyroMags.length;
-
+  // 3. Dynamic motion check:
+  // Genuine vehicle motion produces sustained linear acceleration or road vibration.
+  // Pure rotational gyro (e.g. rotating the phone to align with North) produces negligible
+  // dynamic linear acceleration and MUST NOT be classified as vehicle travel.
   return (
     meanDynamicAccel < STATIONARY_DYNAMIC_ACCEL_THRESHOLD &&
-    accelStd < STATIONARY_ACCEL_STD_THRESHOLD &&
-    gyroMeanAbs < STATIONARY_GYRO_MEAN_THRESHOLD
+    accelStd < STATIONARY_ACCEL_STD_THRESHOLD
   );
 }

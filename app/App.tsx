@@ -196,6 +196,10 @@ function SensorHud({
       <Text style={styles.hudLine}>
         raw sensor compass: {rawHeadingDeg != null ? `${rawHeadingDeg.toFixed(1)}°` : '—'}
       </Text>
+      {/* Default calibration is a fixed offset (see useDhruvaFusion.ts) —
+          these controls stay available as a manual override/escape hatch,
+          hidden behind this diagnostics panel, in case the default offset
+          is off on whatever phone actually demos this. */}
       <View style={styles.hudBtnRow}>
         <TouchableOpacity
           style={styles.hudBtn}

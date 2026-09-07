@@ -265,6 +265,12 @@ export class UnscentedFusionFilter {
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
+    // A teammate independently proposed reducing this to 0.02 while
+    // stationary (twice now, in two different pushes tonight) — rejected
+    // again for the same reason: it's the exact class of change (tiny
+    // process noise while stationary) that caused the 2026-09-07
+    // covariance-collapse crash, confirmed by re-running selfTest.ts
+    // scenario 4 with it applied. Kept unconditional.
     const Q: Mat3 = [
       [this.config.processNoisePosition * dtSec, 0, 0],
       [0, this.config.processNoisePosition * dtSec, 0],
@@ -370,6 +376,10 @@ export class UnscentedFusionFilter {
 
     this.state = newState;
     this.P = newP;
+    // Guaranteed covariance floor: prevents numerical collapse during stationary periods
+    this.P[0][0] = Math.max(this.P[0][0], 1.0);
+    this.P[1][1] = Math.max(this.P[1][1], 1.0);
+    this.P[2][2] = Math.max(this.P[2][2], 0.02);
     this.guardAgainstNonFinite();
   }
 
