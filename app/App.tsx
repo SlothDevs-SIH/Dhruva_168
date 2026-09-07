@@ -75,6 +75,9 @@ import {
   LatLon,
 } from './src/useDhruvaFusion';
 import { useOfflineMapPack, OfflinePackUiState } from './src/offline/offlinePack';
+import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
+import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
+import type { TranslationStrings } from './src/i18n/translations';
 
 // A small shared design system instead of colors/radii repeated ad hoc
 // throughout styles — one place to keep the driver UI visually coherent.
@@ -157,8 +160,7 @@ function makeConfidenceCirclePolygon(
 
 function SensorHud({
   accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg,
-  compassOffsetDeg, setCompassOffsetDeg, uncertaintyM,
-  modelStatus, modelVelocityKmh,
+  uncertaintyM, modelStatus, modelVelocityKmh, t,
 }: {
   accel: Vector3 | null;
   gyro: Vector3 | null;
@@ -168,18 +170,17 @@ function SensorHud({
   fused: { x: number; y: number; v: number } | null;
   headingDeg: number | null;
   rawHeadingDeg: number | null;
-  compassOffsetDeg: number;
-  setCompassOffsetDeg: (offset: number) => void;
   uncertaintyM: number | null;
   modelStatus: string;
   modelVelocityKmh: number | null;
+  t: TranslationStrings;
 }) {
   return (
     <View style={styles.hud} pointerEvents="box-none">
-      <Text style={styles.hudTitle}>DIAGNOSTICS — live speed model + fusion</Text>
-      <HudRow label="accel (m/s²)" v={accel} />
-      <HudRow label="gyro (rad/s)" v={gyro} />
-      <HudRow label="mag (μT)" v={mag} />
+      <Text style={styles.hudTitle}>{t.diagnosticsTitle}</Text>
+      <HudRow label={t.accel} v={accel} />
+      <HudRow label={t.gyro} v={gyro} />
+      <HudRow label={t.mag} v={mag} />
       <Text style={styles.hudLine}>
         gps [{gpsStatus}]{' '}
         {gps
@@ -187,57 +188,23 @@ function SensorHud({
           : ''}
       </Text>
       <Text style={[styles.hudLine, styles.hudDivider]}>
-        speed model [{modelStatus}]{' '}
+        {t.speedModel} [{modelStatus}]{' '}
         {modelVelocityKmh != null ? `${modelVelocityKmh.toFixed(1)} km/h` : ''}
       </Text>
       <Text style={styles.hudLine}>
-        calibrated compass: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'} (offset: {compassOffsetDeg.toFixed(1)}°)
+        {t.calibratedCompass}: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'}
       </Text>
       <Text style={styles.hudLine}>
-        raw sensor compass: {rawHeadingDeg != null ? `${rawHeadingDeg.toFixed(1)}°` : '—'}
-      </Text>
-      {/* Default calibration is a fixed offset (see useDhruvaFusion.ts) —
-          these controls stay available as a manual override/escape hatch,
-          hidden behind this diagnostics panel, in case the default offset
-          is off on whatever phone actually demos this. */}
-      <View style={styles.hudBtnRow}>
-        <TouchableOpacity
-          style={styles.hudBtn}
-          onPress={() => setCompassOffsetDeg(compassOffsetDeg - 1)}
-        >
-          <Text style={styles.hudBtnText}>-1°</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.hudBtn}
-          onPress={() => setCompassOffsetDeg(compassOffsetDeg + 1)}
-        >
-          <Text style={styles.hudBtnText}>+1°</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.hudBtn, styles.hudBtnAccent]}
-          onPress={() => {
-            if (rawHeadingDeg != null) {
-              setCompassOffsetDeg((rawHeadingDeg - 359 + 360) % 360);
-            }
-          }}
-        >
-          <Text style={styles.hudBtnText}>🎯 Sync to 359° N</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.hudBtn, styles.hudBtnMuted]}
-          onPress={() => setCompassOffsetDeg(0)}
-        >
-          <Text style={styles.hudBtnText}>Reset</Text>
-        </TouchableOpacity>
-      </View>
-      <Text style={styles.hudLine}>
-        fused x,y: {fused ? `${fused.x.toFixed(1)}m, ${fused.y.toFixed(1)}m` : '—'}
+        {t.rawCompass}: {rawHeadingDeg != null ? `${rawHeadingDeg.toFixed(1)}°` : '—'}
       </Text>
       <Text style={styles.hudLine}>
-        fused v: {fused ? `${(fused.v * 3.6).toFixed(1)} km/h` : '—'}
+        {t.fusedPos}: {fused ? `${fused.x.toFixed(1)}m, ${fused.y.toFixed(1)}m` : '—'}
       </Text>
       <Text style={styles.hudLine}>
-        confidence radius: {uncertaintyM != null ? `${uncertaintyM.toFixed(1)}m` : '—'}
+        {t.fusedSpeed}: {fused ? `${(fused.v * 3.6).toFixed(1)} km/h` : '—'}
+      </Text>
+      <Text style={styles.hudLine}>
+        {t.confidenceRadius}: {uncertaintyM != null ? `${uncertaintyM.toFixed(1)}m` : '—'}
       </Text>
     </View>
   );
@@ -251,25 +218,27 @@ function HudRow({ label, v }: { label: string; v: Vector3 | null }) {
   );
 }
 
-function offlinePackStatusLabel(state: OfflinePackUiState): string {
+function offlinePackStatusLabel(state: OfflinePackUiState, t: TranslationStrings): string {
   switch (state.phase) {
     case 'idle':
-      return 'Download offline map area';
+      return t.downloadOfflineMap;
     case 'downloading':
-      return `Downloading… ${state.percentage.toFixed(0)}% (${state.tileCount} tiles)`;
+      return `${t.downloading} ${state.percentage.toFixed(0)}% (${state.tileCount} ${t.tiles})`;
     case 'complete':
-      return `Offline map ready (${state.tileCount} tiles) — tap to redownload`;
+      return `${t.offlineReady} (${state.tileCount} ${t.tiles}) — ${t.tapToRedownload}`;
     case 'error':
-      return `Download failed — tap to retry`;
+      return `${t.downloadFailed} — ${t.tapToRetry}`;
   }
 }
 
 function OfflinePackButton({
   fusedLatLon,
   gps,
+  t,
 }: {
   fusedLatLon: LatLon | null;
   gps: GpsFix | null;
+  t: TranslationStrings;
 }) {
   const { state, download } = useOfflineMapPack(MAP_STYLE_URL);
   const center = fusedLatLon ?? (gps ? { lat: gps.lat, lon: gps.lon } : null);
@@ -288,7 +257,7 @@ function OfflinePackButton({
       activeOpacity={0.85}
     >
       <Text style={styles.offlineButtonText} numberOfLines={1}>
-        {center ? offlinePackStatusLabel(state) : 'Waiting for a position fix…'}
+        {center ? offlinePackStatusLabel(state, t) : t.waitingPositionFix}
       </Text>
       {isDownloading && (
         <View style={styles.offlineProgressTrack}>
@@ -376,6 +345,10 @@ function DriverTopCard({
   uncertaintyM,
   onToggleDiagnostics,
   showDiagnostics,
+  onOpenLanguage,
+  currentLangCode,
+  t,
+  cardinalDirection,
 }: {
   fusedSpeedKmh: number;
   isStationary: boolean;
@@ -387,13 +360,11 @@ function DriverTopCard({
   uncertaintyM: number | null;
   onToggleDiagnostics: () => void;
   showDiagnostics: boolean;
+  onOpenLanguage: () => void;
+  currentLangCode: string;
+  t: TranslationStrings;
+  cardinalDirection: (deg: number | null) => string;
 }) {
-  const cardinalDirection = (deg: number | null) => {
-    if (deg == null) return '—';
-    const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-    return dirs[Math.round(((deg % 360) / 45)) % 8];
-  };
-
   return (
     <View style={styles.driverCard}>
       <View style={styles.driverCardRow}>
@@ -402,7 +373,7 @@ function DriverTopCard({
           <Text style={styles.speedNumber}>
             {isStationary ? '0' : Math.round(fusedSpeedKmh)}
           </Text>
-          <Text style={styles.speedUnit}>km/h</Text>
+          <Text style={styles.speedUnit}>{t.speedUnit}</Text>
         </View>
 
         {/* Status & Navigation Info */}
@@ -415,38 +386,48 @@ function DriverTopCard({
               ]}
             />
             <Text style={styles.statusBadgeText}>
-              {isStationary ? 'Stopped' : 'Driving'}
+              {isStationary ? t.stopped : t.driving}
             </Text>
           </View>
           <TouchableOpacity onPress={onToggleDiagnostics} activeOpacity={0.7} hitSlop={{ top: 4, bottom: 4 }}>
             <Text style={styles.headingText}>
-              🧭 {headingDeg != null ? `${Math.round(headingDeg)}° ${cardinalDirection(headingDeg)}` : 'Aligning…'}
-              <Text style={styles.calibratedTag}> · Calibrated</Text>
+              🧭 {headingDeg != null ? `${Math.round(headingDeg)}° ${cardinalDirection(headingDeg)}` : t.aligning}
+              <Text style={styles.calibratedTag}> · {t.calibrated}</Text>
             </Text>
           </TouchableOpacity>
           {isInertialOnly ? (
             <Text style={styles.inertialOnlyText}>
-              GNSS LOST · inertial only{gnssAgeSec != null ? ` · ${Math.round(gnssAgeSec)}s` : ''}
+              {t.gnssLostInertial}{gnssAgeSec != null ? ` · ${Math.round(gnssAgeSec)}s` : ''}
               {uncertaintyM != null ? ` · ±${Math.round(uncertaintyM)}m` : ''}
             </Text>
           ) : (
             <Text style={styles.gpsAccuracyText}>
-              GNSS · {gpsStatus === 'live' ? `±${Math.round(accuracy ?? 10)}m` : gpsStatus}
+              {t.gnssLive} · {gpsStatus === 'live' ? `±${Math.round(accuracy ?? 10)}m` : gpsStatus}
             </Text>
           )}
         </View>
 
-        {/* Diagnostics Button */}
-        <TouchableOpacity
-          style={[styles.diagToggleBtn, showDiagnostics && styles.diagToggleBtnActive]}
-          onPress={onToggleDiagnostics}
-          activeOpacity={0.7}
-        >
-          <Text style={[styles.diagToggleIcon, showDiagnostics && styles.diagToggleIconActive]}>⚙</Text>
-          <Text style={[styles.diagToggleText, showDiagnostics && styles.diagToggleTextActive]}>
-            {showDiagnostics ? 'Hide' : 'Info'}
-          </Text>
-        </TouchableOpacity>
+        {/* Action Buttons (Language & Diagnostics) */}
+        <View style={styles.topActionsCol}>
+          <TouchableOpacity
+            style={styles.langToggleBtn}
+            onPress={onOpenLanguage}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.langToggleText}>🌐 {currentLangCode.toUpperCase()}</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.diagToggleBtn, showDiagnostics && styles.diagToggleBtnActive]}
+            onPress={onToggleDiagnostics}
+            activeOpacity={0.7}
+          >
+            <Text style={[styles.diagToggleIcon, showDiagnostics && styles.diagToggleIconActive]}>⚙</Text>
+            <Text style={[styles.diagToggleText, showDiagnostics && styles.diagToggleTextActive]}>
+              {showDiagnostics ? t.hide : t.info}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
     </View>
   );
@@ -454,6 +435,9 @@ function DriverTopCard({
 
 function AppContent() {
   const insets = useSafeAreaInsets();
+  const { t, cardinalDirection, language } = useLanguage();
+  const [showLanguageModal, setShowLanguageModal] = React.useState(false);
+
   const state = useDhruvaFusion();
   const { fusedLatLon, uncertaintyM, gps, headingDeg, fused, modelVelocityKmh, gnssAgeSec } = state;
 
@@ -479,29 +463,6 @@ function AppContent() {
     setShowDiagnostics(prev => !prev);
   };
 
-  // Auto-center smoothly on first GPS fix. fusedLatLon changes on every
-  // fusion tick (10Hz) once a fix exists, so this effect re-runs
-  // constantly — the hasCenteredFirstFix guard only lets the *body* run
-  // once, but critically only flips to true once flyTo actually succeeds.
-  //
-  // This is now a secondary, best-effort mechanism — the primary fix for
-  // "map stays zoomed out" is the `zoom` prop added to the declarative
-  // <MapLibreCamera> binding below (it was missing entirely, so `center`
-  // updates panned to the right lat/lon while zoom stayed at
-  // initialViewState's 4 forever, an imperceptible pan at that scale).
-  // This effect just makes the very first arrival a smooth animated flyTo
-  // instead of the plain 250ms ease the declarative binding uses.
-  //
-  // Guards against a second, deeper race than the outer cameraRef.current
-  // check: this library's Camera.js calls flyTo() -> setStop() ->
-  // findNodeHandle(nativeRef.current), an *internal* ref separate from
-  // cameraRef.current, and throws synchronously
-  // ("NativeCameraComponent ref is null, wait for the map being
-  // initialized") if that inner native view isn't attached yet — which can
-  // be true even when cameraRef.current itself is already non-null. Wrapped
-  // in try/catch so that throw doesn't stop hasCenteredFirstFix from
-  // staying false (so the next tick's fusedLatLon change retries) and
-  // doesn't surface as an unhandled error in a render effect.
   React.useEffect(() => {
     if (fusedLatLon && !hasCenteredFirstFix.current && cameraRef.current) {
       try {
@@ -568,20 +529,6 @@ function AppContent() {
               ? [fusedLatLon.lon, fusedLatLon.lat]
               : undefined
           }
-          // This zoom prop was missing before — without it, the declarative
-          // center-prop updates above still panned the camera to the right
-          // lat/lon, but the map stayed at initialViewState's zoom (4, a
-          // whole-world view) forever, since nothing else ever set zoom. At
-          // zoom 4 a pan to the correct coordinates is visually
-          // imperceptible, which is exactly the "map stays zoomed out on
-          // India" symptom reported live. The imperative flyTo() in the
-          // auto-center effect below was meant to cover this by jumping to
-          // DEFAULT_ZOOM once, but depends on the native camera view's
-          // internal ref being attached (a separate, deeper ref than
-          // cameraRef.current itself, inside this library's Camera.js) —
-          // whether or not that race resolves, this declarative zoom
-          // ensures the right zoom level is continuously reasserted every
-          // time isFollowingUser/fusedLatLon changes, not just once.
           zoom={isFollowingUser && fusedLatLon ? DEFAULT_ZOOM : undefined}
           duration={isFollowingUser ? 250 : 0}
         />
@@ -591,9 +538,6 @@ function AppContent() {
               id="dhruvaConfidenceFill"
               type="fill"
               source="dhruvaConfidenceSource"
-              // Amber while running on inertial only — the growing circle
-              // is the honest-uncertainty story, and colour makes the
-              // moment GNSS drops unmistakable from across a room.
               paint={{
                 'fill-color': isInertialOnly ? COLORS.warn : COLORS.accent,
                 'fill-opacity': isInertialOnly ? 0.18 : 0.13,
@@ -631,17 +575,21 @@ function AppContent() {
           uncertaintyM={uncertaintyM}
           onToggleDiagnostics={toggleDiagnostics}
           showDiagnostics={showDiagnostics}
+          onOpenLanguage={() => setShowLanguageModal(true)}
+          currentLangCode={language}
+          t={t}
+          cardinalDirection={cardinalDirection}
         />
 
         {/* Collapsible Telemetry Diagnostics */}
-        {showDiagnostics && <SensorHud {...state} />}
+        {showDiagnostics && <SensorHud {...state} t={t} />}
       </View>
 
       {/* Bottom Floating Bar */}
       <View style={[styles.bottomContainer, { bottom: insets.bottom + 16 }]}>
         <View style={styles.bottomBarRow}>
           <View style={styles.bottomBarButtonSlot}>
-            <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} />
+            <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} t={t} />
           </View>
           <TouchableOpacity
             style={[styles.recenterFab, isFollowingUser && styles.recenterFabActive]}
@@ -652,6 +600,12 @@ function AppContent() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* Driver-friendly Regional Language Switcher Modal */}
+      <LanguageSelectorModal
+        visible={showLanguageModal}
+        onClose={() => setShowLanguageModal(false)}
+      />
     </View>
   );
 }
@@ -660,7 +614,9 @@ function App() {
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
-      <AppContent />
+      <LanguageProvider>
+        <AppContent />
+      </LanguageProvider>
     </SafeAreaProvider>
   );
 }
@@ -822,14 +778,36 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 0.3,
   },
+  topActionsCol: {
+    alignItems: 'flex-end',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  langToggleBtn: {
+    paddingVertical: 5,
+    paddingHorizontal: 8,
+    borderRadius: RADIUS.sm,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 54,
+  },
+  langToggleText: {
+    fontSize: 10.5,
+    fontWeight: '800',
+    color: '#1D4ED8',
+    letterSpacing: 0.5,
+  },
   diagToggleBtn: {
-    paddingVertical: 8,
+    paddingVertical: 7,
     paddingHorizontal: 10,
     borderRadius: RADIUS.sm,
     backgroundColor: COLORS.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: 52,
+    minWidth: 54,
   },
   diagToggleBtnActive: {
     backgroundColor: COLORS.accentSoft,
