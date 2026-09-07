@@ -206,6 +206,17 @@ export class UnscentedFusionFilter {
     return Math.sqrt(Math.max(this.P[0][0], 0) + Math.max(this.P[1][1], 0));
   }
 
+  resetPosition(x: number, y: number): void {
+    this.state = [x, y, 0];
+    this.P = [
+      [5, 0, 0],
+      [0, 5, 0],
+      [0, 0, 0.1],
+    ];
+    this.lastGoodState = this.state;
+    this.lastGoodP = this.P;
+  }
+
   /**
    * Predict step — runs every tick regardless of GNSS availability.
    * headingRad comes from OrientationFilter; dtSec is elapsed time since
@@ -215,23 +226,27 @@ export class UnscentedFusionFilter {
     if (!Number.isFinite(headingRad) || !Number.isFinite(dtSec) || dtSec < 0) {
       return;
     }
+
+    // When stationary (speed < 0.25 m/s ~= 0.9 km/h), lock position completely:
+    // Propagating asymmetric clamped sigma points f(s) produces artificial forward drift
+    // in the direction of heading. True stationary state has zero position increment.
+    if (this.state[2] < 0.25) {
+      this.state = [this.state[0], this.state[1], 0];
+      this.P = [
+        [this.P[0][0], this.P[0][1], 0],
+        [this.P[1][0], this.P[1][1], 0],
+        [0, 0, Math.min(this.P[2][2], 0.1)],
+      ];
+      this.guardAgainstNonFinite();
+      return;
+    }
+
     const sinH = Math.sin(headingRad);
     const cosH = Math.cos(headingRad);
-    // In geographic ENU: x is East, y is North. headingRad is now a compass
-    // bearing — clockwise from North (0 rad = North, pi/2 rad = East),
-    // matching computeAndroidCompassAzimuth() in orientation.ts (2026-09-08
-    // compass-alignment fix). sin/cos are swapped from the original
-    // math-convention (0 rad = East, counter-clockwise) version to match:
-    // getting this wrong silently sends the marker in the wrong direction
-    // of travel rather than crashing, so it's easy to miss — verify against
-    // a real compass heading if this ever looks off again.
-    //
-    // Velocity below a small deadband (0.25 m/s ~= 0.9 km/h) is treated as
-    // exactly stationary (no position increment) — a second, independent
-    // layer against residual-velocity creep on top of the ZUPT gate in
-    // stationaryGate.ts.
+    // In geographic ENU: x is East, y is North. headingRad is a compass
+    // bearing — clockwise from North (0 rad = North, pi/2 rad = East).
     const f = (s: StateVec): StateVec => {
-      const speed = s[2] < 0.25 ? 0 : s[2];
+      const speed = s[2];
       return [
         s[0] + speed * sinH * dtSec,
         s[1] + speed * cosH * dtSec,
@@ -243,21 +258,6 @@ export class UnscentedFusionFilter {
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
-    // NOTE: a teammate's independent fix (both the original branch and
-    // their own later cleanup pass) reduced posNoise to 0.05 whenever
-    // estimated speed was below the deadband, on the reasoning that
-    // position shouldn't need much process noise while not moving.
-    // Deliberately NOT taken, twice now: that's the exact same magnitude
-    // as the process noise value that caused the 2026-09-07 crash (see
-    // file header) — under sustained GPS updates while stationary (a real
-    // scenario: setup time, waiting between demo segments), it lets
-    // position covariance collapse the same way, blinding the filter to
-    // GPS corrections again. Confirmed by re-running this file's own
-    // selfTest.ts scenario 4 with the reduction applied — it fails.
-    // processNoisePosition stays constant regardless of motion state; the
-    // velocity deadband above (and the state clamp below) already remove
-    // the position-drift risk this was trying to solve, without
-    // reintroducing the covariance-collapse risk.
     const Q: Mat3 = [
       [this.config.processNoisePosition * dtSec, 0, 0],
       [0, this.config.processNoisePosition * dtSec, 0],
@@ -300,9 +300,10 @@ export class UnscentedFusionFilter {
     // artifact, not a real result.
     const finalV = measuredV === 0 ? 0 : Math.max(this.state[2] + K[2] * innovation, 0);
 
+    // A zero velocity observation confirms stationarity — do not let cross-correlation shift position
     const newState: StateVec = [
-      this.state[0] + K[0] * innovation,
-      this.state[1] + K[1] * innovation,
+      this.state[0] + (measuredV === 0 ? 0 : K[0] * innovation),
+      this.state[1] + (measuredV === 0 ? 0 : K[1] * innovation),
       finalV,
     ];
     const newP: Mat3 = this.P.map((row, a) =>
