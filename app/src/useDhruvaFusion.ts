@@ -178,6 +178,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGpsSpeedMs = useRef<number | null>(null);
   const latestGpsAccuracyM = useRef<number | null>(null);
   const lastGpsFixTimeMs = useRef<number>(0);
+  const watchHadErrorRef = useRef<boolean>(false);
   const originRef = useRef<LatLon | null>(null);
   const smoothLatLonRef = useRef<LatLon | null>(null);
   const smoothUncertaintyRef = useRef<number | null>(null);
@@ -389,8 +390,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
       const gnssAge = hasEverHadFix ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
 
-      // GNSS fix freshness: consider live if updated within 6 seconds.
-      const gnssIsLive = gnssAge != null && gnssAge < 6;
+      // GNSS fix freshness: consider live if updated within 7 seconds.
+      const gnssIsLive = gnssAge != null && gnssAge < 7;
 
       let stableRadius = 5.0;
       if (gnssIsLive) {
@@ -399,7 +400,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
       } else {
         // GPS is OFF: exact calculation of +30m increase over 10 minutes (600s = 0.05m/s)
         // Stepping cleanly in 0.1m increments (e.g. 5.0, 5.1, 5.2...) as requested!
-        const lostSec = gnssAge != null ? Math.max(gnssAge - 4, 0) : 0;
+        const lostSec = gnssAge != null ? Math.max(gnssAge - 5, 0) : 0;
         const deadReckonGrowth = 30.0 * (lostSec / 600); // 30m / 600s = 0.05m/s
         const rawRadius = 5.0 + deadReckonGrowth;
         stableRadius = Math.round(rawRadius * 10) / 10;
@@ -409,7 +410,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
       setGnssAgeSec(gnssAge);
 
       const uptimeSec = (Date.now() - mountedAtMsRef.current) / 1000;
-      const inertialOnly = gnssAge != null ? gnssAge > 6 : uptimeSec > 8;
+      const inertialOnly = gnssAge != null ? gnssAge > 7 : uptimeSec > 8;
       setIsInertialOnly(inertialOnly);
       if (Date.now() - lastFusionLogRef.current > 2000) {
         console.log(
@@ -529,6 +530,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
             handlePosition,
             error => {
               console.log('[gps] watchPosition error:', error.message);
+              watchHadErrorRef.current = true;
               if (!originRef.current) {
                 setGpsStatus('waiting for GPS…');
               }
@@ -537,6 +539,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
           );
         } catch (e) {
           console.log('[gps] watchPosition threw:', e);
+          watchHadErrorRef.current = true;
         }
       };
 
@@ -552,29 +555,34 @@ export function useDhruvaFusion(): DhruvaFusionState {
                   setGpsStatus('waiting for GPS…');
                 }
               },
-              { enableHighAccuracy: false, timeout: 2500, maximumAge: 2000 },
+              { enableHighAccuracy: false, timeout: 3500, maximumAge: 4000 },
             );
           },
-          { enableHighAccuracy: true, timeout: 2500, maximumAge: 2000 },
+          { enableHighAccuracy: true, timeout: 3500, maximumAge: 4000 },
         );
       };
 
       requestFreshFix();
       startWatching();
 
-      // Active GPS initial-acquisition loop:
-      // If the app was opened with GPS off and the user later turns it on,
-      // watchPosition will be stalled in an error state on Android.
-      // This poller ONLY runs while waiting for the very first fix (!originRef.current).
-      // Once origin is established, watchPosition handles all location events, preventing
-      // excessive getCurrentPosition polling that stalls the Android location provider after 2-3 minutes.
+      // Continuous GPS Watchdog & Auto-Reconnection Loop:
+      // When GPS is healthy, no polling is performed.
+      // When GPS is turned off/on, or fix is lost (>6s age),
+      // actively query getCurrentPosition and reboot watchPosition so reconnection is immediate!
       gpsRecoveryInterval = setInterval(() => {
         if (cancelled) return;
-        if (!originRef.current) {
+        const now = Date.now();
+        const ageSec = lastGpsFixTimeMs.current > 0 ? (now - lastGpsFixTimeMs.current) / 1000 : null;
+        const isStale = ageSec == null || ageSec > 6;
+
+        if (isStale || watchHadErrorRef.current) {
           requestFreshFix();
-          startWatching();
+          if (watchHadErrorRef.current || (ageSec != null && ageSec > 10) || watchId == null) {
+            startWatching();
+            watchHadErrorRef.current = false;
+          }
         }
-      }, 2500);
+      }, 3000);
     });
 
     return () => {

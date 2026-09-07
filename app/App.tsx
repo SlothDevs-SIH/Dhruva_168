@@ -554,6 +554,11 @@ function AppContent() {
       <MapLibreMap
         style={styles.map}
         mapStyle={MAP_STYLE_URL}
+        compassEnabled={true}
+        compassPosition={{
+          bottom: Math.round(insets.bottom + 85),
+          left: 16,
+        }}
         onTouchStart={() => setIsFollowingUser(false)}
         onRegionIsChanging={event => {
           if (Number.isFinite(event.nativeEvent.bearing)) {
