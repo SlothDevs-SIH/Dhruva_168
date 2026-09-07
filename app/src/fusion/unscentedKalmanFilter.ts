@@ -61,8 +61,8 @@ export type FusionConfig = {
 };
 
 const DEFAULT_CONFIG: FusionConfig = {
-  processNoisePosition: 8.0,
-  processNoiseVelocity: 4.0,
+  processNoisePosition: 0.05,
+  processNoiseVelocity: 0.2,
 };
 
 const N = 3;

@@ -180,6 +180,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const lastGpsFixTimeMs = useRef<number>(0);
   const originRef = useRef<LatLon | null>(null);
   const smoothLatLonRef = useRef<LatLon | null>(null);
+  const smoothUncertaintyRef = useRef<number | null>(null);
   const lastTickMsRef = useRef<number | null>(null);
 
   const orientationFilterRef = useRef<OrientationFilter | undefined>(undefined);
@@ -312,6 +313,14 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const headingRad = (currentHeadingDeg * Math.PI) / 180;
       setHeadingDeg(currentHeadingDeg);
 
+      // If coordinate origin has not been established yet (waiting for first GPS fix),
+      // do not dead-reckon into an imaginary coordinate frame.
+      // Hold clean initial 5.0m uncertainty so it never blows up to ±300m while GPS is off.
+      if (!originRef.current) {
+        setUncertaintyM(5.0);
+        return;
+      }
+
       fusionFilterRef.current!.predict(headingRad, dt);
 
       // GNSS-reported ground speed, when we have a fix, is the one signal
@@ -354,24 +363,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
         const predictedMs = model.predictVelocityMs();
         if (predictedMs != null) {
-          // Stationary if the windowed ZUPT gate (stationaryGate.ts) says
-          // so, or a FRESH GNSS fix independently reports ~zero ground
-          // speed.
-          //
-          // A third condition was here and has been removed: an
-          // instantaneous `dynamicAccelMag < 1.0` check. It looks
-          // reasonable but breaks the driving demo outright — dynamic
-          // linear acceleration measures *change* in speed, so cruising at
-          // a constant 40km/h on a smooth road sits near zero, well under
-          // that threshold. OR-ing it in meant steady cruising was
-          // classified stationary, which zeroes the velocity observation,
-          // pins the speedometer to 0 and stops the marker moving. The
-          // windowed gate already covers what this was reaching for
-          // (it checks dynamic accel too, but averaged over a 1s window
-          // AND combined with the vibration-texture signal that actually
-          // distinguishes "in a moving vehicle" from "sitting on a desk").
           const isStationary = model.isLikelyStationary() || isGpsStopped;
-
           const effectiveSpeedMs = isStationary ? 0 : predictedMs;
 
           setModelStatus(isStationary ? 'stationary (0 km/h)' : 'running');
@@ -398,28 +390,26 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const filterUncertainty = fusionFilterRef.current!.getPositionUncertaintyMetres();
       const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
       const gnssAge = hasEverHadFix ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
-      // While GNSS is live the circle is pinned to the real reported GPS
-      // accuracy rather than the filter's own (larger) covariance, so it
-      // doesn't creep upward while corrections are actually arriving. Once
-      // fixes stop, it falls back to the filter's honest dead-reckoning
-      // uncertainty and grows.
-      //
-      // NOTE: this deliberately keys off fix freshness, not the gpsStatus
-      // state value. gpsStatus is captured by this effect's closure at
-      // mount (the effect has an empty dep array, by design — it owns the
-      // interval and subscriptions for the component's lifetime), so it is
-      // permanently 'requesting permission…' in here and would never equal
-      // 'live'. Reading it here meant the clamp silently never applied.
-      const gnssIsLive = gnssAge != null && gnssAge < 4;
-      const effectiveUncertainty = (gnssIsLive && latestGpsAccuracyM.current != null)
+
+      // GNSS fix freshness: consider live if updated within 6 seconds.
+      const gnssIsLive = gnssAge != null && gnssAge < 6;
+      const targetUncertainty = (gnssIsLive && latestGpsAccuracyM.current != null)
         ? Math.max(latestGpsAccuracyM.current, 3.0)
         : filterUncertainty;
+
+      // Smooth uncertainty transition to eliminate jarring jumps (e.g. 5 -> 20 -> 5)
+      if (smoothUncertaintyRef.current == null) {
+        smoothUncertaintyRef.current = targetUncertainty;
+      } else {
+        const alpha = targetUncertainty < smoothUncertaintyRef.current ? 0.25 : 0.05;
+        smoothUncertaintyRef.current = smoothUncertaintyRef.current * (1 - alpha) + targetUncertainty * alpha;
+      }
+      const effectiveUncertainty = Math.round(smoothUncertaintyRef.current * 10) / 10;
       setUncertaintyM(effectiveUncertainty);
       setGnssAgeSec(gnssAge);
-      // Either a fix went stale, or none ever arrived and enough time has
-      // passed that one should have — both are "running on inertial only".
+
       const uptimeSec = (Date.now() - mountedAtMsRef.current) / 1000;
-      const inertialOnly = gnssAge != null ? gnssAge > 5 : uptimeSec > 8;
+      const inertialOnly = gnssAge != null ? gnssAge > 6 : uptimeSec > 8;
       setIsInertialOnly(inertialOnly);
       if (Date.now() - lastFusionLogRef.current > 2000) {
         console.log(
@@ -462,6 +452,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
     }, UPDATE_INTERVAL_MS);
 
     let watchId: number | null = null;
+    let gpsRecoveryInterval: ReturnType<typeof setInterval> | null = null;
     requestLocationPermission().then(granted => {
       // The hook can unmount while this permission promise is still
       // pending; without this check we would register a watch that the
@@ -477,6 +468,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
       }
       setGpsStatus('waiting for fix…');
       const handlePosition = (position: GeolocationResponse) => {
+        if (cancelled) return;
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
         latestGpsSpeedMs.current = speed;
@@ -507,6 +499,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
           smoothLatLonRef.current = { lat: latitude, lon: longitude };
           fusionFilterRef.current!.resetPosition(0, 0);
           setFusedLatLon({ lat: latitude, lon: longitude });
+          smoothUncertaintyRef.current = Math.max(currentAcc, 3.0);
+          setUncertaintyM(smoothUncertaintyRef.current);
           return;
         }
 
@@ -518,30 +512,67 @@ export function useDhruvaFusion(): DhruvaFusionState {
         fusionFilterRef.current!.updateGpsPosition(x, y, gpsAccuracyToNoiseVariance(currentAcc));
       };
 
-      // 1. Fresh immediate fix request (never use 5-minute-old stale cache that snaps on start)
-      Geolocation.getCurrentPosition(
-        handlePosition,
-        _err => {
-          Geolocation.getCurrentPosition(
+      const startWatching = () => {
+        if (cancelled) return;
+        if (watchId != null) {
+          try {
+            Geolocation.clearWatch(watchId);
+          } catch (_) {}
+          watchId = null;
+        }
+        try {
+          watchId = Geolocation.watchPosition(
             handlePosition,
-            err => console.log('[gps] fallback location error:', err.message),
-            { enableHighAccuracy: false, timeout: 5000, maximumAge: 10000 },
+            error => {
+              console.log('[gps] watchPosition error:', error.message);
+              if (!originRef.current) {
+                setGpsStatus('waiting for GPS…');
+              }
+            },
+            { enableHighAccuracy: true, distanceFilter: 0, interval: 1000, fastestInterval: 500 },
           );
-        },
-        { enableHighAccuracy: true, timeout: 5000, maximumAge: 5000 },
-      );
+        } catch (e) {
+          console.log('[gps] watchPosition threw:', e);
+        }
+      };
 
-      // 2. Continuous high-accuracy stream
-      watchId = Geolocation.watchPosition(
-        handlePosition,
-        error => {
-          console.log('[gps] watchPosition error:', error.message);
+      const requestFreshFix = () => {
+        if (cancelled) return;
+        Geolocation.getCurrentPosition(
+          handlePosition,
+          _err => {
+            Geolocation.getCurrentPosition(
+              handlePosition,
+              _err2 => {
+                if (!originRef.current && !cancelled) {
+                  setGpsStatus('waiting for GPS…');
+                }
+              },
+              { enableHighAccuracy: false, timeout: 2500, maximumAge: 2000 },
+            );
+          },
+          { enableHighAccuracy: true, timeout: 2500, maximumAge: 2000 },
+        );
+      };
+
+      requestFreshFix();
+      startWatching();
+
+      // Active GPS reconnection loop:
+      // If the app was opened with GPS off and the user later turns it on,
+      // watchPosition will be stalled in an error state on Android.
+      // This poller detects when GPS is turned on and instantly acquires the fix.
+      gpsRecoveryInterval = setInterval(() => {
+        if (cancelled) return;
+        const now = Date.now();
+        const hasRecentFix = lastGpsFixTimeMs.current > 0 && (now - lastGpsFixTimeMs.current < 4000);
+        if (!hasRecentFix) {
+          requestFreshFix();
           if (!originRef.current) {
-            setGpsStatus(`waiting: ${error.message}`);
+            startWatching();
           }
-        },
-        { enableHighAccuracy: true, distanceFilter: 0, interval: 1000, fastestInterval: 500 },
-      );
+        }
+      }, 2000);
     });
 
     return () => {
@@ -551,6 +582,9 @@ export function useDhruvaFusion(): DhruvaFusionState {
       magSub.unsubscribe();
       gravSub.unsubscribe();
       clearInterval(tickInterval);
+      if (gpsRecoveryInterval != null) {
+        clearInterval(gpsRecoveryInterval);
+      }
       if (watchId != null) {
         Geolocation.clearWatch(watchId);
       }
