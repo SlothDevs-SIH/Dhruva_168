@@ -172,6 +172,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   // sensors — still enough to eyeball real values during Day 1 smoke tests.
   const lastLogRef = useRef(0);
   const lastModelLogRef = useRef(0);
+  const lastGpsLogRef = useRef(0);
 
   useEffect(() => {
     const accelSub = accelerometer.subscribe(v => {
@@ -343,6 +344,12 @@ export function useDhruvaFusion(): DhruvaFusionState {
           speedKmh: speed != null ? speed * 3.6 : null,
         });
         setGpsStatus('live');
+        if (Date.now() - lastGpsLogRef.current > 1000) {
+          console.log(
+            `[sensor] gps lat=${latitude.toFixed(6)} lon=${longitude.toFixed(6)} acc=${currentAcc.toFixed(1)}m`,
+          );
+          lastGpsLogRef.current = Date.now();
+        }
 
         // Establish origin on first fix or re-anchor if a significantly better satellite fix arrives
         let origin = originRef.current;

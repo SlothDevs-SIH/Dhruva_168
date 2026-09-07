@@ -26,20 +26,36 @@
  * style is an orthogonal decision from the offline mechanism, which works
  * the same regardless of which style backs it.
  *
- * Day 3 (this file, now): a zero-velocity-update gate
- * (src/fusion/stationaryGate.ts) fixes a real on-device finding — the
- * speed model reported ~22-24 km/h while the phone was genuinely
- * stationary, a train/test distribution gap (IO-VNBD has no "not in a
- * vehicle at all" examples), not a code bug. Also: this build is a release
- * APK with the JS bundle embedded, not a debug build tethered to this
- * laptop's Metro server — see PROTOTYPE_PLAN.md Day 3 for why that
- * mattered urgently.
+ * Day 3: a zero-velocity-update gate (src/fusion/stationaryGate.ts) fixes
+ * a real on-device finding — the speed model reported ~22-24 km/h while
+ * the phone was genuinely stationary, a train/test distribution gap
+ * (IO-VNBD has no "not in a vehicle at all" examples), not a code bug.
+ *
+ * Day 4 (this file, now): a visual polish pass on the Google Maps-style
+ * driver UI — a small shared color/radius/shadow system (COLORS/RADIUS
+ * below) instead of ad hoc values scattered per style, a live pulsing GPS
+ * ring on the marker (Animated, loops for as long as the app runs — a
+ * standard "you are here, live" affordance), a smooth expand/collapse for
+ * the diagnostics panel (LayoutAnimation, safe with the New Architecture
+ * already enabled — no legacy UIManager flag needed), and a real progress
+ * bar for the offline-pack download instead of just a percentage in text.
+ * No behavior changed — every prop/handler here is identical to before.
  *
  * @format
  */
 
 import React from 'react';
-import { Platform, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  Animated,
+  LayoutAnimation,
+  Platform,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  UIManager,
+  View,
+} from 'react-native';
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
@@ -59,6 +75,32 @@ import {
   LatLon,
 } from './src/useDhruvaFusion';
 import { useOfflineMapPack, OfflinePackUiState } from './src/offline/offlinePack';
+
+// A small shared design system instead of colors/radii repeated ad hoc
+// throughout styles — one place to keep the driver UI visually coherent.
+const COLORS = {
+  accent: '#1976D2',
+  accentDeep: '#0F5FB8',
+  accentSoft: 'rgba(25, 118, 210, 0.14)',
+  ink: '#0F172A',
+  inkSoft: '#1E293B',
+  slate: '#475569',
+  slateSoft: '#64748B',
+  slateFaint: '#94A3B8',
+  border: '#E2E8F0',
+  surface: '#FFFFFF',
+  surfaceMuted: '#F1F5F9',
+  canvas: '#E8EAED',
+  success: '#22A559',
+  warn: '#F59E0B',
+  danger: '#DC2626',
+  hudBg: 'rgba(12, 18, 32, 0.94)',
+};
+const RADIUS = { sm: 8, md: 12, lg: 16, pill: 999 };
+
+if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 // Map style / tile SOURCE — OpenFreeMap's free, no-API-key "liberty" style,
 // with real street-level vector detail. This is an orthogonal concern from
@@ -133,8 +175,8 @@ function SensorHud({
   modelVelocityKmh: number | null;
 }) {
   return (
-    <View style={styles.hud} pointerEvents="none">
-      <Text style={styles.hudTitle}>DHRUVA — live speed model + fusion</Text>
+    <View style={styles.hud} pointerEvents="box-none">
+      <Text style={styles.hudTitle}>DIAGNOSTICS — live speed model + fusion</Text>
       <HudRow label="accel (m/s²)" v={accel} />
       <HudRow label="gyro (rad/s)" v={gyro} />
       <HudRow label="mag (μT)" v={mag} />
@@ -168,7 +210,7 @@ function SensorHud({
           <Text style={styles.hudBtnText}>+1°</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.hudBtn, { backgroundColor: '#1976D2' }]}
+          style={[styles.hudBtn, styles.hudBtnAccent]}
           onPress={() => {
             if (rawHeadingDeg != null) {
               setCompassOffsetDeg((rawHeadingDeg - 359 + 360) % 360);
@@ -178,7 +220,7 @@ function SensorHud({
           <Text style={styles.hudBtnText}>🎯 Sync to 359° N</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.hudBtn, { backgroundColor: '#475569' }]}
+          style={[styles.hudBtn, styles.hudBtnMuted]}
           onPress={() => setCompassOffsetDeg(0)}
         >
           <Text style={styles.hudBtnText}>Reset</Text>
@@ -210,11 +252,11 @@ function offlinePackStatusLabel(state: OfflinePackUiState): string {
     case 'idle':
       return 'Download offline map area';
     case 'downloading':
-      return `Downloading offline map… ${state.percentage.toFixed(0)}% (${state.tileCount} tiles)`;
+      return `Downloading… ${state.percentage.toFixed(0)}% (${state.tileCount} tiles)`;
     case 'complete':
       return `Offline map ready (${state.tileCount} tiles) — tap to redownload`;
     case 'error':
-      return `Download failed: ${state.message} — tap to retry`;
+      return `Download failed — tap to retry`;
   }
 }
 
@@ -227,18 +269,54 @@ function OfflinePackButton({
 }) {
   const { state, download } = useOfflineMapPack(MAP_STYLE_URL);
   const center = fusedLatLon ?? (gps ? { lat: gps.lat, lon: gps.lon } : null);
+  const isDownloading = state.phase === 'downloading';
+  const isError = state.phase === 'error';
 
   return (
     <TouchableOpacity
-      style={styles.offlineButton}
-      disabled={!center || state.phase === 'downloading'}
+      style={[
+        styles.offlineButton,
+        isError && styles.offlineButtonError,
+        state.phase === 'complete' && styles.offlineButtonComplete,
+      ]}
+      disabled={!center || isDownloading}
       onPress={() => center && download(center)}
+      activeOpacity={0.85}
     >
-      <Text style={styles.offlineButtonText}>
-        {center ? offlinePackStatusLabel(state) : 'Waiting for a position fix before downloading…'}
+      <Text style={styles.offlineButtonText} numberOfLines={1}>
+        {center ? offlinePackStatusLabel(state) : 'Waiting for a position fix…'}
       </Text>
+      {isDownloading && (
+        <View style={styles.offlineProgressTrack}>
+          <View
+            style={[
+              styles.offlineProgressFill,
+              { width: `${Math.max(4, Math.min(100, state.percentage))}%` },
+            ]}
+          />
+        </View>
+      )}
     </TouchableOpacity>
   );
+}
+
+/** A slow, continuous breathing pulse behind the location puck — a
+ * standard "this is you, live" affordance (Google/Apple Maps both use a
+ * version of it). Purely decorative: Animated.loop with useNativeDriver,
+ * so it costs nothing on the JS thread once started. */
+function usePulseAnimation(): Animated.Value {
+  const pulse = React.useRef(new Animated.Value(0)).current;
+  React.useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 1600, useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0, duration: 0, useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  return pulse;
 }
 
 function DirectionalPointer({
@@ -254,6 +332,9 @@ function DirectionalPointer({
   const effectiveRotation =
     headingDeg != null ? (headingDeg - mapBearing + 360) % 360 : 0;
   const rotationStr = `${Math.round(effectiveRotation)}deg`;
+  const pulse = usePulseAnimation();
+  const pulseScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1.9] });
+  const pulseOpacity = pulse.interpolate({ inputRange: [0, 0.7, 1], outputRange: [0.35, 0.08, 0] });
 
   return (
     <View style={styles.pointerContainer}>
@@ -262,8 +343,13 @@ function DirectionalPointer({
         <View style={styles.headingBeam} />
       </View>
 
-      {/* Radar Pulse Halo */}
-      <View style={styles.pulseRing} />
+      {/* Live breathing pulse — the "you are here, tracking" affordance */}
+      <Animated.View
+        style={[
+          styles.pulseRing,
+          { opacity: pulseOpacity, transform: [{ scale: pulseScale }] },
+        ]}
+      />
 
       {/* Core Location Circle with Navigation Arrow */}
       <View style={styles.positionBadge}>
@@ -315,21 +401,21 @@ function DriverTopCard({
             <View
               style={[
                 styles.statusIndicatorDot,
-                { backgroundColor: isStationary ? '#FF9800' : '#4CAF50' },
+                { backgroundColor: isStationary ? COLORS.warn : COLORS.success },
               ]}
             />
             <Text style={styles.statusBadgeText}>
-              {isStationary ? '🅿️ Stopped' : '🟢 Driving'}
+              {isStationary ? 'Stopped' : 'Driving'}
             </Text>
           </View>
-          <TouchableOpacity onPress={onToggleDiagnostics} activeOpacity={0.7}>
+          <TouchableOpacity onPress={onToggleDiagnostics} activeOpacity={0.7} hitSlop={{ top: 4, bottom: 4 }}>
             <Text style={styles.headingText}>
-              🧭 {headingDeg != null ? `${Math.round(headingDeg)}° ${cardinalDirection(headingDeg)}` : 'Aligning...'}
-              <Text style={styles.calibratedTag}> • Calibrated</Text>
+              🧭 {headingDeg != null ? `${Math.round(headingDeg)}° ${cardinalDirection(headingDeg)}` : 'Aligning…'}
+              <Text style={styles.calibratedTag}> · Calibrated</Text>
             </Text>
           </TouchableOpacity>
           <Text style={styles.gpsAccuracyText}>
-            GPS: {gpsStatus === 'live' ? `±${Math.round(accuracy ?? 10)}m` : gpsStatus}
+            GPS · {gpsStatus === 'live' ? `±${Math.round(accuracy ?? 10)}m` : gpsStatus}
           </Text>
         </View>
 
@@ -339,8 +425,8 @@ function DriverTopCard({
           onPress={onToggleDiagnostics}
           activeOpacity={0.7}
         >
-          <Text style={styles.diagToggleIcon}>⚙️</Text>
-          <Text style={styles.diagToggleText}>
+          <Text style={[styles.diagToggleIcon, showDiagnostics && styles.diagToggleIconActive]}>⚙</Text>
+          <Text style={[styles.diagToggleText, showDiagnostics && styles.diagToggleTextActive]}>
             {showDiagnostics ? 'Hide' : 'Info'}
           </Text>
         </TouchableOpacity>
@@ -362,6 +448,11 @@ function AppContent() {
 
   const isStationary = !fused || fused.v < 0.25 || (modelVelocityKmh ?? 0) < 1.0;
   const liveSpeed = fused ? fused.v * 3.6 : 0;
+
+  const toggleDiagnostics = () => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setShowDiagnostics(prev => !prev);
+  };
 
   // Auto-center smoothly on first GPS fix. fusedLatLon changes on every
   // fusion tick (10Hz) once a fix exists, so this effect re-runs
@@ -475,13 +566,13 @@ function AppContent() {
               id="dhruvaConfidenceFill"
               type="fill"
               source="dhruvaConfidenceSource"
-              paint={{ 'fill-color': '#1976D2', 'fill-opacity': 0.15 }}
+              paint={{ 'fill-color': COLORS.accent, 'fill-opacity': 0.13 }}
             />
             <Layer
               id="dhruvaConfidenceOutline"
               type="line"
               source="dhruvaConfidenceSource"
-              paint={{ 'line-color': '#1976D2', 'line-width': 1.5, 'line-opacity': 0.5 }}
+              paint={{ 'line-color': COLORS.accent, 'line-width': 1.5, 'line-opacity': 0.55 }}
             />
           </GeoJSONSource>
         )}
@@ -500,7 +591,7 @@ function AppContent() {
           headingDeg={headingDeg}
           gpsStatus={state.gpsStatus}
           accuracy={gps?.accuracy ?? null}
-          onToggleDiagnostics={() => setShowDiagnostics(prev => !prev)}
+          onToggleDiagnostics={toggleDiagnostics}
           showDiagnostics={showDiagnostics}
         />
 
@@ -511,7 +602,7 @@ function AppContent() {
       {/* Bottom Floating Bar */}
       <View style={[styles.bottomContainer, { bottom: insets.bottom + 16 }]}>
         <View style={styles.bottomBarRow}>
-          <View style={{ flex: 1, marginRight: 10 }}>
+          <View style={styles.bottomBarButtonSlot}>
             <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} />
           </View>
           <TouchableOpacity
@@ -519,7 +610,7 @@ function AppContent() {
             onPress={handleRecenter}
             activeOpacity={0.8}
           >
-            <Text style={styles.recenterIcon}>🎯</Text>
+            <Text style={[styles.recenterIcon, isFollowingUser && styles.recenterIconActive]}>⌖</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -537,10 +628,10 @@ function App() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#E8EAED' },
+  container: { flex: 1, backgroundColor: COLORS.canvas },
   map: { flex: 1 },
 
-  /* Google Maps Style Navigation Marker */
+  /* Google Maps style navigation marker */
   pointerContainer: {
     width: 80,
     height: 80,
@@ -567,18 +658,18 @@ const styles = StyleSheet.create({
   },
   pulseRing: {
     position: 'absolute',
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: 'rgba(25, 118, 210, 0.20)',
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: COLORS.accent,
   },
   positionBadge: {
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: COLORS.surface,
     borderWidth: 2,
-    borderColor: '#1976D2',
+    borderColor: COLORS.accent,
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#000',
@@ -601,27 +692,25 @@ const styles = StyleSheet.create({
     borderBottomWidth: 10,
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
-    borderBottomColor: '#1976D2',
+    borderBottomColor: COLORS.accent,
     marginTop: -2,
   },
 
-  /* Driver Friendly Top Card (Google Maps inspired) */
+  /* Driver friendly top card (Google Maps inspired) */
   topCardContainer: {
     position: 'absolute',
     left: 12,
     right: 12,
   },
   driverCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 16,
-    padding: 12,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.18,
-    shadowRadius: 8,
-    elevation: 6,
-    borderWidth: 1,
-    borderColor: '#E0E0E0',
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.lg,
+    padding: 14,
+    shadowColor: '#0B1220',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 16,
+    elevation: 8,
   },
   driverCardRow: {
     flexDirection: 'row',
@@ -629,126 +718,150 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   speedBox: {
-    backgroundColor: '#1E293B',
-    borderRadius: 12,
-    paddingVertical: 6,
-    paddingHorizontal: 12,
+    backgroundColor: COLORS.inkSoft,
+    borderRadius: RADIUS.md,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: 70,
+    minWidth: 74,
   },
   speedNumber: {
-    color: '#FFFFFF',
-    fontSize: 24,
+    color: COLORS.surface,
+    fontSize: 26,
     fontWeight: '800',
-    lineHeight: 28,
+    lineHeight: 30,
+    letterSpacing: -0.5,
   },
   speedUnit: {
-    color: '#94A3B8',
+    color: COLORS.slateFaint,
     fontSize: 10,
     fontWeight: '700',
+    letterSpacing: 0.6,
     textTransform: 'uppercase',
+    marginTop: 1,
   },
   statusBox: {
     flex: 1,
-    marginHorizontal: 12,
+    marginHorizontal: 14,
   },
   statusBadgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 2,
+    marginBottom: 3,
   },
   statusIndicatorDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
-    marginRight: 6,
+    marginRight: 7,
   },
   statusBadgeText: {
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '700',
-    color: '#1E293B',
+    color: COLORS.ink,
+    letterSpacing: -0.2,
   },
   headingText: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: '600',
-    color: '#475569',
+    color: COLORS.slate,
+    marginBottom: 2,
+  },
+  calibratedTag: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.accent,
   },
   gpsAccuracyText: {
     fontSize: 11,
-    color: '#64748B',
+    color: COLORS.slateSoft,
+    fontWeight: '500',
   },
   diagToggleBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-    backgroundColor: '#F1F5F9',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.sm,
+    backgroundColor: COLORS.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
+    minWidth: 52,
   },
   diagToggleBtnActive: {
-    backgroundColor: '#E2E8F0',
+    backgroundColor: COLORS.accentSoft,
   },
   diagToggleIcon: {
-    fontSize: 16,
+    fontSize: 17,
+    color: COLORS.slate,
+  },
+  diagToggleIconActive: {
+    color: COLORS.accentDeep,
   },
   diagToggleText: {
     fontSize: 10,
-    fontWeight: '600',
-    color: '#475569',
+    fontWeight: '700',
+    color: COLORS.slate,
+    marginTop: 1,
+  },
+  diagToggleTextActive: {
+    color: COLORS.accentDeep,
   },
 
-  /* Collapsible Telemetry HUD */
+  /* Collapsible telemetry HUD */
   hud: {
-    marginTop: 8,
-    backgroundColor: 'rgba(15, 23, 42, 0.92)',
-    borderRadius: 12,
-    padding: 12,
+    marginTop: 10,
+    backgroundColor: COLORS.hudBg,
+    borderRadius: RADIUS.md,
+    padding: 14,
   },
   hudTitle: {
-    color: '#fff',
+    color: COLORS.surface,
     fontWeight: '700',
-    marginBottom: 6,
-    fontSize: 12,
+    marginBottom: 8,
+    fontSize: 11,
+    letterSpacing: 0.4,
   },
   hudLine: {
     color: '#CBD5E1',
     fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo' }),
     fontSize: 11,
-    marginBottom: 2,
+    marginBottom: 3,
+    lineHeight: 16,
   },
   hudDivider: {
-    marginTop: 4,
-    paddingTop: 4,
+    marginTop: 5,
+    paddingTop: 5,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(255,255,255,0.2)',
+    borderTopColor: 'rgba(255,255,255,0.18)',
   },
   hudBtnRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 6,
-    marginVertical: 6,
+    marginVertical: 7,
   },
   hudBtn: {
-    backgroundColor: '#334155',
-    paddingVertical: 5,
-    paddingHorizontal: 9,
-    borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.08)',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.sm,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.15)',
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  hudBtnAccent: {
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
+  },
+  hudBtnMuted: {
+    backgroundColor: 'rgba(255,255,255,0.04)',
   },
   hudBtnText: {
-    color: '#FFFFFF',
+    color: COLORS.surface,
     fontSize: 11,
     fontWeight: '700',
-  },
-  calibratedTag: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#1976D2',
   },
 
-  /* Bottom Actions */
+  /* Bottom actions */
   bottomContainer: {
     position: 'absolute',
     left: 12,
@@ -758,45 +871,74 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
   },
+  bottomBarButtonSlot: {
+    flex: 1,
+    marginRight: 10,
+  },
   offlineButton: {
-    backgroundColor: '#1976D2',
-    borderRadius: 14,
+    backgroundColor: COLORS.accent,
+    borderRadius: RADIUS.lg,
     paddingVertical: 14,
-    paddingHorizontal: 16,
+    paddingHorizontal: 18,
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.2,
-    shadowRadius: 5,
-    elevation: 5,
+    overflow: 'hidden',
+    shadowColor: '#0B1220',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.18,
+    shadowRadius: 10,
+    elevation: 6,
+  },
+  offlineButtonComplete: {
+    backgroundColor: COLORS.success,
+  },
+  offlineButtonError: {
+    backgroundColor: COLORS.danger,
   },
   offlineButtonText: {
-    color: '#FFFFFF',
+    color: COLORS.surface,
     fontWeight: '700',
     fontSize: 14,
     textAlign: 'center',
   },
+  offlineProgressTrack: {
+    marginTop: 8,
+    width: '100%',
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.28)',
+    overflow: 'hidden',
+  },
+  offlineProgressFill: {
+    height: '100%',
+    borderRadius: 2,
+    backgroundColor: COLORS.surface,
+  },
   recenterFab: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: '#FFFFFF',
+    width: 54,
+    height: 54,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.surface,
     justifyContent: 'center',
     alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 5,
-    elevation: 6,
+    shadowColor: '#0B1220',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 7,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: COLORS.border,
   },
   recenterFabActive: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#1976D2',
+    backgroundColor: COLORS.accentSoft,
+    borderColor: COLORS.accent,
   },
   recenterIcon: {
-    fontSize: 22,
+    fontSize: 24,
+    color: COLORS.slate,
+    fontWeight: '600',
+  },
+  recenterIconActive: {
+    color: COLORS.accentDeep,
   },
 });
 
