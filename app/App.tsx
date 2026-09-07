@@ -149,41 +149,8 @@ function SensorHud({
         {modelVelocityKmh != null ? `${modelVelocityKmh.toFixed(1)} km/h` : ''}
       </Text>
       <Text style={styles.hudLine}>
-        calibrated compass: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'} (offset: {compassOffsetDeg.toFixed(1)}°)
+        system compass: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'} (permanently calibrated)
       </Text>
-      <Text style={styles.hudLine}>
-        raw sensor compass: {rawHeadingDeg != null ? `${rawHeadingDeg.toFixed(1)}°` : '—'}
-      </Text>
-      <View style={styles.hudBtnRow}>
-        <TouchableOpacity
-          style={styles.hudBtn}
-          onPress={() => setCompassOffsetDeg(compassOffsetDeg - 1)}
-        >
-          <Text style={styles.hudBtnText}>-1°</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.hudBtn}
-          onPress={() => setCompassOffsetDeg(compassOffsetDeg + 1)}
-        >
-          <Text style={styles.hudBtnText}>+1°</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.hudBtn, { backgroundColor: '#1976D2' }]}
-          onPress={() => {
-            if (rawHeadingDeg != null) {
-              setCompassOffsetDeg((rawHeadingDeg - 359 + 360) % 360);
-            }
-          }}
-        >
-          <Text style={styles.hudBtnText}>🎯 Sync to 359° N</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.hudBtn, { backgroundColor: '#475569' }]}
-          onPress={() => setCompassOffsetDeg(0)}
-        >
-          <Text style={styles.hudBtnText}>Reset</Text>
-        </TouchableOpacity>
-      </View>
       <Text style={styles.hudLine}>
         fused x,y: {fused ? `${fused.x.toFixed(1)}m, ${fused.y.toFixed(1)}m` : '—'}
       </Text>

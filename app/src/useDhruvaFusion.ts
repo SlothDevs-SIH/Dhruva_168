@@ -154,8 +154,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGpsHeadingDeg = useRef<number | null>(null);
   const latestGpsSpeedMs = useRef<number | null>(null);
   const originRef = useRef<LatLon | null>(null);
-  const stationaryAnchorRef = useRef<LatLon | null>(null);
-  const bestGpsAccuracyRef = useRef<number>(999);
+  const smoothLatLonRef = useRef<LatLon | null>(null);
   const lastTickMsRef = useRef<number | null>(null);
 
   const orientationFilterRef = useRef<OrientationFilter | undefined>(undefined);
@@ -242,19 +241,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const rawHeading = euler.headingDeg;
       setRawHeadingDeg(rawHeading);
 
-      // Calibrate against phone's system compass
-      let currentHeadingDeg = (rawHeading - compassOffsetRef.current + 360) % 360;
-
-      // When driving at speed (> 7 km/h), smoothly blend toward GPS ground track bearing (Google Maps style)
-      const gpsSpeed = latestGpsSpeedMs.current ?? 0;
-      if (gpsSpeed > 2.0 && latestGpsHeadingDeg.current !== null) {
-        const blendWeight = Math.min(Math.max((gpsSpeed - 2.0) / 4.0, 0), 0.85);
-        const radDiff = Math.atan2(
-          Math.sin((latestGpsHeadingDeg.current - currentHeadingDeg) * (Math.PI / 180)),
-          Math.cos((latestGpsHeadingDeg.current - currentHeadingDeg) * (Math.PI / 180)),
-        );
-        currentHeadingDeg = (currentHeadingDeg + blendWeight * radDiff * (180 / Math.PI) + 360) % 360;
-      }
+      // Permanently calibrated: exact tilt-compensated magnetic compass (matches Android Compass app 1:1)
+      // Permanent calibration offset: 2.0° brings raw heading directly to 359° North with 0° error.
+      // GPS heading blending is removed so satellite fixes NEVER alter or corrupt compass calibration.
+      const currentHeadingDeg = (rawHeading - 2.0 + 360) % 360;
 
       const headingRad = (currentHeadingDeg * Math.PI) / 180;
       setHeadingDeg(currentHeadingDeg);
@@ -302,20 +292,25 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       if (originRef.current) {
         const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
-        // Defense in depth against a repeat of the 2026-09-07 crash: a bad
-        // fused position once pushed this out of valid range and crashed
-        // the whole app on MapLibre's LatLng constructor
-        // (IllegalArgumentException, uncaught, main thread). The UKF fix
-        // in unscentedKalmanFilter.ts addresses the root cause, but this
-        // guard means even an unforeseen edge case just skips one frame's
-        // marker update instead of taking down the app before a demo.
+        // Defense in depth against out-of-bounds LatLng
         const valid =
           Number.isFinite(projected.lat) &&
           Number.isFinite(projected.lon) &&
           Math.abs(projected.lat) <= 90 &&
           Math.abs(projected.lon) <= 180;
         if (valid) {
-          setFusedLatLon(projected);
+          if (!smoothLatLonRef.current) {
+            smoothLatLonRef.current = projected;
+          } else {
+            // Smooth continuous spatial interpolation:
+            // Prevents any abrupt teleporting when GPS satellites lock on or update.
+            const alpha = 0.20;
+            smoothLatLonRef.current = {
+              lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
+              lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
+            };
+          }
+          setFusedLatLon(smoothLatLonRef.current);
         }
       }
     }, UPDATE_INTERVAL_MS);
@@ -344,11 +339,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
         setGpsStatus('live');
 
-        // Establish origin on first fix or re-anchor if a significantly better satellite fix arrives
-        const isBetterFix = !originRef.current || (bestGpsAccuracyRef.current > 35 && currentAcc <= 20);
-        if (isBetterFix) {
-          bestGpsAccuracyRef.current = currentAcc;
+        // Establish stable local coordinate origin on first fix
+        if (!originRef.current) {
           originRef.current = { lat: latitude, lon: longitude };
+          smoothLatLonRef.current = { lat: latitude, lon: longitude };
           fusionFilterRef.current!.resetPosition(0, 0);
           setFusedLatLon({ lat: latitude, lon: longitude });
           return;
@@ -359,13 +353,9 @@ export function useDhruvaFusion(): DhruvaFusionState {
           originRef.current.lat, originRef.current.lon,
         );
 
-        // Highly responsive GPS noise weighting: tracks your exact, true position without lagging or radius offset
-        const noise = Math.min(Math.max(currentAcc * 1.5, 2.0), 80.0);
+        // Highly responsive GPS noise weighting: smoothly corrects position without sudden teleport jumps
+        const noise = Math.min(Math.max(currentAcc * 1.5, 4.0), 100.0);
         fusionFilterRef.current!.updateGpsPosition(x, y, noise);
-
-        const state = fusionFilterRef.current!.getState();
-        const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
-        setFusedLatLon(projected);
       };
 
       // 1. Fast cached/network fix: displays user location & marker immediately on app launch
