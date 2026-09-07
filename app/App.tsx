@@ -155,7 +155,7 @@ function makeConfidenceCirclePolygon(
   };
 }
 
-function SensorHud({
+const SensorHud = React.memo(function SensorHudView({
   accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg,
   compassOffsetDeg, setCompassOffsetDeg, uncertaintyM,
   modelStatus, modelVelocityKmh,
@@ -241,7 +241,7 @@ function SensorHud({
       </Text>
     </View>
   );
-}
+});
 
 function HudRow({ label, v }: { label: string; v: Vector3 | null }) {
   return (
@@ -323,7 +323,7 @@ function usePulseAnimation(): Animated.Value {
   return pulse;
 }
 
-function DirectionalPointer({
+const DirectionalPointer = React.memo(function DirectionalPointerView({
   headingDeg,
   mapBearing = 0,
 }: {
@@ -363,9 +363,9 @@ function DirectionalPointer({
       </View>
     </View>
   );
-}
+});
 
-function DriverTopCard({
+const DriverTopCard = React.memo(function DriverTopCardView({
   fusedSpeedKmh,
   isStationary,
   headingDeg,
@@ -450,20 +450,19 @@ function DriverTopCard({
       </View>
     </View>
   );
-}
+});
 
 function AppContent() {
   const insets = useSafeAreaInsets();
   const state = useDhruvaFusion();
-  const { fusedLatLon, uncertaintyM, gps, headingDeg, fused, modelVelocityKmh, gnssAgeSec } = state;
-
-  // "Inertial only" = GNSS corrections have stopped arriving. This is the
-  // demo's headline moment (dead reckoning carrying on alone, with honestly
-  // growing uncertainty), so it drives a visible state change rather than
-  // being left for a judge to infer from a slowly-growing circle. 5s is
-  // comfortably beyond the ~1Hz fix cadence, so a single dropped fix won't
-  // flap the indicator.
-  const isInertialOnly = gnssAgeSec != null && gnssAgeSec > 5;
+  // isInertialOnly is derived in the hook rather than here — it has to
+  // cover both "a fix went stale" and "no fix ever arrived because
+  // location was already off at launch", and the second case needs the
+  // hook's mount time to judge. See its doc comment in useDhruvaFusion.ts.
+  const {
+    fusedLatLon, uncertaintyM, gps, headingDeg, fused, modelVelocityKmh,
+    gnssAgeSec, isInertialOnly,
+  } = state;
 
   const cameraRef = React.useRef<any>(null);
   const [isFollowingUser, setIsFollowingUser] = React.useState(true);
@@ -536,9 +535,21 @@ function AppContent() {
     }
   };
 
-  const confidenceCircle = fusedLatLon
-    ? makeConfidenceCirclePolygon(fusedLatLon, Math.max(uncertaintyM ?? 5, 2))
-    : null;
+  // Rebuilding this 48-vertex polygon on every render (the fusion tick
+  // updates state ~10x/sec) meant re-allocating it — and handing MapLibre
+  // a brand-new GeoJSON object to diff — far more often than the circle
+  // visibly changes. Keyed on values rounded to ~0.1m/1e-6° so it only
+  // rebuilds when the circle would actually look different.
+  const circleLat = fusedLatLon ? Math.round(fusedLatLon.lat * 1e6) / 1e6 : null;
+  const circleLon = fusedLatLon ? Math.round(fusedLatLon.lon * 1e6) / 1e6 : null;
+  const circleRadius = Math.round(Math.max(uncertaintyM ?? 5, 2) * 10) / 10;
+  const confidenceCircle = React.useMemo(
+    () =>
+      circleLat != null && circleLon != null
+        ? makeConfidenceCirclePolygon({ lat: circleLat, lon: circleLon }, circleRadius)
+        : null,
+    [circleLat, circleLon, circleRadius],
+  );
 
   return (
     <View style={styles.container}>

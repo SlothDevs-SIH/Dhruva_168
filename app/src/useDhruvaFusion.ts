@@ -119,13 +119,25 @@ export type DhruvaFusionState = {
   compassOffsetDeg: number;
   setCompassOffsetDeg: (offset: number) => void;
   uncertaintyM: number | null;
-  /** Seconds since the last GNSS fix landed, or null before the very
-   * first one. Drives the "GNSS lost — inertial only" state in the UI:
-   * this is the single most important thing the demo shows (dead
+  /** Seconds since the last GNSS fix landed, or null if no fix has ever
+   * arrived this session. Drives the "GNSS lost — inertial only" state in
+   * the UI: this is the single most important thing the demo shows (dead
    * reckoning continuing, with honestly-growing uncertainty, once
    * satellite corrections stop), so it needs to be visible rather than
-   * something a judge has to infer from a slowly-growing circle. */
+   * something a judge has to infer from a slowly-growing circle.
+   *
+   * NOTE the null case matters as much as the number: launching the app
+   * with location already off (or starting inside a GNSS-denied area) is
+   * just as much an "inertial only" state as losing a fix mid-run —
+   * caught live on-device, where the indicator stayed silent in exactly
+   * that scenario. Use isInertialOnly below rather than testing this
+   * directly. */
   gnssAgeSec: number | null;
+  /** True whenever GNSS corrections aren't arriving — either they stopped
+   * (>5s since the last fix, comfortably beyond the ~1Hz fix cadence so a
+   * single dropped fix won't flap it) or none ever arrived and the app has
+   * been running long enough that we'd expect one by now. */
+  isInertialOnly: boolean;
   modelStatus: string;
   modelVelocityKmh: number | null;
   /** The fused position reprojected back to lat/lon, or null until the
@@ -150,6 +162,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
   const [uncertaintyM, setUncertaintyM] = useState<number | null>(null);
   const [gnssAgeSec, setGnssAgeSec] = useState<number | null>(null);
+  const [isInertialOnly, setIsInertialOnly] = useState(false);
+  const mountedAtMsRef = useRef(Date.now());
   const [modelStatus, setModelStatus] = useState('loading…');
   const [modelVelocityKmh, setModelVelocityKmh] = useState<number | null>(null);
   const [fusedLatLon, setFusedLatLon] = useState<LatLon | null>(null);
@@ -183,21 +197,46 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const lastLogRef = useRef(0);
   const lastModelLogRef = useRef(0);
   const lastGpsLogRef = useRef(0);
+  const lastFusionLogRef = useRef(0);
+  // Throttle gates for pushing raw sensor values into React state (see the
+  // comment in the subscription block below).
+  const lastAccelUiRef = useRef(0);
+  const lastGyroUiRef = useRef(0);
+  const lastMagUiRef = useRef(0);
 
   useEffect(() => {
+    // The raw accel/gyro/mag values feed two very different consumers:
+    // the fusion math (via the refs, which must update at the full sensor
+    // rate — nothing below throttles those) and the diagnostics HUD text,
+    // which is collapsed by default and is just numbers for a human to
+    // eyeball. Pushing all three into React state at the full 10Hz meant
+    // ~30 extra re-renders per second of the entire tree — including the
+    // map, marker and camera — to update text that's usually not even on
+    // screen, which is the main source of UI jank. Throttled to ~3Hz:
+    // still perfectly readable, ~10x less render pressure.
+    const SENSOR_UI_THROTTLE_MS = 300;
     const accelSub = accelerometer.subscribe(v => {
       latestAccel.current = v;
-      setAccel(v);
+      if (Date.now() - lastAccelUiRef.current > SENSOR_UI_THROTTLE_MS) {
+        setAccel(v);
+        lastAccelUiRef.current = Date.now();
+      }
       maybeLog('accel', v);
     });
     const gyroSub = gyroscope.subscribe(v => {
       latestGyro.current = v;
-      setGyro(v);
+      if (Date.now() - lastGyroUiRef.current > SENSOR_UI_THROTTLE_MS) {
+        setGyro(v);
+        lastGyroUiRef.current = Date.now();
+      }
       maybeLog('gyro', v);
     });
     const magSub = magnetometer.subscribe(v => {
       latestMag.current = v;
-      setMag(v);
+      if (Date.now() - lastMagUiRef.current > SENSOR_UI_THROTTLE_MS) {
+        setMag(v);
+        lastMagUiRef.current = Date.now();
+      }
       maybeLog('mag', v);
     });
     const gravSub = gravity.subscribe(v => {
@@ -267,18 +306,18 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       fusionFilterRef.current!.predict(headingRad, dt);
 
-      // Dynamic linear acceleration magnitude (subtract gravity vector from accelerometer)
-      let dynamicAccelMag = 0;
-      if (latestAccel.current && latestGrav.current) {
-        const dx = latestAccel.current.x - latestGrav.current.x;
-        const dy = latestAccel.current.y - latestGrav.current.y;
-        const dz = latestAccel.current.z - latestGrav.current.z;
-        dynamicAccelMag = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      }
-
-      // Check GPS speed (if available and < 0.5 m/s, device is definitely stopped)
+      // GNSS-reported ground speed, when we have a fix, is the one signal
+      // here that directly measures travel rather than inferring it — but
+      // only trust it as evidence of being STOPPED when the fix is fresh
+      // (a stale fix's last-known speed says nothing about now).
       const gpsSpeed = latestGpsSpeedMs.current;
-      const isGpsStopped = gpsSpeed !== null && Number.isFinite(gpsSpeed) && gpsSpeed < 0.5;
+      const gpsFixAgeSec = (Date.now() - lastGpsFixTimeMs.current) / 1000;
+      const isGpsStopped =
+        lastGpsFixTimeMs.current !== 0 &&
+        gpsFixAgeSec < 3 &&
+        gpsSpeed !== null &&
+        Number.isFinite(gpsSpeed) &&
+        gpsSpeed < 0.5;
 
       // Real velocity observation from the trained speed model. Per
       // DHRUVA_PROJECT_CONTEXT.md's communication rules ("say velocity
@@ -293,14 +332,23 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
         const predictedMs = model.predictVelocityMs();
         if (predictedMs != null) {
-          // Device is stationary if:
-          // 1. computeIsStationary says stationary, OR
-          // 2. GPS reports stopped (< 0.5 m/s), OR
-          // 3. Dynamic linear acceleration is negligible (< 1.0 m/s^2 — hand tremor / rotation only)
-          const isStationary =
-            model.isLikelyStationary() ||
-            isGpsStopped ||
-            dynamicAccelMag < 1.0;
+          // Stationary if the windowed ZUPT gate (stationaryGate.ts) says
+          // so, or a FRESH GNSS fix independently reports ~zero ground
+          // speed.
+          //
+          // A third condition was here and has been removed: an
+          // instantaneous `dynamicAccelMag < 1.0` check. It looks
+          // reasonable but breaks the driving demo outright — dynamic
+          // linear acceleration measures *change* in speed, so cruising at
+          // a constant 40km/h on a smooth road sits near zero, well under
+          // that threshold. OR-ing it in meant steady cruising was
+          // classified stationary, which zeroes the velocity observation,
+          // pins the speedometer to 0 and stops the marker moving. The
+          // windowed gate already covers what this was reaching for
+          // (it checks dynamic accel too, but averaged over a 1s window
+          // AND combined with the vibration-texture signal that actually
+          // distinguishes "in a moving vehicle" from "sitting on a desk").
+          const isStationary = model.isLikelyStationary() || isGpsStopped;
 
           const effectiveSpeedMs = isStationary ? 0 : predictedMs;
 
@@ -333,7 +381,19 @@ export function useDhruvaFusion(): DhruvaFusionState {
         ? Math.min(filterUncertainty, Math.max(latestGpsAccuracyM.current, 2.0))
         : filterUncertainty;
       setUncertaintyM(effectiveUncertainty);
-      setGnssAgeSec(lastGpsFixTimeMs.current === 0 ? null : gpsAgeSec);
+      const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
+      setGnssAgeSec(hasEverHadFix ? gpsAgeSec : null);
+      // Either a fix went stale, or none ever arrived and enough time has
+      // passed that one should have — both are "running on inertial only".
+      const uptimeSec = (Date.now() - mountedAtMsRef.current) / 1000;
+      const inertialOnly = hasEverHadFix ? gpsAgeSec > 5 : uptimeSec > 8;
+      setIsInertialOnly(inertialOnly);
+      if (Date.now() - lastFusionLogRef.current > 2000) {
+        console.log(
+          `[fusion] radius=${effectiveUncertainty.toFixed(1)}m gnssAge=${hasEverHadFix ? `${gpsAgeSec.toFixed(1)}s` : 'no-fix-yet'} inertialOnly=${inertialOnly}`,
+        );
+        lastFusionLogRef.current = Date.now();
+      }
 
       if (originRef.current) {
         const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
@@ -347,9 +407,17 @@ export function useDhruvaFusion(): DhruvaFusionState {
           if (!smoothLatLonRef.current) {
             smoothLatLonRef.current = projected;
           } else {
-            // Smooth continuous spatial interpolation:
-            // Prevents any abrupt teleporting when GPS satellites lock on or update.
-            const alpha = 0.12;
+            // Smooth continuous spatial interpolation: prevents abrupt
+            // teleporting when GNSS locks on or a correction lands.
+            //
+            // alpha was 0.12, which at this 10Hz tick means the displayed
+            // marker only covers ~63% of a jump in ~0.8s and ~95% in
+            // ~2.5s — enough visible lag behind the real fused position to
+            // read as the UI being sluggish, especially while moving.
+            // 0.35 keeps the anti-teleport smoothing (a single GNSS jump
+            // still eases in rather than snapping) while tracking roughly
+            // 3x more responsively.
+            const alpha = 0.35;
             smoothLatLonRef.current = {
               lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
               lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
@@ -450,6 +518,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
   return {
     accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg, compassOffsetDeg, setCompassOffsetDeg,
-    uncertaintyM, gnssAgeSec, modelStatus, modelVelocityKmh, fusedLatLon,
+    uncertaintyM, gnssAgeSec, isInertialOnly, modelStatus, modelVelocityKmh, fusedLatLon,
   };
 }
