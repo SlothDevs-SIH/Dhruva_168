@@ -21,6 +21,7 @@ import {
 } from 'react-native-sensors';
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
+import type { GeolocationResponse } from '@react-native-community/geolocation';
 import { OrientationFilter } from './fusion/orientation';
 import { UnscentedFusionFilter, FusionState } from './fusion/unscentedKalmanFilter';
 import { loadSpeedModel, SpeedModel } from './fusion/speedModel';
@@ -322,7 +323,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return;
       }
       setGpsStatus('waiting for fix…');
-      const handlePosition = (position: any) => {
+      const handlePosition = (position: GeolocationResponse) => {
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
         latestGpsSpeedMs.current = speed;

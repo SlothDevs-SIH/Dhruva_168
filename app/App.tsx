@@ -333,27 +333,38 @@ function AppContent() {
   // Auto-center smoothly on first GPS fix. fusedLatLon changes on every
   // fusion tick (10Hz) once a fix exists, so this effect re-runs
   // constantly — the hasCenteredFirstFix guard only lets the *body* run
-  // once, but critically only flips to true once flyTo actually fires.
-  // Marking it done unconditionally (as an earlier version of this did)
-  // is a real bug: the native camera view's ref can still be null on the
-  // very first tick fusedLatLon becomes truthy (a real mount-order race,
-  // reproduced live — the marker appeared on-map while the camera stayed
-  // parked at the world-view initialViewState forever, because the one
-  // attempt silently no-op'd and never retried). Leaving the guard
-  // unset on failure means the next tick's fusedLatLon change tries again,
-  // which in practice resolves within a tick or two of the camera mounting.
+  // once, but critically only flips to true once flyTo actually succeeds.
+  //
+  // This is now a secondary, best-effort mechanism — the primary fix for
+  // "map stays zoomed out" is the `zoom` prop added to the declarative
+  // <MapLibreCamera> binding below (it was missing entirely, so `center`
+  // updates panned to the right lat/lon while zoom stayed at
+  // initialViewState's 4 forever, an imperceptible pan at that scale).
+  // This effect just makes the very first arrival a smooth animated flyTo
+  // instead of the plain 250ms ease the declarative binding uses.
+  //
+  // Guards against a second, deeper race than the outer cameraRef.current
+  // check: this library's Camera.js calls flyTo() -> setStop() ->
+  // findNodeHandle(nativeRef.current), an *internal* ref separate from
+  // cameraRef.current, and throws synchronously
+  // ("NativeCameraComponent ref is null, wait for the map being
+  // initialized") if that inner native view isn't attached yet — which can
+  // be true even when cameraRef.current itself is already non-null. Wrapped
+  // in try/catch so that throw doesn't stop hasCenteredFirstFix from
+  // staying false (so the next tick's fusedLatLon change retries) and
+  // doesn't surface as an unhandled error in a render effect.
   React.useEffect(() => {
-    if (fusedLatLon && !hasCenteredFirstFix.current) {
-      console.log(`[autocenter] fusedLatLon set, cameraRef.current=${!!cameraRef.current}`);
-    }
     if (fusedLatLon && !hasCenteredFirstFix.current && cameraRef.current) {
-      console.log(`[autocenter] flying to ${fusedLatLon.lat},${fusedLatLon.lon}`);
-      cameraRef.current.flyTo({
-        center: [fusedLatLon.lon, fusedLatLon.lat],
-        zoom: DEFAULT_ZOOM,
-        duration: 800,
-      });
-      hasCenteredFirstFix.current = true;
+      try {
+        cameraRef.current.flyTo({
+          center: [fusedLatLon.lon, fusedLatLon.lat],
+          zoom: DEFAULT_ZOOM,
+          duration: 800,
+        });
+        hasCenteredFirstFix.current = true;
+      } catch (err) {
+        console.log('[autocenter] flyTo threw, will retry next tick:', (err as Error).message);
+      }
     }
   }, [fusedLatLon]);
 
@@ -408,6 +419,21 @@ function AppContent() {
               ? [fusedLatLon.lon, fusedLatLon.lat]
               : undefined
           }
+          // This zoom prop was missing before — without it, the declarative
+          // center-prop updates above still panned the camera to the right
+          // lat/lon, but the map stayed at initialViewState's zoom (4, a
+          // whole-world view) forever, since nothing else ever set zoom. At
+          // zoom 4 a pan to the correct coordinates is visually
+          // imperceptible, which is exactly the "map stays zoomed out on
+          // India" symptom reported live. The imperative flyTo() in the
+          // auto-center effect below was meant to cover this by jumping to
+          // DEFAULT_ZOOM once, but depends on the native camera view's
+          // internal ref being attached (a separate, deeper ref than
+          // cameraRef.current itself, inside this library's Camera.js) —
+          // whether or not that race resolves, this declarative zoom
+          // ensures the right zoom level is continuously reasserted every
+          // time isFollowingUser/fusedLatLon changes, not just once.
+          zoom={isFollowingUser && fusedLatLon ? DEFAULT_ZOOM : undefined}
           duration={isFollowingUser ? 250 : 0}
         />
         {confidenceCircle && (
