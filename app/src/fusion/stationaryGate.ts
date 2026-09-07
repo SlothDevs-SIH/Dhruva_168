@@ -47,7 +47,7 @@ export const STATIONARY_GYRO_MEAN_THRESHOLD = 0.75; // rad/s — rotation thresh
  */
 export function computeIsStationary(rows: readonly number[][]): boolean {
   if (rows.length < STATIONARY_CHECK_SAMPLES) {
-    return false; // not enough evidence yet to claim stationary either way
+    return true; // Safe default: while warming up, treat as stationary to avoid start-up movement spikes
   }
   const recent = rows.slice(-STATIONARY_CHECK_SAMPLES);
 
@@ -68,10 +68,18 @@ export function computeIsStationary(rows: readonly number[][]): boolean {
   const accelVariance = accelMags.reduce((a, b) => a + (b - meanAccelMag) ** 2, 0) / accelMags.length;
   const accelStd = Math.sqrt(accelVariance);
 
-  // 3. Dynamic motion check:
-  // Genuine vehicle motion produces sustained linear acceleration or road vibration.
-  // Pure rotational gyro (e.g. rotating the phone to align with North) produces negligible
-  // dynamic linear acceleration and MUST NOT be classified as vehicle travel.
+  // 3. Gyroscope rotation magnitude:
+  // Turning or rotating the phone in hand produces high angular velocity (> 0.45 rad/s).
+  // A vehicle driving down a road has angular velocity < 0.2 rad/s.
+  // When rotating the phone in hand, classify as stationary so the map marker NEVER wanders or moves.
+  const gyroMags = recent.map(r => Math.sqrt((r[6] ?? 0) ** 2 + (r[7] ?? 0) ** 2 + (r[8] ?? 0) ** 2));
+  const meanGyroMag = gyroMags.reduce((a, b) => a + b, 0) / gyroMags.length;
+  if (meanGyroMag > 0.45) {
+    return true;
+  }
+
+  // 4. Dynamic motion check:
+  // Genuine vehicle motion produces sustained linear acceleration and road vibration texture.
   return (
     meanDynamicAccel < STATIONARY_DYNAMIC_ACCEL_THRESHOLD &&
     accelStd < STATIONARY_ACCEL_STD_THRESHOLD

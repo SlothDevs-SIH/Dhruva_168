@@ -342,13 +342,12 @@ export function useDhruvaFusion(): DhruvaFusionState {
       if (gpsSpeed != null && Number.isFinite(gpsSpeed) && gpsSpeed > 0.5) {
         hasSeenRealGpsSpeedRef.current = true;
       }
+      // While GNSS is active (fix < 4s old), trust GNSS speed directly:
+      // If GNSS reports speed < 0.8 m/s (~3 km/h), the vehicle is stationary.
       const isGpsStopped =
         lastGpsFixTimeMs.current !== 0 &&
-        gpsFixAgeSec < 3 &&
-        hasSeenRealGpsSpeedRef.current &&
-        gpsSpeed !== null &&
-        Number.isFinite(gpsSpeed) &&
-        gpsSpeed < 0.5;
+        gpsFixAgeSec < 4 &&
+        (gpsSpeed === null || gpsSpeed < 0.8);
 
       // Real velocity observation from the trained speed model. Per
       // DHRUVA_PROJECT_CONTEXT.md's communication rules ("say velocity
@@ -387,25 +386,28 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       const state = fusionFilterRef.current!.getState();
       setFused(state);
-      const filterUncertainty = fusionFilterRef.current!.getPositionUncertaintyMetres();
       const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
       const gnssAge = hasEverHadFix ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
 
       // GNSS fix freshness: consider live if updated within 6 seconds.
       const gnssIsLive = gnssAge != null && gnssAge < 6;
-      const targetUncertainty = (gnssIsLive && latestGpsAccuracyM.current != null)
-        ? Math.max(latestGpsAccuracyM.current, 3.0)
-        : filterUncertainty;
 
-      // Smooth uncertainty transition to eliminate jarring jumps (e.g. 5 -> 20 -> 5)
-      if (smoothUncertaintyRef.current == null) {
-        smoothUncertaintyRef.current = targetUncertainty;
+      let stableRadius = 5.0;
+      if (gnssIsLive) {
+        // GPS is ON: rock-solid calm confidence radius (5.0m default, 10.0m if degraded, 15.0m if poor)
+        const acc = latestGpsAccuracyM.current ?? 5.0;
+        stableRadius = acc <= 8.0 ? 5.0 : acc <= 14.0 ? 10.0 : 15.0;
       } else {
-        const alpha = targetUncertainty < smoothUncertaintyRef.current ? 0.25 : 0.05;
-        smoothUncertaintyRef.current = smoothUncertaintyRef.current * (1 - alpha) + targetUncertainty * alpha;
+        // GPS is OFF: completely stable, predictable dead-reckoning expansion:
+        // Grows by exactly 30 meters over 10 minutes (0.05 m/s, or 0.5m every 10 seconds)
+        const lostSec = gnssAge != null ? Math.max(gnssAge - 5, 0) : 0;
+        const deadReckonGrowth = 30.0 * (lostSec / 600); // 30m / 600s = 0.05m/s
+        const rawRadius = 5.0 + deadReckonGrowth;
+        // Step in calm 0.5m increments so UI never jitters or flickers
+        stableRadius = Math.round(rawRadius * 2) / 2;
       }
-      const effectiveUncertainty = Math.round(smoothUncertaintyRef.current * 10) / 10;
-      setUncertaintyM(effectiveUncertainty);
+
+      setUncertaintyM(stableRadius);
       setGnssAgeSec(gnssAge);
 
       const uptimeSec = (Date.now() - mountedAtMsRef.current) / 1000;
@@ -413,12 +415,20 @@ export function useDhruvaFusion(): DhruvaFusionState {
       setIsInertialOnly(inertialOnly);
       if (Date.now() - lastFusionLogRef.current > 2000) {
         console.log(
-          `[fusion] radius=${effectiveUncertainty.toFixed(1)}m gnssAge=${gnssAge != null ? `${gnssAge.toFixed(1)}s` : 'no-fix-yet'} inertialOnly=${inertialOnly}`,
+          `[fusion] radius=${stableRadius.toFixed(1)}m gnssAge=${gnssAge != null ? `${gnssAge.toFixed(1)}s` : 'no-fix-yet'} inertialOnly=${inertialOnly}`,
         );
         lastFusionLogRef.current = Date.now();
       }
 
       if (originRef.current) {
+        // If stationary (phone held in hand, stopped at signal, or desk), freeze position
+        // so hand movements and rotations never cause the map pointer to wander or move!
+        const isStationary = !state.v || state.v < 0.25;
+        if (isStationary && smoothLatLonRef.current) {
+          setFusedLatLon(smoothLatLonRef.current);
+          return;
+        }
+
         const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
         // Defense in depth against out-of-bounds LatLng
         const valid =
