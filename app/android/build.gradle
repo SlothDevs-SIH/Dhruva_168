@@ -1,16 +1,9 @@
 buildscript {
     ext {
-<<<<<<< HEAD
         buildToolsVersion = "37.0.0"
         minSdkVersion = 24
         compileSdkVersion = 37
         targetSdkVersion = 36
-=======
-        buildToolsVersion = "35.0.0"
-        minSdkVersion = 24
-        compileSdkVersion = 35
-        targetSdkVersion = 35
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
         ndkVersion = "27.1.12297006"
         kotlinVersion = "2.2.0"
     }

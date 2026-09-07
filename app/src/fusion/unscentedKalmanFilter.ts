@@ -215,20 +215,21 @@ export class UnscentedFusionFilter {
     if (!Number.isFinite(headingRad) || !Number.isFinite(dtSec) || dtSec < 0) {
       return;
     }
-<<<<<<< HEAD
-    const cosH = Math.cos(headingRad);
-    const sinH = Math.sin(headingRad);
-    const f = (s: StateVec): StateVec => [
-      s[0] + s[2] * cosH * dtSec,
-      s[1] + s[2] * sinH * dtSec,
-      s[2],
-    ];
-=======
     const sinH = Math.sin(headingRad);
     const cosH = Math.cos(headingRad);
-    // In geographic ENU: x is East, y is North.
-    // headingRad is clockwise from North (0 rad = North, pi/2 rad = East).
-    // If velocity is below deadband (0.25 m/s ~= 0.9 km/h), treat as stationary (no position increment)
+    // In geographic ENU: x is East, y is North. headingRad is now a compass
+    // bearing — clockwise from North (0 rad = North, pi/2 rad = East),
+    // matching computeAndroidCompassAzimuth() in orientation.ts (2026-09-08
+    // compass-alignment fix). sin/cos are swapped from the original
+    // math-convention (0 rad = East, counter-clockwise) version to match:
+    // getting this wrong silently sends the marker in the wrong direction
+    // of travel rather than crashing, so it's easy to miss — verify against
+    // a real compass heading if this ever looks off again.
+    //
+    // Velocity below a small deadband (0.25 m/s ~= 0.9 km/h) is treated as
+    // exactly stationary (no position increment) — a second, independent
+    // layer against residual-velocity creep on top of the ZUPT gate in
+    // stationaryGate.ts.
     const f = (s: StateVec): StateVec => {
       const speed = s[2] < 0.25 ? 0 : s[2];
       return [
@@ -237,30 +238,31 @@ export class UnscentedFusionFilter {
         speed,
       ];
     };
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 
     const sigmas = sigmaPoints(this.state, this.P).map(f);
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
-<<<<<<< HEAD
+    // NOTE: an earlier version of this merge reduced posNoise to 0.05
+    // whenever estimated speed was below the deadband, on the reasoning
+    // that position shouldn't need much process noise while not moving.
+    // Deliberately NOT taken: that's the exact same magnitude as the
+    // process noise value that caused the 2026-09-07 crash (see file
+    // header) — under sustained GPS updates while stationary (a real
+    // scenario: setup time, waiting between demo segments), it lets
+    // position covariance collapse the same way, blinding the filter to
+    // GPS corrections again. Confirmed by re-running this file's own
+    // selfTest.ts scenario 4 with the reduction applied — it fails.
+    // processNoisePosition stays constant regardless of motion state; the
+    // velocity deadband above (and the state clamp below) already remove
+    // the position-drift risk this was trying to solve, without
+    // reintroducing the covariance-collapse risk.
     const Q: Mat3 = [
       [this.config.processNoisePosition * dtSec, 0, 0],
       [0, this.config.processNoisePosition * dtSec, 0],
       [0, 0, this.config.processNoiseVelocity * dtSec],
     ];
-    this.state = mean;
-=======
-    const isStationary = this.state[2] < 0.25;
-    const posNoise = isStationary ? 0.05 : this.config.processNoisePosition;
-
-    const Q: Mat3 = [
-      [posNoise * dtSec, 0, 0],
-      [0, posNoise * dtSec, 0],
-      [0, 0, this.config.processNoiseVelocity * dtSec],
-    ];
     this.state = [mean[0], mean[1], mean[2] < 0.25 ? 0 : mean[2]];
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
     this.P = [
       [cov[0][0] + Q[0][0], cov[0][1], cov[0][2]],
       [cov[1][0], cov[1][1] + Q[1][1], cov[1][2]],
@@ -288,19 +290,19 @@ export class UnscentedFusionFilter {
     const K = Pxz.map(row => row[0] / Pzz); // 3x1
     const innovation = measuredV - zMean[0];
 
-<<<<<<< HEAD
-    const newState: StateVec = [
-      this.state[0] + K[0] * innovation,
-      this.state[1] + K[1] * innovation,
-      this.state[2] + K[2] * innovation,
-=======
+    // If the ZUPT gate already determined "definitely stationary" (model
+    // reports exactly 0), snap velocity straight to 0 rather than let the
+    // Kalman blend leave a small residual. Otherwise clamp to non-negative
+    // — "speed" as modeled here has no valid negative value, and a
+    // negative fused v (seen live on-device, e.g. "-2.0 km/h" while
+    // genuinely stationary) is a sign of exactly this kind of blend
+    // artifact, not a real result.
     const finalV = measuredV === 0 ? 0 : Math.max(this.state[2] + K[2] * innovation, 0);
 
     const newState: StateVec = [
       this.state[0] + K[0] * innovation,
       this.state[1] + K[1] * innovation,
       finalV,
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
     ];
     const newP: Mat3 = this.P.map((row, a) =>
       row.map((val, b) => val - K[a] * Pzz * K[b]),

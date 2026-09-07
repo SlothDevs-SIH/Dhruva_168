@@ -2,10 +2,21 @@
  * Orientation estimation — Stage 1 of the architecture
  * (see DHRUVA_PROJECT_CONTEXT.md "Stage 1 — Alignment & calibration").
  *
- * Wraps the `ahrs` package's Madgwick implementation rather than
- * hand-deriving quaternion math — per team-structure guidance
- * ("use a known-good open-source implementation, don't write it from
- * scratch under this deadline").
+ * Heading comes from an exact tilt-compensated compass computation
+ * (`computeAndroidCompassAzimuth`, a line-for-line port of Android's own
+ * `SensorManager.getRotationMatrix`/`getOrientation` algorithm), not from
+ * the Madgwick AHRS filter this file used earlier. Switched 2026-09-08
+ * (compass-alignment fix): the on-screen heading needs to match the
+ * phone's own system compass 1:1 (the way Google Maps' driving mode does),
+ * and gyro-integrated/AHRS heading drifts away from true north over time
+ * without a well-tuned magnetometer correction. Computing azimuth directly
+ * from the current accel+mag reading every tick has no gyro-drift term to
+ * accumulate in the first place.
+ *
+ * Wraps the `ahrs` package's Madgwick implementation for pitch/roll-style
+ * use elsewhere if ever needed — per team-structure guidance ("use a
+ * known-good open-source implementation, don't write it from scratch under
+ * this deadline") — though heading itself no longer depends on it.
  *
  * NOT included in this prototype (see dhruva_prototype_showcase.html
  * component inventory): the PCA-over-forward-acceleration step that
@@ -29,8 +40,6 @@ function isFiniteVector3(v: Vector3): boolean {
   return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
 }
 
-<<<<<<< HEAD
-=======
 /**
  * Exact tilt-compensated compass azimuth formulation as used in Android OS
  * (android.hardware.SensorManager.getRotationMatrix & getOrientation) and Google Maps.
@@ -75,13 +84,12 @@ export function computeAndroidCompassAzimuth(accel: Vector3, mag: Vector3): numb
   return azimuthDeg;
 }
 
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 export class OrientationFilter {
   private ahrs: AHRS;
   private sampleRateHz: number;
   private beta: number;
   private lastGood: EulerAngles = { headingDeg: 0, pitchDeg: 0, rollDeg: 0 };
-<<<<<<< HEAD
+  private smoothedHeadingDeg: number | null = null;
 
   /**
    * @param sampleRateHz expected update rate — used for AHRS's internal
@@ -89,14 +97,11 @@ export class OrientationFilter {
    * @param beta Madgwick's single tuning dial (see glossary in
    *   dhruva_explained.html): higher trusts accel/mag more (faster
    *   correction, more noise), lower trusts gyro more (smoother, more
-   *   drift). 0.4 is the library default; DHRUVA_PROJECT_CONTEXT.md flags
-   *   this should become adaptive (lower during hard acceleration) —
-   *   not implemented in this prototype.
+   *   drift). 0.4 is the library default. Retained for the constructed
+   *   AHRS instance even though heading no longer reads from it (see file
+   *   header) — kept as a known-good fallback building block, not dead
+   *   weight to be stripped out mid-deadline.
    */
-=======
-  private smoothedHeadingDeg: number | null = null;
-
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
   constructor(sampleRateHz = 10, beta = 0.4) {
     this.sampleRateHz = sampleRateHz;
     this.beta = beta;
@@ -113,60 +118,28 @@ export class OrientationFilter {
   }
 
   /**
-<<<<<<< HEAD
-   * Feed one synchronized sample. Accel/gravity units don't matter (the
-   * filter normalizes internally) as long as they're consistent between
-   * calls. Magnetometer is optional — omit it entirely on phones without
-   * one (see DHRUVA_PROJECT_CONTEXT.md "Tier 3 fallback" for the
-   * magnetometer-absent degradation path).
+   * Computes exact tilt-compensated heading directly from Android sensors
+   * (`computeAndroidCompassAzimuth`) — matches the phone's own system
+   * compass 1:1, with no gyro-integration drift term to accumulate. Falls
+   * back to gyro-integrated heading only when no magnetometer reading is
+   * available at all.
    *
-   * Guards against a real failure seen on-device (a Nothing Phone, Sept 5
-   * field test): a single non-finite sensor sample corrupts the AHRS
-   * library's internal quaternion permanently — every update() call after
-   * that returns NaN forever, since the quaternion state carries forward.
-   * Two layers of defense: reject bad input before it reaches the filter,
-   * and detect a NaN *output* (meaning the internal state was already
-   * poisoned, from this call or an earlier one) and rebuild a fresh AHRS
-   * instance rather than stay stuck returning NaN indefinitely.
-=======
-   * Computes exact tilt-compensated heading directly from Android sensors.
-   * Matches phone compass 1:1 without uncalibrated gyro drift.
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
+   * A circular low-pass filter smooths the raw per-tick azimuth (adaptive
+   * alpha: fast response while turning, smoother while holding steady).
+   *
+   * Guards against a real failure class seen on-device (a Nothing Phone,
+   * Sept 5 field test, back when heading came from the Madgwick AHRS
+   * output): a single non-finite sensor sample could corrupt the filter's
+   * internal state permanently, so every update after that returned NaN
+   * forever. The same two-layer defense still applies here — reject bad
+   * input before it's used, and if the computed result is ever non-finite,
+   * reset the smoothing state (rather than let a bad value carry forward)
+   * and fall back to the last known-good reading.
    */
   update(gyro: Vector3, accel: Vector3, mag?: Vector3, deltaTimeSec?: number): EulerAngles {
     if (!isFiniteVector3(gyro) || !isFiniteVector3(accel) || (mag && !isFiniteVector3(mag))) {
       return this.lastGood;
     }
-<<<<<<< HEAD
-    if (deltaTimeSec !== undefined && !Number.isFinite(deltaTimeSec)) {
-      deltaTimeSec = undefined;
-    }
-
-    if (mag) {
-      this.ahrs.update(
-        gyro.x, gyro.y, gyro.z,
-        accel.x, accel.y, accel.z,
-        mag.x, mag.y, mag.z,
-        deltaTimeSec,
-      );
-    } else {
-      this.ahrs.update(
-        gyro.x, gyro.y, gyro.z,
-        accel.x, accel.y, accel.z,
-        undefined, undefined, undefined,
-        deltaTimeSec,
-      );
-    }
-    const { heading, pitch, roll } = this.ahrs.getEulerAngles();
-    const result: EulerAngles = {
-      headingDeg: heading * RAD2DEG,
-      pitchDeg: pitch * RAD2DEG,
-      rollDeg: roll * RAD2DEG,
-    };
-
-    if (!Number.isFinite(result.headingDeg) || !Number.isFinite(result.pitchDeg) || !Number.isFinite(result.rollDeg)) {
-      this.ahrs = this.newAhrsInstance();
-=======
     const dt = deltaTimeSec !== undefined && Number.isFinite(deltaTimeSec) ? deltaTimeSec : 1 / this.sampleRateHz;
 
     let targetHeadingDeg = this.lastGood.headingDeg;
@@ -209,7 +182,6 @@ export class OrientationFilter {
 
     if (!Number.isFinite(result.headingDeg) || !Number.isFinite(result.pitchDeg) || !Number.isFinite(result.rollDeg)) {
       this.smoothedHeadingDeg = null;
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
       return this.lastGood;
     }
 
@@ -218,11 +190,6 @@ export class OrientationFilter {
   }
 
   getHeadingRad(): number {
-<<<<<<< HEAD
-    const { heading } = this.ahrs.getEulerAngles();
-    return Number.isFinite(heading) ? heading : (this.lastGood.headingDeg * Math.PI) / 180;
-=======
     return (this.lastGood.headingDeg * Math.PI) / 180;
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
   }
 }

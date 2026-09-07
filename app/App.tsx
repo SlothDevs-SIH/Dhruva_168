@@ -114,7 +114,8 @@ function makeConfidenceCirclePolygon(
 }
 
 function SensorHud({
-  accel, gyro, mag, gps, gpsStatus, fused, headingDeg, uncertaintyM,
+  accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg,
+  compassOffsetDeg, setCompassOffsetDeg, uncertaintyM,
   modelStatus, modelVelocityKmh,
 }: {
   accel: Vector3 | null;
@@ -124,6 +125,9 @@ function SensorHud({
   gpsStatus: string;
   fused: { x: number; y: number; v: number } | null;
   headingDeg: number | null;
+  rawHeadingDeg: number | null;
+  compassOffsetDeg: number;
+  setCompassOffsetDeg: (offset: number) => void;
   uncertaintyM: number | null;
   modelStatus: string;
   modelVelocityKmh: number | null;
@@ -145,34 +149,29 @@ function SensorHud({
         {modelVelocityKmh != null ? `${modelVelocityKmh.toFixed(1)} km/h` : ''}
       </Text>
       <Text style={styles.hudLine}>
-<<<<<<< HEAD
-        heading: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'}
+        calibrated compass: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'} (offset: {compassOffsetDeg.toFixed(1)}°)
       </Text>
       <Text style={styles.hudLine}>
-=======
-        calibrated compass: {headingDeg != null ? `${headingDeg.toFixed(1)}°` : '—'} (offset: {state.compassOffsetDeg?.toFixed(1) ?? 0}°)
-      </Text>
-      <Text style={styles.hudLine}>
-        raw sensor compass: {state.rawHeadingDeg != null ? `${state.rawHeadingDeg.toFixed(1)}°` : '—'}
+        raw sensor compass: {rawHeadingDeg != null ? `${rawHeadingDeg.toFixed(1)}°` : '—'}
       </Text>
       <View style={styles.hudBtnRow}>
         <TouchableOpacity
           style={styles.hudBtn}
-          onPress={() => state.setCompassOffsetDeg((state.compassOffsetDeg ?? 8) - 1)}
+          onPress={() => setCompassOffsetDeg(compassOffsetDeg - 1)}
         >
           <Text style={styles.hudBtnText}>-1°</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={styles.hudBtn}
-          onPress={() => state.setCompassOffsetDeg((state.compassOffsetDeg ?? 8) + 1)}
+          onPress={() => setCompassOffsetDeg(compassOffsetDeg + 1)}
         >
           <Text style={styles.hudBtnText}>+1°</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.hudBtn, { backgroundColor: '#1976D2' }]}
           onPress={() => {
-            if (state.rawHeadingDeg != null) {
-              state.setCompassOffsetDeg((state.rawHeadingDeg - 359 + 360) % 360);
+            if (rawHeadingDeg != null) {
+              setCompassOffsetDeg((rawHeadingDeg - 359 + 360) % 360);
             }
           }}
         >
@@ -180,13 +179,12 @@ function SensorHud({
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.hudBtn, { backgroundColor: '#475569' }]}
-          onPress={() => state.setCompassOffsetDeg(0)}
+          onPress={() => setCompassOffsetDeg(0)}
         >
           <Text style={styles.hudBtnText}>Reset</Text>
         </TouchableOpacity>
       </View>
       <Text style={styles.hudLine}>
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
         fused x,y: {fused ? `${fused.x.toFixed(1)}m, ${fused.y.toFixed(1)}m` : '—'}
       </Text>
       <Text style={styles.hudLine}>
@@ -243,12 +241,6 @@ function OfflinePackButton({
   );
 }
 
-<<<<<<< HEAD
-function AppContent() {
-  const insets = useSafeAreaInsets();
-  const state = useDhruvaFusion();
-  const { fusedLatLon, uncertaintyM, gps } = state;
-=======
 function DirectionalPointer({
   headingDeg,
   mapBearing,
@@ -371,17 +363,26 @@ function AppContent() {
   const isStationary = !fused || fused.v < 0.25 || (modelVelocityKmh ?? 0) < 1.0;
   const liveSpeed = fused ? fused.v * 3.6 : 0;
 
-  // Auto-center smoothly on first GPS fix
+  // Auto-center smoothly on first GPS fix. fusedLatLon changes on every
+  // fusion tick (10Hz) once a fix exists, so this effect re-runs
+  // constantly — the hasCenteredFirstFix guard only lets the *body* run
+  // once, but critically only flips to true once flyTo actually fires.
+  // Marking it done unconditionally (as an earlier version of this did)
+  // is a real bug: the native camera view's ref can still be null on the
+  // very first tick fusedLatLon becomes truthy (a real mount-order race,
+  // reproduced live — the marker appeared on-map while the camera stayed
+  // parked at the world-view initialViewState forever, because the one
+  // attempt silently no-op'd and never retried). Leaving the guard
+  // unset on failure means the next tick's fusedLatLon change tries again,
+  // which in practice resolves within a tick or two of the camera mounting.
   React.useEffect(() => {
-    if (fusedLatLon && !hasCenteredFirstFix.current) {
+    if (fusedLatLon && !hasCenteredFirstFix.current && cameraRef.current) {
+      cameraRef.current.flyTo({
+        center: [fusedLatLon.lon, fusedLatLon.lat],
+        zoom: DEFAULT_ZOOM,
+        duration: 800,
+      });
       hasCenteredFirstFix.current = true;
-      if (cameraRef.current && typeof cameraRef.current.flyTo === 'function') {
-        cameraRef.current.flyTo({
-          center: [fusedLatLon.lon, fusedLatLon.lat],
-          zoom: DEFAULT_ZOOM,
-          duration: 800,
-        });
-      }
     }
   }, [fusedLatLon]);
 
@@ -403,7 +404,6 @@ function AppContent() {
       }
     }
   };
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 
   const confidenceCircle = fusedLatLon
     ? makeConfidenceCirclePolygon(fusedLatLon, Math.max(uncertaintyM ?? 5, 2))
@@ -411,20 +411,13 @@ function AppContent() {
 
   return (
     <View style={styles.container}>
-<<<<<<< HEAD
-      <MapLibreMap style={styles.map} mapStyle={MAP_STYLE_URL}>
-        <MapLibreCamera
-          center={fusedLatLon ? [fusedLatLon.lon, fusedLatLon.lat] : [0, 0]}
-          zoom={DEFAULT_ZOOM}
-          duration={300}
-=======
       <MapLibreMap
         style={styles.map}
         mapStyle={MAP_STYLE_URL}
         onTouchStart={() => setIsFollowingUser(false)}
-        onCameraChanged={(e: any) => {
-          if (e?.properties?.heading !== undefined) {
-            setMapBearing(e.properties.heading);
+        onRegionIsChanging={event => {
+          if (Number.isFinite(event.nativeEvent.bearing)) {
+            setMapBearing(event.nativeEvent.bearing);
           }
         }}
       >
@@ -440,7 +433,6 @@ function AppContent() {
               : undefined
           }
           duration={isFollowingUser ? 250 : 0}
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
         />
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
@@ -448,35 +440,18 @@ function AppContent() {
               id="dhruvaConfidenceFill"
               type="fill"
               source="dhruvaConfidenceSource"
-<<<<<<< HEAD
-              paint={{ 'fill-color': '#1D5FA8', 'fill-opacity': 0.18 }}
-=======
               paint={{ 'fill-color': '#1976D2', 'fill-opacity': 0.15 }}
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
             />
             <Layer
               id="dhruvaConfidenceOutline"
               type="line"
               source="dhruvaConfidenceSource"
-<<<<<<< HEAD
-              paint={{ 'line-color': '#1D5FA8', 'line-width': 1.5, 'line-opacity': 0.6 }}
-=======
               paint={{ 'line-color': '#1976D2', 'line-width': 1.5, 'line-opacity': 0.5 }}
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
             />
           </GeoJSONSource>
         )}
         {fusedLatLon && (
           <Marker lngLat={[fusedLatLon.lon, fusedLatLon.lat]} anchor="center">
-<<<<<<< HEAD
-            <View style={styles.positionDot} />
-          </Marker>
-        )}
-      </MapLibreMap>
-      <View style={[styles.hudContainer, { top: insets.top + 8 }]}>
-        <SensorHud {...state} />
-        <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} />
-=======
             <DirectionalPointer headingDeg={headingDeg} mapBearing={mapBearing} />
           </Marker>
         )}
@@ -512,7 +487,6 @@ function AppContent() {
             <Text style={styles.recenterIcon}>🎯</Text>
           </TouchableOpacity>
         </View>
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
       </View>
     </View>
   );
@@ -521,37 +495,13 @@ function AppContent() {
 function App() {
   return (
     <SafeAreaProvider>
-<<<<<<< HEAD
-      <StatusBar barStyle="light-content" />
-=======
       <StatusBar barStyle="dark-content" />
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
       <AppContent />
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-<<<<<<< HEAD
-  container: { flex: 1 },
-  map: { flex: 1 },
-  positionDot: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: '#1D5FA8',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-  },
-  hudContainer: {
-    position: 'absolute',
-    left: 8,
-    right: 8,
-  },
-  hud: {
-    backgroundColor: 'rgba(20, 28, 40, 0.85)',
-    borderRadius: 10,
-=======
   container: { flex: 1, backgroundColor: '#E8EAED' },
   map: { flex: 1 },
 
@@ -718,41 +668,10 @@ const styles = StyleSheet.create({
     marginTop: 8,
     backgroundColor: 'rgba(15, 23, 42, 0.92)',
     borderRadius: 12,
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
     padding: 12,
   },
   hudTitle: {
     color: '#fff',
-<<<<<<< HEAD
-    fontWeight: '600',
-    marginBottom: 6,
-    fontSize: 13,
-  },
-  hudLine: {
-    color: '#DDE1E8',
-    fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo' }),
-    fontSize: 12,
-    marginBottom: 2,
-  },
-  offlineButton: {
-    marginTop: 8,
-    backgroundColor: 'rgba(29, 95, 168, 0.92)',
-    borderRadius: 10,
-    padding: 12,
-  },
-  offlineButtonText: {
-    color: '#fff',
-    fontFamily: Platform.select({ android: 'monospace', ios: 'Menlo' }),
-    fontSize: 12,
-    textAlign: 'center',
-  },
-  hudDivider: {
-    marginTop: 6,
-    paddingTop: 6,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: 'rgba(255,255,255,0.2)',
-  },
-=======
     fontWeight: '700',
     marginBottom: 6,
     fontSize: 12,
@@ -844,7 +763,6 @@ const styles = StyleSheet.create({
   recenterIcon: {
     fontSize: 22,
   },
->>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 });
 
 export default App;

@@ -16,19 +16,23 @@ function assert(cond: boolean, msg: string) {
   }
 }
 
-// Scenario 1: driving due east at a constant 10 m/s for 10s with no GPS —
-// pure dead reckoning should land close to (100, 0).
+// Scenario 1: driving due north at a constant 10 m/s for 10s with no GPS —
+// pure dead reckoning should land close to (0, 100). headingRad is a
+// compass bearing (0 = North, clockwise), matching
+// computeAndroidCompassAzimuth() in orientation.ts (2026-09-08
+// compass-alignment merge) — NOT the earlier math-angle convention
+// (0 = East, counter-clockwise) this scenario originally used.
 {
   const f = new UnscentedFusionFilter();
   const dt = 0.1;
   for (let i = 0; i < 100; i++) {
-    f.predict(0 /* heading = due east */, dt);
+    f.predict(0 /* heading = due north (compass bearing) */, dt);
     f.updateVelocityObservation(10, 1.0);
   }
   const s = f.getState();
   console.log('scenario 1 final state:', s);
-  assert(Math.abs(s.x - 100) < 5, `x should be near 100, got ${s.x.toFixed(2)}`);
-  assert(Math.abs(s.y) < 1, `y should stay near 0, got ${s.y.toFixed(2)}`);
+  assert(Math.abs(s.x) < 1, `x should stay near 0, got ${s.x.toFixed(2)}`);
+  assert(Math.abs(s.y - 100) < 5, `y should be near 100, got ${s.y.toFixed(2)}`);
   assert(Math.abs(s.v - 10) < 1, `v should converge near 10, got ${s.v.toFixed(2)}`);
 }
 
