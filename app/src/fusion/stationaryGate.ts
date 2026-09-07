@@ -32,30 +32,69 @@
  * "not moving at all").
  */
 
+<<<<<<< HEAD
 // ~2s at 10Hz is enough to distinguish "genuinely still" from "brief pause
 // at a red light" without being so long that a real stop-start takes ages
 // to register.
 export const STATIONARY_CHECK_SAMPLES = 20;
 export const STATIONARY_ACCEL_STD_THRESHOLD = 0.5; // m/s^2 — accel-magnitude stddev below this = no real vibration/motion
 export const STATIONARY_GYRO_MEAN_THRESHOLD = 0.15; // rad/s — mean gyro magnitude below this = no real rotation
+=======
+// 10 samples (1s at 10Hz) is responsive and reliable for hand-held and vehicle usage
+export const STATIONARY_CHECK_SAMPLES = 10;
+export const STATIONARY_DYNAMIC_ACCEL_THRESHOLD = 0.85; // m/s^2 — dynamic linear motion threshold (ignoring 9.8m/s² gravity tilt)
+export const STATIONARY_ACCEL_STD_THRESHOLD = 1.1; // m/s^2 — vibration/shake threshold
+export const STATIONARY_GYRO_MEAN_THRESHOLD = 0.40; // rad/s — rotation threshold
+>>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 
 /**
  * `rows` are in [accelX,Y,Z, gravX,Y,Z, gyroX,Y,Z] column order — the same
  * order SpeedModel.pushSample() builds them in.
  */
 export function computeIsStationary(rows: readonly number[][]): boolean {
+<<<<<<< HEAD
   if (rows.length < STATIONARY_CHECK_SAMPLES) {
     return false;
   }
   const recent = rows.slice(-STATIONARY_CHECK_SAMPLES);
 
+=======
+  if (rows.length === 0) {
+    return true;
+  }
+  const sampleCount = Math.min(rows.length, STATIONARY_CHECK_SAMPLES);
+  const recent = rows.slice(-sampleCount);
+
+  // 1. Dynamic linear acceleration (removes gravity tilt regardless of how phone is held)
+  const dynamicAccels = recent.map(r => {
+    const linX = r[0] - (r[3] ?? 0);
+    const linY = r[1] - (r[4] ?? 0);
+    const linZ = r[2] - (r[5] ?? 9.8);
+    return Math.sqrt(linX * linX + linY * linY + linZ * linZ);
+  });
+  const meanDynamicAccel = dynamicAccels.reduce((a, b) => a + b, 0) / dynamicAccels.length;
+
+  // 2. Raw acceleration standard deviation (vibration profile)
+>>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
   const accelMags = recent.map(r => Math.sqrt(r[0] ** 2 + r[1] ** 2 + r[2] ** 2));
   const meanAccelMag = accelMags.reduce((a, b) => a + b, 0) / accelMags.length;
   const accelVariance = accelMags.reduce((a, b) => a + (b - meanAccelMag) ** 2, 0) / accelMags.length;
   const accelStd = Math.sqrt(accelVariance);
 
+<<<<<<< HEAD
   const gyroMags = recent.map(r => Math.sqrt(r[6] ** 2 + r[7] ** 2 + r[8] ** 2));
   const gyroMeanAbs = gyroMags.reduce((a, b) => a + b, 0) / gyroMags.length;
 
   return accelStd < STATIONARY_ACCEL_STD_THRESHOLD && gyroMeanAbs < STATIONARY_GYRO_MEAN_THRESHOLD;
+=======
+  // 3. Gyroscope rotation magnitude
+  const gyroMags = recent.map(r => Math.sqrt(r[6] ** 2 + r[7] ** 2 + r[8] ** 2));
+  const gyroMeanAbs = gyroMags.reduce((a, b) => a + b, 0) / gyroMags.length;
+
+  return (
+    meanDynamicAccel < STATIONARY_DYNAMIC_ACCEL_THRESHOLD &&
+    accelStd < STATIONARY_ACCEL_STD_THRESHOLD &&
+    gyroMeanAbs < STATIONARY_GYRO_MEAN_THRESHOLD
+  );
+>>>>>>> 1f43500 (fix(compass): align heading to 359° system compass, Google Maps driver UI, and UKF stationary gate)
 }
