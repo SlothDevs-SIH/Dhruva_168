@@ -52,6 +52,11 @@ export interface TranslationStrings {
   fusedSpeed: string;
   confidenceRadius: string;
   cardinals: [string, string, string, string, string, string, string, string];
+  searchDestination: string;
+  searchDisabledOffline: string;
+  startRoute: string;
+  exitRoute: string;
+  routeOverview: string;
 }
 
 export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
@@ -88,6 +93,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'fused v',
     confidenceRadius: 'confidence radius',
     cardinals: ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'],
+    searchDestination: 'Search destination…',
+    searchDisabledOffline: 'Search disabled in dead-reckoning',
+    startRoute: 'Start Navigation',
+    exitRoute: 'Exit Navigation',
+    routeOverview: 'Active Route',
   },
 
   hi: {
@@ -123,6 +133,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'फ़्यूज़ गति v',
     confidenceRadius: 'विश्वास त्रिज्या',
     cardinals: ['उत्तर', 'उ-पू', 'पूर्व', 'द-पू', 'दक्षिण', 'द-प', 'पश्चिम', 'उ-प'],
+    searchDestination: 'गंतव्य खोजें…',
+    searchDisabledOffline: 'ऑफलाइन मोड में खोज अक्षम है',
+    startRoute: 'नेविगेशन शुरू करें',
+    exitRoute: 'नेविगेशन समाप्त करें',
+    routeOverview: 'सक्रिय मार्ग',
   },
 
   mr: {
@@ -158,6 +173,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'फ्यूज वेग v',
     confidenceRadius: 'विश्वास त्रिज्या',
     cardinals: ['उत्तर', 'उ-पू', 'पूर्व', 'द-पू', 'दक्षिण', 'द-प', 'पश्चिम', 'उ-प'],
+    searchDestination: 'गंतव्य शोधा…',
+    searchDisabledOffline: 'ऑफलाइन मोडमध्ये शोध अक्षम आहे',
+    startRoute: 'नेव्हिगेशन सुरू करा',
+    exitRoute: 'नेव्हिगेशन समाप्त करा',
+    routeOverview: 'सक्रिय मार्ग',
   },
 
   gu: {
@@ -193,6 +213,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'ફ્યુઝ સ્પીડ v',
     confidenceRadius: 'વિશ્વાસ ત્રિજ્યા',
     cardinals: ['ઉત્તર', 'ઉ-પૂ', 'પૂર્વ', 'દ-પૂ', 'દક્ષિણ', 'દ-પ', 'પશ્ચિમ', 'ઉ-પ'],
+    searchDestination: 'ગંતવ્ય શોધો…',
+    searchDisabledOffline: 'ઑફલાઇન મોડમાં શોધ અક્ષમ છે',
+    startRoute: 'નેવિગેશન શરૂ કરો',
+    exitRoute: 'નેવિગેશન સમાપ્ત કરો',
+    routeOverview: 'સક્રિય માર્ગ',
   },
 
   ta: {
@@ -228,6 +253,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'ஒருங்கிணைந்த வேகம் v',
     confidenceRadius: 'நம்பிக்கை ஆரம்',
     cardinals: ['வடக்கு', 'வ-கி', 'கிழக்கு', 'தெ-கி', 'தெற்கு', 'தெ-மே', 'மேற்கு', 'வ-மே'],
+    searchDestination: 'இடத்தைத் தேடுக…',
+    searchDisabledOffline: 'ஆஃப்லைனில் தேடல் முடக்கப்பட்டுள்ளது',
+    startRoute: 'வழிசெலுத்தலைத் தொடங்கு',
+    exitRoute: 'வெளியேறு',
+    routeOverview: 'செயலில் உள்ள பாதை',
   },
 
   te: {
@@ -263,6 +293,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'ఫ్యూజ్డ్ వేగం v',
     confidenceRadius: 'నమ్మక వ్యాసార్థం',
     cardinals: ['ఉత్తరం', 'ఉ-తూ', 'తూర్పు', 'ద-తూ', 'దక్షిణం', 'ద-ప', 'పడమర', 'ఉ-ప'],
+    searchDestination: 'గమ్యాన్ని శోధించండి…',
+    searchDisabledOffline: 'ఆఫ్‌లైన్‌లో శోధన నిలిపివేయబడింది',
+    startRoute: 'నావిగేషన్ ప్రారంభించండి',
+    exitRoute: 'నిష్క్రమించండి',
+    routeOverview: 'క్రియాశీల మార్గం',
   },
 
   kn: {
@@ -298,6 +333,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'ವೇಗ v',
     confidenceRadius: 'ವಿಶ್ವಾಸ ತ್ರಿಜ್ಯ',
     cardinals: ['ಉತ್ತರ', 'ಉ-ಪೂ', 'ಪೂರ್ವ', 'ದ-ಪೂ', 'ದಕ್ಷಿಣ', 'ದ-ಪ', 'ಪಶ್ಚಿಮ', 'ಉ-ಪ'],
+    searchDestination: 'ಗಮ್ಯಸ್ಥಾನವನ್ನು ಹುಡುಕಿ…',
+    searchDisabledOffline: 'ಆಫ್‌ಲೈನ್‌ನಲ್ಲಿ ಹುಡುಕಾಟ ನಿಷ್ಕ್ರಿಯಗೊಂಡಿದೆ',
+    startRoute: 'ನ್ಯಾವಿಗೇಷನ್ ಪ್ರಾರಂಭಿಸಿ',
+    exitRoute: 'ನಿರ್ಗಮಿಸಿ',
+    routeOverview: 'ಸಕ್ರಿಯ ಮಾರ್ಗ',
   },
 
   bn: {
@@ -333,6 +373,11 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'ফিউজড বেগ v',
     confidenceRadius: 'নির্ভরযোগ্যতা ব্যাসার্ধ',
     cardinals: ['উত্তর', 'উ-পূ', 'পূর্ব', 'দ-পূ', 'দক্ষিণ', 'দ-প', 'পশ্চিম', 'উ-প'],
+    searchDestination: 'গন্তব্য অনুসন্ধান করুন…',
+    searchDisabledOffline: 'অফলাইনে অনুসন্ধান অক্ষম',
+    startRoute: 'ন্যাভিগেশন শুরু করুন',
+    exitRoute: 'প্রস্থান করুন',
+    routeOverview: 'সক্রিয় রুট',
   },
 
   pa: {
@@ -368,5 +413,10 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     fusedSpeed: 'ਫਿਊਜ਼ਡ ਗਤੀ v',
     confidenceRadius: 'ਭਰੋਸਾ ਘੇਰਾ',
     cardinals: ['ਉੱਤਰ', 'ਉ-ਪੂ', 'ਪੂਰਬ', 'ਦ-ਪੂ', 'ਦੱਖਣ', 'ਦ-ਪੱ', 'ਪੱਛਮ', 'ਉ-ਪੱ'],
+    searchDestination: 'ਮੰਜ਼ਿਲ ਖੋਜੋ…',
+    searchDisabledOffline: 'ਔਫਲਾਈਨ ਵਿੱਚ ਖੋਜ ਅਸਮਰੱਥ ਹੈ',
+    startRoute: 'ਨੈਵੀਗੇਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ',
+    exitRoute: 'ਬਾਹਰ ਨਿਕਲੋ',
+    routeOverview: 'ਸਰਗਰਮ ਰੂਟ',
   },
 };

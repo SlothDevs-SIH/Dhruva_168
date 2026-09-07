@@ -1,0 +1,312 @@
+import React, { useState, useEffect } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  FlatList,
+  Modal,
+  Keyboard,
+} from 'react-native';
+import { Destination, searchDestinations, POPULAR_DESTINATIONS } from './routing';
+import { TranslationStrings } from '../i18n/translations';
+
+interface SearchBarProps {
+  isGpsOff: boolean;
+  onSelectDestination: (dest: Destination) => void;
+  userLat?: number;
+  userLon?: number;
+  t: TranslationStrings;
+}
+
+export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
+  isGpsOff,
+  onSelectDestination,
+  userLat,
+  userLon,
+  t,
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<Destination[]>(POPULAR_DESTINATIONS);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const timer = setTimeout(async () => {
+      setLoading(true);
+      const res = await searchDestinations(query, userLat, userLon);
+      setResults(res);
+      setLoading(false);
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [query, isOpen, userLat, userLon]);
+
+  const handleSelect = (dest: Destination) => {
+    Keyboard.dismiss();
+    setIsOpen(false);
+    setQuery('');
+    onSelectDestination(dest);
+  };
+
+  return (
+    <View style={styles.container}>
+      {/* Google Maps Style Floating Search Bar */}
+      <TouchableOpacity
+        style={[
+          styles.barWrapper,
+          isGpsOff && styles.barDisabled,
+        ]}
+        activeOpacity={isGpsOff ? 1 : 0.85}
+        onPress={() => {
+          if (!isGpsOff) {
+            setIsOpen(true);
+          }
+        }}
+      >
+        <View style={styles.searchIconSlot}>
+          <Text style={styles.searchIcon}>{isGpsOff ? '🔒' : '🔍'}</Text>
+        </View>
+
+        <View style={styles.inputPreview}>
+          <Text
+            style={[
+              styles.placeholderText,
+              isGpsOff && styles.placeholderDisabled,
+            ]}
+            numberOfLines={1}
+          >
+            {isGpsOff
+              ? t.searchDisabledOffline || 'Search disabled (GPS off)'
+              : t.searchDestination || 'Search destination…'}
+          </Text>
+        </View>
+
+        {!isGpsOff && (
+          <View style={styles.micSlot}>
+            <Text style={styles.micIcon}>🎙️</Text>
+          </View>
+        )}
+      </TouchableOpacity>
+
+      {/* Search & Suggestions Modal */}
+      <Modal
+        visible={isOpen && !isGpsOff}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setIsOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            {/* Modal Search Input Header */}
+            <View style={styles.modalInputRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  Keyboard.dismiss();
+                  setIsOpen(false);
+                }}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+              >
+                <Text style={styles.backArrow}>←</Text>
+              </TouchableOpacity>
+
+              <TextInput
+                style={styles.modalTextInput}
+                placeholder={t.searchDestination || 'Search destination…'}
+                placeholderTextColor="#94A3B8"
+                value={query}
+                onChangeText={setQuery}
+                autoFocus
+                returnKeyType="search"
+              />
+
+              {query.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => setQuery('')}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                >
+                  <Text style={styles.clearIcon}>✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* Results List */}
+            <FlatList
+              data={results}
+              keyExtractor={item => item.id}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={styles.resultItem}
+                  onPress={() => handleSelect(item)}
+                  activeOpacity={0.7}
+                >
+                  <View style={styles.pinCircle}>
+                    <Text style={styles.pinIcon}>📍</Text>
+                  </View>
+                  <View style={styles.resultTextCol}>
+                    <Text style={styles.resultName} numberOfLines={1}>
+                      {item.name}
+                    </Text>
+                    <Text style={styles.resultAddress} numberOfLines={1}>
+                      {item.address}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={
+                <View style={styles.emptyBox}>
+                  <Text style={styles.emptyText}>
+                    {loading ? 'Searching…' : 'No destinations found'}
+                  </Text>
+                </View>
+              }
+            />
+          </View>
+        </View>
+      </Modal>
+    </View>
+  );
+};
+
+const styles = StyleSheet.create({
+  container: {
+    width: '100%',
+    paddingHorizontal: 12,
+    marginBottom: 8,
+  },
+  barWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 24,
+    height: 48,
+    paddingHorizontal: 14,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.18,
+    shadowRadius: 6,
+    elevation: 6,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  barDisabled: {
+    backgroundColor: '#F1F5F9',
+    borderColor: '#CBD5E1',
+    opacity: 0.9,
+  },
+  searchIconSlot: {
+    marginRight: 10,
+  },
+  searchIcon: {
+    fontSize: 16,
+  },
+  inputPreview: {
+    flex: 1,
+    justifyContent: 'center',
+  },
+  placeholderText: {
+    fontSize: 14,
+    fontWeight: '500',
+    color: '#334155',
+  },
+  placeholderDisabled: {
+    color: '#64748B',
+    fontStyle: 'italic',
+    fontSize: 13,
+  },
+  micSlot: {
+    marginLeft: 8,
+  },
+  micIcon: {
+    fontSize: 16,
+  },
+
+  /* Modal Styles */
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    paddingTop: 50,
+    paddingHorizontal: 12,
+  },
+  modalCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 18,
+    maxHeight: '80%',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    elevation: 12,
+    overflow: 'hidden',
+  },
+  modalInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#F1F5F9',
+  },
+  backArrow: {
+    fontSize: 20,
+    color: '#334155',
+    marginRight: 12,
+    fontWeight: 'bold',
+  },
+  modalTextInput: {
+    flex: 1,
+    fontSize: 15,
+    color: '#0F172A',
+    paddingVertical: 4,
+  },
+  clearIcon: {
+    fontSize: 16,
+    color: '#94A3B8',
+    paddingHorizontal: 4,
+  },
+  resultItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#F1F5F9',
+  },
+  pinCircle: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#EFF6FF',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 12,
+  },
+  pinIcon: {
+    fontSize: 16,
+  },
+  resultTextCol: {
+    flex: 1,
+  },
+  resultName: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1E293B',
+    marginBottom: 2,
+  },
+  resultAddress: {
+    fontSize: 12,
+    color: '#64748B',
+  },
+  emptyBox: {
+    padding: 24,
+    alignItems: 'center',
+  },
+  emptyText: {
+    fontSize: 13,
+    color: '#94A3B8',
+  },
+});

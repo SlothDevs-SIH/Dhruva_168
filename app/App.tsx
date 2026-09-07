@@ -78,6 +78,8 @@ import { useOfflineMapPack, OfflinePackUiState } from './src/offline/offlinePack
 import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
 import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
 import type { TranslationStrings } from './src/i18n/translations';
+import { GoogleMapsSearchBar } from './src/navigation/SearchBar';
+import { Destination, RouteData, fetchRoute } from './src/navigation/routing';
 
 // A small shared design system instead of colors/radii repeated ad hoc
 // throughout styles — one place to keep the driver UI visually coherent.
@@ -454,6 +456,31 @@ function AppContent() {
   const [showDiagnostics, setShowDiagnostics] = React.useState(false);
   const hasCenteredFirstFix = React.useRef(false);
 
+  // Active Navigation Route state (persists across GPS loss in dead-reckoning)
+  const [activeRoute, setActiveRoute] = React.useState<RouteData | null>(null);
+  const [isCalculatingRoute, setIsCalculatingRoute] = React.useState(false);
+
+  const handleSelectDestination = async (dest: Destination) => {
+    if (!fusedLatLon) return;
+    setIsCalculatingRoute(true);
+    const route = await fetchRoute(fusedLatLon.lat, fusedLatLon.lon, dest);
+    setActiveRoute(route);
+    setIsCalculatingRoute(false);
+    if (cameraRef.current) {
+      try {
+        cameraRef.current.flyTo({
+          center: [fusedLatLon.lon, fusedLatLon.lat],
+          zoom: 16,
+          duration: 800,
+        });
+      } catch (_) {}
+    }
+  };
+
+  const handleExitRoute = () => {
+    setActiveRoute(null);
+  };
+
   // Keyed off the FUSED velocity only. Two earlier terms were removed:
   // `(modelVelocityKmh ?? 0) < 1.0` meant the card read "Stopped" with the
   // speedometer pinned to 0 for the first ~10s of every session (the model
@@ -576,6 +603,52 @@ function AppContent() {
             />
           </GeoJSONSource>
         )}
+        {/* Active Navigation Route (Google Maps style polyline) */}
+        {activeRoute && (
+          <GeoJSONSource id="dhruvaRouteSource" data={activeRoute.geoJson}>
+            <Layer
+              id="dhruvaRouteCasing"
+              type="line"
+              source="dhruvaRouteSource"
+              layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+              paint={{
+                'line-color': '#185ABC',
+                'line-width': 8,
+                'line-opacity': 0.85,
+              }}
+            />
+            <Layer
+              id="dhruvaRouteFill"
+              type="line"
+              source="dhruvaRouteSource"
+              layout={{ 'line-cap': 'round', 'line-join': 'round' }}
+              paint={{
+                'line-color': '#4285F4',
+                'line-width': 5,
+                'line-opacity': 1.0,
+              }}
+            />
+          </GeoJSONSource>
+        )}
+
+        {/* Destination Pin Marker */}
+        {activeRoute && (
+          <Marker
+            lngLat={[activeRoute.destination.lon, activeRoute.destination.lat]}
+            anchor="bottom"
+          >
+            <View style={styles.destinationMarker}>
+              <View style={styles.destinationPinBubble}>
+                <Text style={styles.destinationPinIcon}>🏁</Text>
+                <Text style={styles.destinationPinLabel} numberOfLines={1}>
+                  {activeRoute.destination.name}
+                </Text>
+              </View>
+              <View style={styles.destinationPinArrow} />
+            </View>
+          </Marker>
+        )}
+
         {fusedLatLon && (
           <Marker lngLat={[fusedLatLon.lon, fusedLatLon.lat]} anchor="center">
             <DirectionalPointer headingDeg={headingDeg} mapBearing={mapBearing} />
@@ -583,8 +656,17 @@ function AppContent() {
         )}
       </MapLibreMap>
 
-      {/* Top Navigation Card (Google Maps Driver View) */}
+      {/* Top Navigation Cards (Google Maps Driver View) */}
       <View style={[styles.topCardContainer, { top: insets.top + 8 }]}>
+        {/* Google Maps Search Bar (Disabled as soon as GPS is off) */}
+        <GoogleMapsSearchBar
+          isGpsOff={isInertialOnly}
+          onSelectDestination={handleSelectDestination}
+          userLat={fusedLatLon?.lat}
+          userLon={fusedLatLon?.lon}
+          t={t}
+        />
+
         <DriverTopCard
           fusedSpeedKmh={liveSpeed}
           isStationary={isStationary}
@@ -601,6 +683,35 @@ function AppContent() {
           t={t}
           cardinalDirection={cardinalDirection}
         />
+
+        {/* Active Route Summary Card */}
+        {activeRoute && (
+          <View style={styles.activeRouteCard}>
+            <View style={styles.activeRouteInfoCol}>
+              <View style={styles.activeRouteHeaderRow}>
+                <Text style={styles.activeRouteTag}>🏁 {t.routeOverview || 'Active Route'}</Text>
+                {isInertialOnly && (
+                  <View style={styles.inertialRouteBadge}>
+                    <Text style={styles.inertialRouteBadgeText}>DR MODE</Text>
+                  </View>
+                )}
+              </View>
+              <Text style={styles.activeRouteDestName} numberOfLines={1}>
+                {activeRoute.destination.name}
+              </Text>
+              <Text style={styles.activeRouteMetrics}>
+                {activeRoute.durationMin} min · {activeRoute.distanceKm} km
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.exitRouteButton}
+              onPress={handleExitRoute}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.exitRouteButtonText}>✕ {t.exitRoute || 'Exit'}</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* Collapsible Telemetry Diagnostics */}
         {showDiagnostics && <SensorHud {...state} t={t} />}
@@ -982,6 +1093,120 @@ const styles = StyleSheet.create({
   },
   recenterIconActive: {
     color: COLORS.accentDeep,
+  },
+
+  /* Active navigation route card */
+  activeRouteCard: {
+    marginTop: 8,
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.lg,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.1,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  activeRouteInfoCol: {
+    flex: 1,
+    marginRight: 10,
+  },
+  activeRouteHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 2,
+    gap: 6,
+  },
+  activeRouteTag: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.accentDeep,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+  },
+  inertialRouteBadge: {
+    backgroundColor: '#FEF3C7',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+  },
+  inertialRouteBadgeText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: '#B45309',
+  },
+  activeRouteDestName: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.ink,
+  },
+  activeRouteMetrics: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.success,
+    marginTop: 1,
+  },
+  exitRouteButton: {
+    backgroundColor: '#FEE2E2',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: RADIUS.sm,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+  },
+  exitRouteButtonText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#DC2626',
+  },
+
+  /* Destination Pin Marker */
+  destinationMarker: {
+    alignItems: 'center',
+  },
+  destinationPinBubble: {
+    backgroundColor: '#EA4335',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 5,
+    paddingHorizontal: 9,
+    borderRadius: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
+    elevation: 6,
+    maxWidth: 160,
+  },
+  destinationPinIcon: {
+    fontSize: 12,
+    marginRight: 4,
+  },
+  destinationPinLabel: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 11,
+  },
+  destinationPinArrow: {
+    width: 0,
+    height: 0,
+    backgroundColor: 'transparent',
+    borderStyle: 'solid',
+    borderLeftWidth: 5,
+    borderRightWidth: 5,
+    borderBottomWidth: 0,
+    borderTopWidth: 6,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderTopColor: '#EA4335',
   },
 });
 
