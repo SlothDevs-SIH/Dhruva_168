@@ -55,10 +55,10 @@ Manager** (or the SDK Manager on the welcome screen) to install these
 exact components — the versions matter, they're hardcoded in
 `app/android/build.gradle`:
 
-- **SDK Platforms** tab: Android 16 / API **37** (compileSdk), plus Android
-  API 36 if the manager pulls it in as a dependency
+- **SDK Platforms** tab: Android 15 / API **35** (compileSdk), plus Android
+  API 34 if needed
 - **SDK Tools** tab (check "Show Package Details" to see exact versions):
-  - Android SDK Build-Tools **37.0.0**
+  - Android SDK Build-Tools **35.0.0**
   - NDK (Side by side) **27.1.12297006** — a different NDK version will
     cause native build failures for the MapLibre/TFLite native modules
   - CMake **3.22.1**
