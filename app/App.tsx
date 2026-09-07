@@ -243,17 +243,17 @@ function OfflinePackButton({
 
 function DirectionalPointer({
   headingDeg,
-  mapBearing,
+  mapBearing = 0,
 }: {
   headingDeg: number | null;
-  mapBearing: number;
+  mapBearing?: number;
 }) {
-  // Compensate for map rotation so pointer stays aligned with real road direction
+  // Arrow shows real-world heading relative to the rendered map:
+  // (headingDeg - mapBearing) keeps the arrow locked to true world direction (stationary on the map)
+  // regardless of how the user spins or rotates the map with two fingers.
   const effectiveRotation =
-    headingDeg != null
-      ? Math.round((headingDeg - mapBearing + 360) % 360)
-      : 0;
-  const rotationStr = `${effectiveRotation}deg`;
+    headingDeg != null ? (headingDeg - mapBearing + 360) % 360 : 0;
+  const rotationStr = `${Math.round(effectiveRotation)}deg`;
 
   return (
     <View style={styles.pointerContainer}>
@@ -416,6 +416,11 @@ function AppContent() {
         mapStyle={MAP_STYLE_URL}
         onTouchStart={() => setIsFollowingUser(false)}
         onRegionIsChanging={event => {
+          if (Number.isFinite(event.nativeEvent.bearing)) {
+            setMapBearing(event.nativeEvent.bearing);
+          }
+        }}
+        onRegionDidChange={event => {
           if (Number.isFinite(event.nativeEvent.bearing)) {
             setMapBearing(event.nativeEvent.bearing);
           }

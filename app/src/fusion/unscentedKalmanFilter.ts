@@ -243,12 +243,13 @@ export class UnscentedFusionFilter {
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
-    // NOTE: an earlier version of this merge reduced posNoise to 0.05
-    // whenever estimated speed was below the deadband, on the reasoning
-    // that position shouldn't need much process noise while not moving.
-    // Deliberately NOT taken: that's the exact same magnitude as the
-    // process noise value that caused the 2026-09-07 crash (see file
-    // header) — under sustained GPS updates while stationary (a real
+    // NOTE: a teammate's independent fix (both the original branch and
+    // their own later cleanup pass) reduced posNoise to 0.05 whenever
+    // estimated speed was below the deadband, on the reasoning that
+    // position shouldn't need much process noise while not moving.
+    // Deliberately NOT taken, twice now: that's the exact same magnitude
+    // as the process noise value that caused the 2026-09-07 crash (see
+    // file header) — under sustained GPS updates while stationary (a real
     // scenario: setup time, waiting between demo segments), it lets
     // position covariance collapse the same way, blinding the filter to
     // GPS corrections again. Confirmed by re-running this file's own
