@@ -119,6 +119,13 @@ export type DhruvaFusionState = {
   compassOffsetDeg: number;
   setCompassOffsetDeg: (offset: number) => void;
   uncertaintyM: number | null;
+  /** Seconds since the last GNSS fix landed, or null before the very
+   * first one. Drives the "GNSS lost — inertial only" state in the UI:
+   * this is the single most important thing the demo shows (dead
+   * reckoning continuing, with honestly-growing uncertainty, once
+   * satellite corrections stop), so it needs to be visible rather than
+   * something a judge has to infer from a slowly-growing circle. */
+  gnssAgeSec: number | null;
   modelStatus: string;
   modelVelocityKmh: number | null;
   /** The fused position reprojected back to lat/lon, or null until the
@@ -142,6 +149,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   compassOffsetRef.current = compassOffsetDeg;
 
   const [uncertaintyM, setUncertaintyM] = useState<number | null>(null);
+  const [gnssAgeSec, setGnssAgeSec] = useState<number | null>(null);
   const [modelStatus, setModelStatus] = useState('loading…');
   const [modelVelocityKmh, setModelVelocityKmh] = useState<number | null>(null);
   const [fusedLatLon, setFusedLatLon] = useState<LatLon | null>(null);
@@ -325,6 +333,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
         ? Math.min(filterUncertainty, Math.max(latestGpsAccuracyM.current, 2.0))
         : filterUncertainty;
       setUncertaintyM(effectiveUncertainty);
+      setGnssAgeSec(lastGpsFixTimeMs.current === 0 ? null : gpsAgeSec);
 
       if (originRef.current) {
         const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
@@ -441,6 +450,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
   return {
     accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg, compassOffsetDeg, setCompassOffsetDeg,
-    uncertaintyM, modelStatus, modelVelocityKmh, fusedLatLon,
+    uncertaintyM, gnssAgeSec, modelStatus, modelVelocityKmh, fusedLatLon,
   };
 }
