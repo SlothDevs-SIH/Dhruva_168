@@ -61,8 +61,8 @@ export type FusionConfig = {
 };
 
 const DEFAULT_CONFIG: FusionConfig = {
-  processNoisePosition: 0.2, // Physical process noise (m^2/s) — prevents rapid ballooning
-  processNoiseVelocity: 1.0,
+  processNoisePosition: 8.0,
+  processNoiseVelocity: 4.0,
 };
 
 const N = 3;
@@ -275,10 +275,9 @@ export class UnscentedFusionFilter {
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
-    const qPos = wasStationary ? 0.01 : this.config.processNoisePosition;
     const Q: Mat3 = [
-      [qPos * dtSec, 0, 0],
-      [0, qPos * dtSec, 0],
+      [this.config.processNoisePosition * dtSec, 0, 0],
+      [0, this.config.processNoisePosition * dtSec, 0],
       [0, 0, this.config.processNoiseVelocity * dtSec],
     ];
     const newVelocity = mean[2] < 0.25 ? 0 : mean[2];
@@ -321,14 +320,29 @@ export class UnscentedFusionFilter {
     // artifact, not a real result.
     const finalV = measuredV === 0 ? 0 : Math.max(this.state[2] + K[2] * innovation, 0);
 
-    // A zero velocity observation confirms stationarity — do not let cross-correlation shift position
+    // A zero velocity observation confirms stationarity — don't let the
+    // position/velocity cross-correlation shift x or y off the back of it.
+    //
+    // The gain must be zeroed for the covariance update too, not just the
+    // state update. Suppressing the correction while still subtracting
+    // K·Pzz·Kᵀ over the full 3x3 would shrink position covariance for an
+    // update that was never applied to position — unearned confidence, and
+    // the same class of mistake this file's header identifies as the root
+    // cause of the original crash. Small per tick, but it runs at 10Hz for
+    // the entire duration of every stop.
+    const suppressPositionCorrection = measuredV === 0;
+    const effectiveK: [number, number, number] = [
+      suppressPositionCorrection ? 0 : K[0],
+      suppressPositionCorrection ? 0 : K[1],
+      K[2],
+    ];
     const newState: StateVec = [
-      this.state[0] + (measuredV === 0 ? 0 : K[0] * innovation),
-      this.state[1] + (measuredV === 0 ? 0 : K[1] * innovation),
+      this.state[0] + effectiveK[0] * innovation,
+      this.state[1] + effectiveK[1] * innovation,
       finalV,
     ];
     const newP: Mat3 = this.P.map((row, a) =>
-      row.map((val, b) => val - K[a] * Pzz * K[b]),
+      row.map((val, b) => val - effectiveK[a] * Pzz * effectiveK[b]),
     ) as Mat3;
 
     this.state = newState;

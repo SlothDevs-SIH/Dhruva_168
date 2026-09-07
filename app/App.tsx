@@ -444,7 +444,7 @@ function AppContent() {
   // location was already off at launch", and the second case needs the
   // hook's mount time to judge. See its doc comment in useDhruvaFusion.ts.
   const {
-    fusedLatLon, uncertaintyM, gps, headingDeg, fused, modelVelocityKmh,
+    fusedLatLon, uncertaintyM, gps, headingDeg, fused,
     gnssAgeSec, isInertialOnly,
   } = state;
 
@@ -454,7 +454,17 @@ function AppContent() {
   const [showDiagnostics, setShowDiagnostics] = React.useState(false);
   const hasCenteredFirstFix = React.useRef(false);
 
-  const isStationary = !fused || fused.v < 0.25 || (modelVelocityKmh ?? 0) < 1.0;
+  // Keyed off the FUSED velocity only. Two earlier terms were removed:
+  // `(modelVelocityKmh ?? 0) < 1.0` meant the card read "Stopped" with the
+  // speedometer pinned to 0 for the first ~10s of every session (the model
+  // reports null until its 100-sample window fills, and `?? 0` made that
+  // read as stopped), and it gated on the raw model observation rather
+  // than the filter's output — so with the model's ~13.5 km/h MAE, a
+  // single sub-1km/h tick would blank the speedometer to 0 at up to 10Hz
+  // while genuinely driving at 40. The fused velocity is the filter's
+  // considered estimate and is what the speedometer displays, so it's
+  // what the moving/stopped badge should agree with.
+  const isStationary = !fused || fused.v < 0.25;
   const liveSpeed = fused ? fused.v * 3.6 : 0;
 
   const toggleDiagnostics = () => {

@@ -200,6 +200,9 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const lastFusionLogRef = useRef(0);
   // Throttle gates for pushing raw sensor values into React state (see the
   // comment in the subscription block below).
+  // Whether this session has ever seen GNSS report a genuinely nonzero
+  // ground speed — see the isGpsStopped comment in the tick loop.
+  const hasSeenRealGpsSpeedRef = useRef(false);
   const lastAccelUiRef = useRef(0);
   const lastGyroUiRef = useRef(0);
   const lastMagUiRef = useRef(0);
@@ -273,7 +276,12 @@ export function useDhruvaFusion(): DhruvaFusionState {
     // process model": nothing here branches on whether `gps` is null.
     const tickInterval = setInterval(() => {
       const now = Date.now();
-      const dt = lastTickMsRef.current ? (now - lastTickMsRef.current) / 1000 : UPDATE_INTERVAL_MS / 1000;
+      // Clamped: if the JS thread stalls (backgrounding, a synchronous
+      // model load, a layout animation) an unclamped dt would be several
+      // seconds and predict() would integrate one huge position jump from
+      // it. Better to under-integrate a stalled interval than to teleport.
+      const rawDt = lastTickMsRef.current ? (now - lastTickMsRef.current) / 1000 : UPDATE_INTERVAL_MS / 1000;
+      const dt = Math.min(rawDt, 0.5);
       lastTickMsRef.current = now;
 
       if (!latestAccel.current || !latestGyro.current) {
@@ -310,11 +318,25 @@ export function useDhruvaFusion(): DhruvaFusionState {
       // here that directly measures travel rather than inferring it — but
       // only trust it as evidence of being STOPPED when the fix is fresh
       // (a stale fix's last-known speed says nothing about now).
+      // CAREFUL: Android's Location.getSpeed() returns 0.0 when it simply
+      // has no speed estimate (hasSpeed() false), and the RN geolocation
+      // bridge forwards that unconditionally — so `speed === 0` does NOT
+      // mean "stopped", it usually means "unknown". Treating it as stopped
+      // forces a zero velocity observation, which snaps v to 0 and makes
+      // predict() freeze position entirely: a visible stutter every time a
+      // network-provider or first-lock fix arrives mid-drive. So only
+      // believe a zero reading once this session has seen the provider
+      // report a real nonzero speed at least once (proving it does supply
+      // speed), and only from a fresh fix.
       const gpsSpeed = latestGpsSpeedMs.current;
       const gpsFixAgeSec = (Date.now() - lastGpsFixTimeMs.current) / 1000;
+      if (gpsSpeed != null && Number.isFinite(gpsSpeed) && gpsSpeed > 0.5) {
+        hasSeenRealGpsSpeedRef.current = true;
+      }
       const isGpsStopped =
         lastGpsFixTimeMs.current !== 0 &&
         gpsFixAgeSec < 3 &&
+        hasSeenRealGpsSpeedRef.current &&
         gpsSpeed !== null &&
         Number.isFinite(gpsSpeed) &&
         gpsSpeed < 0.5;
@@ -441,6 +463,14 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
     let watchId: number | null = null;
     requestLocationPermission().then(granted => {
+      // The hook can unmount while this permission promise is still
+      // pending; without this check we would register a watch that the
+      // cleanup below has already run past (it saw watchId === null), so
+      // it would live on feeding an unmounted hook — and on Fast Refresh
+      // you would accumulate several watches all driving the same filter.
+      if (cancelled) {
+        return;
+      }
       if (!granted) {
         setGpsStatus('permission denied');
         return;
