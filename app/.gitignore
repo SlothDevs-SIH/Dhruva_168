@@ -78,3 +78,4 @@ yarn-error.log
 gradle_build*.log
 metro.log
 dhruva_screen*.png
+app/gradle_release_build.log
