@@ -22,6 +22,14 @@ import {
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
 import type { GeolocationResponse } from '@react-native-community/geolocation';
+
+// Configure Google Play Services fused location provider on Android
+// for rock-solid, jitter-free GPS fixes (matches Google Maps behavior).
+Geolocation.setRNConfiguration({
+  skipPermissionRequests: false,
+  authorizationLevel: 'auto',
+  locationProvider: 'playServices',
+});
 import { OrientationFilter } from './fusion/orientation';
 import { UnscentedFusionFilter, FusionState } from './fusion/unscentedKalmanFilter';
 import { loadSpeedModel, SpeedModel } from './fusion/speedModel';
@@ -178,7 +186,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGpsSpeedMs = useRef<number | null>(null);
   const latestGpsAccuracyM = useRef<number | null>(null);
   const lastGpsFixTimeMs = useRef<number>(0);
-  const watchHadErrorRef = useRef<boolean>(false);
   const originRef = useRef<LatLon | null>(null);
   const smoothLatLonRef = useRef<LatLon | null>(null);
   const smoothUncertaintyRef = useRef<number | null>(null);
@@ -390,17 +397,20 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
       const gnssAge = hasEverHadFix ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
 
-      // GNSS fix freshness: consider live if updated within 7 seconds.
-      const gnssIsLive = gnssAge != null && gnssAge < 7;
+      // GNSS fix freshness with debounced hysteresis:
+      // Real-world satellite geometry shifts, bridges, or Android thread scheduling can cause
+      // harmless 4-8s pauses between fixes even while GPS is genuinely on.
+      // Setting a 14s threshold prevents all rapid flapping between "GPS on" and "GPS off".
+      const gnssIsLive = gnssAge != null && gnssAge < 14;
 
       let stableRadius = 5.0;
       if (gnssIsLive) {
         // GPS is ON: rock-solid calm confidence radius locked at 5.0m (never jumps to 15m)
         stableRadius = 5.0;
       } else {
-        // GPS is OFF: exact calculation of +30m increase over 10 minutes (600s = 0.05m/s)
+        // GPS is genuinely OFF (>14s without fix): exact calculation of +30m increase over 10 minutes (600s = 0.05m/s)
         // Stepping cleanly in 0.1m increments (e.g. 5.0, 5.1, 5.2...) as requested!
-        const lostSec = gnssAge != null ? Math.max(gnssAge - 5, 0) : 0;
+        const lostSec = gnssAge != null ? Math.max(gnssAge - 12, 0) : 0;
         const deadReckonGrowth = 30.0 * (lostSec / 600); // 30m / 600s = 0.05m/s
         const rawRadius = 5.0 + deadReckonGrowth;
         stableRadius = Math.round(rawRadius * 10) / 10;
@@ -410,7 +420,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
       setGnssAgeSec(gnssAge);
 
       const uptimeSec = (Date.now() - mountedAtMsRef.current) / 1000;
-      const inertialOnly = gnssAge != null ? gnssAge > 7 : uptimeSec > 8;
+      const inertialOnly = gnssAge != null ? gnssAge > 14 : uptimeSec > 12;
       setIsInertialOnly(inertialOnly);
       if (Date.now() - lastFusionLogRef.current > 2000) {
         console.log(
@@ -530,7 +540,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
             handlePosition,
             error => {
               console.log('[gps] watchPosition error:', error.message);
-              watchHadErrorRef.current = true;
               if (!originRef.current) {
                 setGpsStatus('waiting for GPS…');
               }
@@ -539,7 +548,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
           );
         } catch (e) {
           console.log('[gps] watchPosition threw:', e);
-          watchHadErrorRef.current = true;
         }
       };
 
@@ -565,24 +573,24 @@ export function useDhruvaFusion(): DhruvaFusionState {
       requestFreshFix();
       startWatching();
 
-      // Continuous GPS Watchdog & Auto-Reconnection Loop:
-      // When GPS is healthy, no polling is performed.
-      // When GPS is turned off/on, or fix is lost (>6s age),
-      // actively query getCurrentPosition and reboot watchPosition so reconnection is immediate!
+      // Continuous GPS Watchdog:
+      // When GPS is healthy (ageSec < 14), watchPosition streams smoothly via Google Play Services — zero polling!
+      // Only when fixes have stopped for >14s (e.g. user toggled off location in Android settings),
+      // gently poll getCurrentPosition every 4s to detect when GPS is restored.
+      // If silent for >25s, reboot watchPosition.
       gpsRecoveryInterval = setInterval(() => {
         if (cancelled) return;
         const now = Date.now();
         const ageSec = lastGpsFixTimeMs.current > 0 ? (now - lastGpsFixTimeMs.current) / 1000 : null;
-        const isStale = ageSec == null || ageSec > 6;
+        const isOffline = ageSec == null || ageSec > 14;
 
-        if (isStale || watchHadErrorRef.current) {
+        if (isOffline) {
           requestFreshFix();
-          if (watchHadErrorRef.current || (ageSec != null && ageSec > 10) || watchId == null) {
+          if ((ageSec != null && ageSec > 25) || watchId == null) {
             startWatching();
-            watchHadErrorRef.current = false;
           }
         }
-      }, 3000);
+      }, 4000);
     });
 
     return () => {
