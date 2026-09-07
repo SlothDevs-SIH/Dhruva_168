@@ -154,6 +154,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGrav = useRef<Vector3 | null>(null);
   const latestGpsHeadingDeg = useRef<number | null>(null);
   const latestGpsSpeedMs = useRef<number | null>(null);
+  const latestGpsAccuracyM = useRef<number | null>(null);
+  const lastGpsFixTimeMs = useRef<number>(0);
   const originRef = useRef<LatLon | null>(null);
   const smoothLatLonRef = useRef<LatLon | null>(null);
   const lastTickMsRef = useRef<number | null>(null);
@@ -310,7 +312,14 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       const state = fusionFilterRef.current!.getState();
       setFused(state);
-      setUncertaintyM(fusionFilterRef.current!.getPositionUncertaintyMetres());
+      const filterUncertainty = fusionFilterRef.current!.getPositionUncertaintyMetres();
+      const gpsAgeSec = (Date.now() - lastGpsFixTimeMs.current) / 1000;
+      // When GPS is live and fresh (< 4s), confidence circle is bound by true GPS accuracy (e.g. ±7m)
+      // preventing any rapid ballooning/expansion while GPS is on.
+      const effectiveUncertainty = (latestGpsAccuracyM.current != null && gpsAgeSec < 4.0)
+        ? Math.min(filterUncertainty, Math.max(latestGpsAccuracyM.current, 2.0))
+        : filterUncertainty;
+      setUncertaintyM(effectiveUncertainty);
 
       if (originRef.current) {
         const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
@@ -348,6 +357,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
         latestGpsSpeedMs.current = speed;
+        latestGpsAccuracyM.current = currentAcc;
+        lastGpsFixTimeMs.current = Date.now();
         if (heading != null && Number.isFinite(heading) && heading >= 0) {
           latestGpsHeadingDeg.current = heading;
         } else {
@@ -375,17 +386,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
           originRef.current.lat, originRef.current.lon,
         );
 
-        // True measurement variance: sigma^2 = accuracy^2
-        const variance = Math.max(currentAcc * currentAcc, 9.0);
+        // True measurement variance: sigma^2 = accuracy^2 (clamped to physical minimum 4.0 m^2)
+        const variance = Math.max(currentAcc * currentAcc, 4.0);
 
-        // Stationary deadband: when stopped, dampen GPS jitter ("a little bit here and there within a radius")
-        const currentFused = fusionFilterRef.current!.getState();
-        const distFromFused = Math.hypot(x - currentFused.x, y - currentFused.y);
-        const noise = (distFromFused < 15.0 && latestGpsSpeedMs.current !== null && latestGpsSpeedMs.current < 0.5)
-          ? Math.max(variance * 4.0, 250.0)
-          : variance;
-
-        fusionFilterRef.current!.updateGpsPosition(x, y, noise);
+        fusionFilterRef.current!.updateGpsPosition(x, y, variance);
       };
 
       // 1. Fresh immediate fix request (never use 5-minute-old stale cache that snaps on start)

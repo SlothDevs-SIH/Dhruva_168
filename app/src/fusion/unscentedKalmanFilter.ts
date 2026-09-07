@@ -61,8 +61,8 @@ export type FusionConfig = {
 };
 
 const DEFAULT_CONFIG: FusionConfig = {
-  processNoisePosition: 8.0,
-  processNoiseVelocity: 4.0,
+  processNoisePosition: 0.2, // Realistic physical process noise (0.02 m^2 per 100ms tick)
+  processNoiseVelocity: 1.0,
 };
 
 const N = 3;
@@ -265,9 +265,10 @@ export class UnscentedFusionFilter {
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
+    const qPos = wasStationary ? 0.02 : this.config.processNoisePosition;
     const Q: Mat3 = [
-      [this.config.processNoisePosition * dtSec, 0, 0],
-      [0, this.config.processNoisePosition * dtSec, 0],
+      [qPos * dtSec, 0, 0],
+      [0, qPos * dtSec, 0],
       [0, 0, this.config.processNoiseVelocity * dtSec],
     ];
     const newVelocity = mean[2] < 0.25 ? 0 : mean[2];
@@ -370,6 +371,10 @@ export class UnscentedFusionFilter {
 
     this.state = newState;
     this.P = newP;
+    // Guaranteed covariance floor: prevents numerical collapse during stationary periods
+    this.P[0][0] = Math.max(this.P[0][0], 1.0);
+    this.P[1][1] = Math.max(this.P[1][1], 1.0);
+    this.P[2][2] = Math.max(this.P[2][2], 0.02);
     this.guardAgainstNonFinite();
   }
 
