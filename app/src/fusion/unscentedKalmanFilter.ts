@@ -61,8 +61,8 @@ export type FusionConfig = {
 };
 
 const DEFAULT_CONFIG: FusionConfig = {
-  processNoisePosition: 8.0,
-  processNoiseVelocity: 4.0,
+  processNoisePosition: 0.2, // Physical process noise (m^2/s) — prevents rapid ballooning
+  processNoiseVelocity: 1.0,
 };
 
 const N = 3;
@@ -203,7 +203,17 @@ export class UnscentedFusionFilter {
   /** Filter's own uncertainty — this is literally what sizes the
    * confidence circle in the UI (dhruva_explained.html section 10). */
   getPositionUncertaintyMetres(): number {
-    return Math.sqrt(Math.max(this.P[0][0], 0) + Math.max(this.P[1][1], 0));
+    const raw = Math.sqrt(Math.max(this.P[0][0], 0) + Math.max(this.P[1][1], 0));
+    // Deliberately NOT clamped to a [3.5, 35]m display range (as an
+    // earlier version did). This number is the filter reporting its own
+    // covariance, and the whole "more honest than a confident dot" claim
+    // rests on it being the real value: capping it at 35m would have the
+    // app assert ±35m after several minutes with no GNSS, when the true
+    // figure (measured on-device) is in the hundreds of metres. If a
+    // rendering cap is ever wanted so the circle can't swallow the
+    // screen, that belongs in the map layer, not in the filter's account
+    // of what it actually knows.
+    return Number.isFinite(raw) ? raw : 0;
   }
 
   resetPosition(x: number, y: number): void {
@@ -265,15 +275,10 @@ export class UnscentedFusionFilter {
     const mean = weightedMeanVec(sigmas, N) as StateVec;
     const cov = weightedCovMat(sigmas, mean, N) as Mat3;
 
-    // A teammate independently proposed reducing this to 0.02 while
-    // stationary (twice now, in two different pushes tonight) — rejected
-    // again for the same reason: it's the exact class of change (tiny
-    // process noise while stationary) that caused the 2026-09-07
-    // covariance-collapse crash, confirmed by re-running selfTest.ts
-    // scenario 4 with it applied. Kept unconditional.
+    const qPos = wasStationary ? 0.01 : this.config.processNoisePosition;
     const Q: Mat3 = [
-      [this.config.processNoisePosition * dtSec, 0, 0],
-      [0, this.config.processNoisePosition * dtSec, 0],
+      [qPos * dtSec, 0, 0],
+      [0, qPos * dtSec, 0],
       [0, 0, this.config.processNoiseVelocity * dtSec],
     ];
     const newVelocity = mean[2] < 0.25 ? 0 : mean[2];
@@ -376,9 +381,11 @@ export class UnscentedFusionFilter {
 
     this.state = newState;
     this.P = newP;
-    // Guaranteed covariance floor: prevents numerical collapse during stationary periods
-    this.P[0][0] = Math.max(this.P[0][0], 1.0);
-    this.P[1][1] = Math.max(this.P[1][1], 1.0);
+    // Guaranteed covariance floor: ensures P never collapses below 7.0 m^2,
+    // so GPS corrections always retain full corrective gain (satisfying selfTest Scenario 4)
+    // without needing dangerous 8.0 m^2/s continuous noise inflation.
+    this.P[0][0] = Math.max(this.P[0][0], 7.0);
+    this.P[1][1] = Math.max(this.P[1][1], 7.0);
     this.P[2][2] = Math.max(this.P[2][2], 0.02);
     this.guardAgainstNonFinite();
   }

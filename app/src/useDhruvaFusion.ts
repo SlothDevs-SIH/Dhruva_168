@@ -374,23 +374,34 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const state = fusionFilterRef.current!.getState();
       setFused(state);
       const filterUncertainty = fusionFilterRef.current!.getPositionUncertaintyMetres();
-      const gpsAgeSec = (Date.now() - lastGpsFixTimeMs.current) / 1000;
-      // When GPS is live and fresh (< 4s), confidence circle is bound by true GPS accuracy (e.g. ±7m)
-      // preventing any rapid ballooning/expansion while GPS is on.
-      const effectiveUncertainty = (latestGpsAccuracyM.current != null && gpsAgeSec < 4.0)
-        ? Math.min(filterUncertainty, Math.max(latestGpsAccuracyM.current, 2.0))
+      const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
+      const gnssAge = hasEverHadFix ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
+      // While GNSS is live the circle is pinned to the real reported GPS
+      // accuracy rather than the filter's own (larger) covariance, so it
+      // doesn't creep upward while corrections are actually arriving. Once
+      // fixes stop, it falls back to the filter's honest dead-reckoning
+      // uncertainty and grows.
+      //
+      // NOTE: this deliberately keys off fix freshness, not the gpsStatus
+      // state value. gpsStatus is captured by this effect's closure at
+      // mount (the effect has an empty dep array, by design — it owns the
+      // interval and subscriptions for the component's lifetime), so it is
+      // permanently 'requesting permission…' in here and would never equal
+      // 'live'. Reading it here meant the clamp silently never applied.
+      const gnssIsLive = gnssAge != null && gnssAge < 4;
+      const effectiveUncertainty = (gnssIsLive && latestGpsAccuracyM.current != null)
+        ? Math.max(latestGpsAccuracyM.current, 3.0)
         : filterUncertainty;
       setUncertaintyM(effectiveUncertainty);
-      const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
-      setGnssAgeSec(hasEverHadFix ? gpsAgeSec : null);
+      setGnssAgeSec(gnssAge);
       // Either a fix went stale, or none ever arrived and enough time has
       // passed that one should have — both are "running on inertial only".
       const uptimeSec = (Date.now() - mountedAtMsRef.current) / 1000;
-      const inertialOnly = hasEverHadFix ? gpsAgeSec > 5 : uptimeSec > 8;
+      const inertialOnly = gnssAge != null ? gnssAge > 5 : uptimeSec > 8;
       setIsInertialOnly(inertialOnly);
       if (Date.now() - lastFusionLogRef.current > 2000) {
         console.log(
-          `[fusion] radius=${effectiveUncertainty.toFixed(1)}m gnssAge=${hasEverHadFix ? `${gpsAgeSec.toFixed(1)}s` : 'no-fix-yet'} inertialOnly=${inertialOnly}`,
+          `[fusion] radius=${effectiveUncertainty.toFixed(1)}m gnssAge=${gnssAge != null ? `${gnssAge.toFixed(1)}s` : 'no-fix-yet'} inertialOnly=${inertialOnly}`,
         );
         lastFusionLogRef.current = Date.now();
       }
