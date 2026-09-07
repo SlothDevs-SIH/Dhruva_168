@@ -252,6 +252,19 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       fusionFilterRef.current!.predict(headingRad, dt);
 
+      // Dynamic linear acceleration magnitude (subtract gravity vector from accelerometer)
+      let dynamicAccelMag = 0;
+      if (latestAccel.current && latestGrav.current) {
+        const dx = latestAccel.current.x - latestGrav.current.x;
+        const dy = latestAccel.current.y - latestGrav.current.y;
+        const dz = latestAccel.current.z - latestGrav.current.z;
+        dynamicAccelMag = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      }
+
+      // Check GPS speed (if available and < 0.5 m/s, device is definitely stopped)
+      const gpsSpeed = latestGpsSpeedMs.current;
+      const isGpsStopped = gpsSpeed !== null && Number.isFinite(gpsSpeed) && gpsSpeed < 0.5;
+
       // Real velocity observation from the trained speed model. Per
       // DHRUVA_PROJECT_CONTEXT.md's communication rules ("say velocity
       // observation, not speed prediction"): this enters the filter as a
@@ -265,7 +278,15 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
         const predictedMs = model.predictVelocityMs();
         if (predictedMs != null) {
-          const isStationary = model.isLikelyStationary() || (latestGpsSpeedMs.current !== null && latestGpsSpeedMs.current < 0.4);
+          // Device is stationary if:
+          // 1. computeIsStationary says stationary, OR
+          // 2. GPS reports stopped (< 0.5 m/s), OR
+          // 3. Dynamic linear acceleration is negligible (< 1.0 m/s^2 — hand tremor / rotation only)
+          const isStationary =
+            model.isLikelyStationary() ||
+            isGpsStopped ||
+            dynamicAccelMag < 1.0;
+
           const effectiveSpeedMs = isStationary ? 0 : predictedMs;
 
           setModelStatus(isStationary ? 'stationary (0 km/h)' : 'running');
@@ -305,7 +326,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
           } else {
             // Smooth continuous spatial interpolation:
             // Prevents any abrupt teleporting when GPS satellites lock on or update.
-            const alpha = 0.20;
+            const alpha = 0.12;
             smoothLatLonRef.current = {
               lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
               lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
@@ -354,32 +375,33 @@ export function useDhruvaFusion(): DhruvaFusionState {
           originRef.current.lat, originRef.current.lon,
         );
 
-        // Highly responsive GPS noise weighting: smoothly corrects position without sudden teleport jumps
-        const noise = Math.min(Math.max(currentAcc * 1.5, 4.0), 100.0);
+        // True measurement variance: sigma^2 = accuracy^2
+        const variance = Math.max(currentAcc * currentAcc, 9.0);
+
+        // Stationary deadband: when stopped, dampen GPS jitter ("a little bit here and there within a radius")
+        const currentFused = fusionFilterRef.current!.getState();
+        const distFromFused = Math.hypot(x - currentFused.x, y - currentFused.y);
+        const noise = (distFromFused < 15.0 && latestGpsSpeedMs.current !== null && latestGpsSpeedMs.current < 0.5)
+          ? Math.max(variance * 4.0, 250.0)
+          : variance;
+
         fusionFilterRef.current!.updateGpsPosition(x, y, noise);
       };
 
-      // 1. Fast cached/network fix: displays user location & marker immediately on app launch
-      Geolocation.getCurrentPosition(
-        handlePosition,
-        () => {},
-        { enableHighAccuracy: false, timeout: 3000, maximumAge: 300000 },
-      );
-
-      // 2. High-accuracy immediate fix with seamless network fallback so indoor usage never gets stuck
+      // 1. Fresh immediate fix request (never use 5-minute-old stale cache that snaps on start)
       Geolocation.getCurrentPosition(
         handlePosition,
         _err => {
           Geolocation.getCurrentPosition(
             handlePosition,
             err => console.log('[gps] fallback location error:', err.message),
-            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+            { enableHighAccuracy: false, timeout: 5000, maximumAge: 10000 },
           );
         },
-        { enableHighAccuracy: true, timeout: 5000, maximumAge: 10000 },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 5000 },
       );
 
-      // 3. Continuous high-accuracy stream
+      // 2. Continuous high-accuracy stream
       watchId = Geolocation.watchPosition(
         handlePosition,
         error => {
