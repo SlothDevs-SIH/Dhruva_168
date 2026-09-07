@@ -376,7 +376,11 @@ function AppContent() {
   // unset on failure means the next tick's fusedLatLon change tries again,
   // which in practice resolves within a tick or two of the camera mounting.
   React.useEffect(() => {
+    if (fusedLatLon && !hasCenteredFirstFix.current) {
+      console.log(`[autocenter] fusedLatLon set, cameraRef.current=${!!cameraRef.current}`);
+    }
     if (fusedLatLon && !hasCenteredFirstFix.current && cameraRef.current) {
+      console.log(`[autocenter] flying to ${fusedLatLon.lat},${fusedLatLon.lon}`);
       cameraRef.current.flyTo({
         center: [fusedLatLon.lon, fusedLatLon.lat],
         zoom: DEFAULT_ZOOM,
