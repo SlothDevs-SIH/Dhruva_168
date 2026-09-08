@@ -39,13 +39,11 @@ if ($foundJavaHome) {
     $env:JAVA_HOME = $foundJavaHome
     Write-Host "[+] JAVA_HOME auto-set to: $foundJavaHome" -ForegroundColor Green
 } else {
-    Write-Host "[-] Looking in C:\Program Files\Java..." -ForegroundColor Yellow
-    Get-ChildItem "C:\Program Files\Java" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    Found folder: $($_.FullName)" }
-    Write-Host "Please check what folder is inside C:\Program Files\Java and set JAVA_HOME." -ForegroundColor Red
+    Write-Host "[-] Could not find a JDK automatically." -ForegroundColor Red
     exit 1
 }
 
-# 2. Locate ADB from local.properties (D:\Android\Sdk) or standard SDK paths
+# 2. Locate ADB from local.properties (D:\Android\Sdk)
 $sdkAdb = "D:\Android\Sdk\platform-tools\adb.exe"
 if (-not (Test-Path $sdkAdb)) {
     $sdkAdb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
@@ -63,31 +61,38 @@ if (Test-Path $sdkAdb) {
     Write-Host "[!] Warning: adb.exe not found at standard paths." -ForegroundColor Yellow
 }
 
-# 3. Resolve Gradle lock directory permissions
-$targetDistDir = "$env:USERPROFILE\.gradle\wrapper\dists\gradle-9.4.1-bin\arn2x92ynaizyzdaamcbpbhtj"
-try {
-    if (-not (Test-Path $targetDistDir)) {
-        New-Item -ItemType Directory -Path $targetDistDir -Force -ErrorAction SilentlyContinue | Out-Null
+# 3. Route Gradle cache to D:\Android\.gradle (Bypasses C:\Users\Ayush permission lock completely!)
+$gradleHome = "D:\Android\.gradle"
+$env:GRADLE_USER_HOME = $gradleHome
+Write-Host "[+] GRADLE_USER_HOME routed to: $gradleHome" -ForegroundColor Green
+
+$distDir = "$gradleHome\wrapper\dists\gradle-9.4.1-bin\arn2x92ynaizyzdaamcbpbhtj"
+if (-not (Test-Path $distDir)) {
+    New-Item -ItemType Directory -Path $distDir -Force | Out-Null
+}
+
+$zipPath = "$distDir\gradle-9.4.1-bin.zip"
+$zipNeedsDownload = $true
+if (Test-Path $zipPath) {
+    $size = (Get-Item $zipPath).Length
+    if ($size -gt 100000000) {
+        $zipNeedsDownload = $false
+        Write-Host "[+] Gradle 9.4.1 zip already present ($([math]::round($size / 1MB, 1)) MB)" -ForegroundColor Green
+    } else {
+        Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
     }
-    Get-ChildItem "$env:USERPROFILE\.gradle\wrapper\dists" -Filter "*.lck" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-    Write-Host "[+] Gradle wrapper directory initialized successfully" -ForegroundColor Green
-} catch {
-    Write-Host "[!] Using fallback Gradle directory on D: drive" -ForegroundColor Yellow
-    $env:GRADLE_USER_HOME = "D:\Android\.gradle"
+}
+
+if ($zipNeedsDownload) {
+    Write-Host "`n=== Downloading Gradle 9.4.1 to D:\ drive (with progress) ===" -ForegroundColor Cyan
+    curl.exe -L --progress-bar -o "$zipPath" "https://services.gradle.org/distributions/gradle-9.4.1-bin.zip"
+    Write-Host "[+] Download complete!" -ForegroundColor Green
 }
 
 # 4. Assemble Debug APK
 Write-Host "`n=== Building Standalone APK with Gradle ===" -ForegroundColor Cyan
 Set-Location "d:\Dhruva_168-main\app\android"
-
-# Try building, fall back to D:\Android\.gradle if C:\ is permission-locked
 .\gradlew assembleDebug
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "`n[!] Retrying with D:\Android\.gradle cache directory..." -ForegroundColor Yellow
-    $env:GRADLE_USER_HOME = "D:\Android\.gradle"
-    .\gradlew assembleDebug
-}
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "`n=== Build Succeeded! Installing to Phone... ===" -ForegroundColor Green
