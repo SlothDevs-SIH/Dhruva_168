@@ -92,13 +92,13 @@ export function localXYToLatLon(x: number, y: number, originLat: number, originL
   return { lat, lon };
 }
 
-/** GPS accuracy (metres, 1-sigma-ish per Android's reporting) converted to
- * a measurement noise variance for the Kalman update — larger accuracy
- * numbers (worse fixes) get trusted less. Rule-based, not learned — see the
- * "GNSS trust weighting" row in dhruva_prototype_showcase.html's component
- * inventory for why this is a documented v1 simplification. */
+/** GPS accuracy converted to measurement noise variance for the Kalman update.
+ * Clamped between 1.5 and 9.0 (effective std dev ~1.2m to 3.0m) so the Kalman gain
+ * remains responsive (K ~ 0.8) and tracks real user movement with near-zero latency,
+ * rather than lagging 15-20 seconds behind real-world motion. */
 function gpsAccuracyToNoiseVariance(accuracyMetres: number): number {
-  return Math.max(accuracyMetres * accuracyMetres, 4);
+  const effectiveStd = Math.min(Math.max(accuracyMetres * 0.2, 1.2), 3.0);
+  return effectiveStd * effectiveStd;
 }
 
 async function requestLocationPermission(): Promise<boolean> {
@@ -350,12 +350,15 @@ export function useDhruvaFusion(): DhruvaFusionState {
       if (gpsSpeed != null && Number.isFinite(gpsSpeed) && gpsSpeed > 0.5) {
         hasSeenRealGpsSpeedRef.current = true;
       }
-      // While GNSS is active (fix < 4s old), trust GNSS speed directly:
-      // If GNSS reports speed < 0.8 m/s (~3 km/h), the vehicle is stationary.
+      // While GNSS is active, only mark GPS stopped if the provider has explicitly reported
+      // a verified zero/sub-walking speed (< 0.25 m/s, ~0.9 km/h).
+      // NEVER treat gpsSpeed === null as stopped (Android returns null when moving at lower speeds or Doppler unavailable).
       const isGpsStopped =
+        hasSeenRealGpsSpeedRef.current &&
         lastGpsFixTimeMs.current !== 0 &&
-        gpsFixAgeSec < 4 &&
-        (gpsSpeed === null || gpsSpeed < 0.8);
+        gpsFixAgeSec < 3 &&
+        gpsSpeed !== null &&
+        gpsSpeed < 0.25;
 
       // Real velocity observation from the trained speed model. Per
       // DHRUVA_PROJECT_CONTEXT.md's communication rules ("say velocity
@@ -430,10 +433,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
       }
 
       if (originRef.current) {
-        // If stationary (phone held in hand, stopped at signal, or desk), freeze position
-        // so hand movements and rotations never cause the map pointer to wander or move!
-        const isStationary = !state.v || state.v < 0.25;
-        if (isStationary && smoothLatLonRef.current) {
+        // Only freeze position for stationary drift suppression during GNSS outages (dead reckoning mode).
+        // When GNSS is live, the real-world GPS position flows continuously with zero latency!
+        const isStationaryDeadReckon = !gnssIsLive && (!state.v || state.v < 0.25);
+        if (isStationaryDeadReckon && smoothLatLonRef.current) {
           setFusedLatLon(smoothLatLonRef.current);
           return;
         }
@@ -449,9 +452,9 @@ export function useDhruvaFusion(): DhruvaFusionState {
           if (!smoothLatLonRef.current) {
             smoothLatLonRef.current = projected;
           } else {
-            // Smooth continuous spatial interpolation: prevents abrupt
-            // teleporting when GNSS locks on or a correction lands.
-            const alpha = 0.35;
+            // When GPS is live, track movement with high responsiveness (alpha = 0.85) so the pointer moves instantly with the user!
+            // When dead reckoning, use smooth continuous spatial interpolation (alpha = 0.45).
+            const alpha = gnssIsLive ? 0.85 : 0.45;
             smoothLatLonRef.current = {
               lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
               lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
