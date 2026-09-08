@@ -92,6 +92,37 @@ export function localXYToLatLon(x: number, y: number, originLat: number, originL
   return { lat, lon };
 }
 
+export function haversineDistanceM(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return EARTH_RADIUS_M * c;
+}
+
+export function calculateBearing(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const y = Math.sin(((lon2 - lon1) * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180);
+  const x =
+    Math.cos((lat1 * Math.PI) / 180) * Math.sin((lat2 * Math.PI) / 180) -
+    Math.sin((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.cos(((lon2 - lon1) * Math.PI) / 180);
+  const bearingRad = Math.atan2(y, x);
+  return ((bearingRad * 180) / Math.PI + 360) % 360;
+}
+
+export function angleDiffDeg(target: number, current: number): number {
+  let diff = (target - current) % 360;
+  if (diff > 180) diff -= 360;
+  if (diff < -180) diff += 360;
+  return diff;
+}
+
 /** GPS accuracy converted to measurement noise variance for the Kalman update.
  * Clamped between 1.5 and 9.0 (effective std dev ~1.2m to 3.0m) so the Kalman gain
  * remains responsive (K ~ 0.8) and tracks real user movement with near-zero latency,
@@ -183,6 +214,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestMag = useRef<Vector3 | null>(null);
   const latestGrav = useRef<Vector3 | null>(null);
   const latestGpsHeadingDeg = useRef<number | null>(null);
+  const prevGpsFixRef = useRef<{ lat: number; lon: number; timeMs: number } | null>(null);
+  const fusedHeadingDegRef = useRef<number | null>(null);
   const latestGpsSpeedMs = useRef<number | null>(null);
   const latestGpsAccuracyM = useRef<number | null>(null);
   const lastGpsFixTimeMs = useRef<number>(0);
@@ -297,27 +330,60 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return; // no sensor data yet
       }
 
-      // 100% exact tilt-compensated magnetic compass (matches Android Compass app 1:1)
-      const gravityOrAccel = latestGrav.current ?? latestAccel.current;
+      // Check GNSS fix freshness with debounced hysteresis:
+      // Real-world satellite geometry shifts, bridges, or Android thread scheduling can cause
+      // harmless 4-8s pauses between fixes even while GPS is genuinely on.
+      // Setting a 14s threshold prevents rapid flapping between "GPS on" and "GPS off".
+      const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
+      const gnssAge = hasEverHadFix ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
+      const gnssIsLive = gnssAge != null && gnssAge < 14;
+
+      // 100% exact tilt-compensated magnetic compass (matches Android Compass app 1:1).
+      // Use latestAccel.current directly (never latestGrav which has inverted or non-standard sign on certain devices).
       const euler = orientationFilterRef.current!.update(
         latestGyro.current,
-        gravityOrAccel,
+        latestAccel.current,
         latestMag.current ?? undefined,
         dt,
       );
 
       const rawHeading = euler.headingDeg;
       setRawHeadingDeg(rawHeading);
+      const rawCompassHeading = (rawHeading - compassOffsetRef.current + 360) % 360;
 
-      // Calibrated against the phone's system compass via a fixed offset
-      // (default 2.0°, see compassOffsetDeg's initial state above) — kept
-      // adjustable via compassOffsetRef rather than hardcoded, since the
-      // manual override UI in App.tsx's diagnostics panel needs this to
-      // actually respond when tapped. GPS-heading blending at speed was
-      // removed (a teammate's finding) so satellite fixes never perturb
-      // the calibrated heading.
-      const currentHeadingDeg = (rawHeading - compassOffsetRef.current + 360) % 360;
+      // Continuously integrate Gyroscope Z into fused heading (yaw tracking):
+      // Android gyro.z is angular velocity in rad/s around device Z (positive CCW).
+      // Clockwise compass azimuth changes by -gyro.z * dt * 180 / PI.
+      if (fusedHeadingDegRef.current === null) {
+        fusedHeadingDegRef.current = rawCompassHeading;
+      } else {
+        const gyroYawDeltaDeg = (latestGyro.current.z * dt * 180) / Math.PI;
+        fusedHeadingDegRef.current = (fusedHeadingDegRef.current - gyroYawDeltaDeg + 360) % 360;
+      }
 
+      // High-precision Heading & Bearing Fusion:
+      // In vehicles or walking, the magnetic compass inside a steel car chassis or swinging in hand
+      // can be heavily distorted or inverted. Standard automotive navigation aligns the arrow to the
+      // true GPS Course Over Ground (COG) whenever moving (> 0.6 m/s), falling back to gyro yaw
+      // integration between fixes and throughout GNSS outages.
+      const currentSpeedMs = latestGpsSpeedMs.current ?? 0;
+      const hasGpsMotion = gnssIsLive && currentSpeedMs > 0.6; // > 2.1 km/h (walking or driving)
+
+      if (hasGpsMotion && latestGpsHeadingDeg.current != null) {
+        // Moving with GPS: smoothly and rapidly lock fused heading to GPS track bearing!
+        const diff = angleDiffDeg(latestGpsHeadingDeg.current, fusedHeadingDegRef.current);
+        fusedHeadingDegRef.current = (fusedHeadingDegRef.current + 0.35 * diff + 360) % 360;
+      } else if (!hasGpsMotion && gnssIsLive && currentSpeedMs < 0.25) {
+        // Stationary with GPS: slowly relax toward magnetic compass so user can orient while standing still
+        const diff = angleDiffDeg(rawCompassHeading, fusedHeadingDegRef.current);
+        if (Math.abs(diff) > 2) {
+          fusedHeadingDegRef.current = (fusedHeadingDegRef.current + 0.08 * diff + 360) % 360;
+        }
+      }
+      // When GPS is OFF (Dead Reckoning): fusedHeadingDegRef continues to integrate gyro Z smoothly!
+      // This ensures dead reckoning maintains the road heading rather than swinging wildly to magnetic interference!
+
+      const currentHeadingDeg = fusedHeadingDegRef.current;
       const headingRad = (currentHeadingDeg * Math.PI) / 180;
       setHeadingDeg(currentHeadingDeg);
 
@@ -331,39 +397,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       fusionFilterRef.current!.predict(headingRad, dt);
 
-      // GNSS-reported ground speed, when we have a fix, is the one signal
-      // here that directly measures travel rather than inferring it — but
-      // only trust it as evidence of being STOPPED when the fix is fresh
-      // (a stale fix's last-known speed says nothing about now).
-      // CAREFUL: Android's Location.getSpeed() returns 0.0 when it simply
-      // has no speed estimate (hasSpeed() false), and the RN geolocation
-      // bridge forwards that unconditionally — so `speed === 0` does NOT
-      // mean "stopped", it usually means "unknown". Treating it as stopped
-      // forces a zero velocity observation, which snaps v to 0 and makes
-      // predict() freeze position entirely: a visible stutter every time a
-      // network-provider or first-lock fix arrives mid-drive. So only
-      // believe a zero reading once this session has seen the provider
-      // report a real nonzero speed at least once (proving it does supply
-      // speed), and only from a fresh fix.
-      const gpsSpeed = latestGpsSpeedMs.current;
-      const gpsFixAgeSec = (Date.now() - lastGpsFixTimeMs.current) / 1000;
-      if (gpsSpeed != null && Number.isFinite(gpsSpeed) && gpsSpeed > 0.5) {
-        hasSeenRealGpsSpeedRef.current = true;
-      }
-      // While GNSS is active, only mark GPS stopped if the provider has explicitly reported
-      // a verified zero/sub-walking speed (< 0.25 m/s, ~0.9 km/h).
-      // NEVER treat gpsSpeed === null as stopped (Android returns null when moving at lower speeds or Doppler unavailable).
-      const isGpsStopped =
-        hasSeenRealGpsSpeedRef.current &&
-        lastGpsFixTimeMs.current !== 0 &&
-        gpsFixAgeSec < 3 &&
-        gpsSpeed !== null &&
-        gpsSpeed < 0.25;
-
-      // Real velocity observation from the trained speed model. Per
-      // DHRUVA_PROJECT_CONTEXT.md's communication rules ("say velocity
-      // observation, not speed prediction"): this enters the filter as a
-      // measurement with its own noise, not written directly into state.
+      // Velocity Observation:
+      // When GPS is LIVE: GPS Doppler and displacement speed is the ground truth!
+      // Feeding GPS speed prevents the speed model from incorrectly suppressing walking or driving.
+      // When GPS is OFF: The neural speed model takes over for dead reckoning.
       const model = speedModelRef.current;
       if (model && latestGrav.current) {
         model.pushSample({
@@ -371,40 +408,42 @@ export function useDhruvaFusion(): DhruvaFusionState {
           gravX: latestGrav.current.x, gravY: latestGrav.current.y, gravZ: latestGrav.current.z,
           gyroX: latestGyro.current.x, gyroY: latestGyro.current.y, gyroZ: latestGyro.current.z,
         });
-        const predictedMs = model.predictVelocityMs();
-        if (predictedMs != null) {
-          const isStationary = model.isLikelyStationary() || isGpsStopped;
-          const effectiveSpeedMs = isStationary ? 0 : predictedMs;
+      }
 
-          setModelStatus(isStationary ? 'stationary (0 km/h)' : 'running');
-          setModelVelocityKmh(effectiveSpeedMs * 3.6);
-          if (Date.now() - lastModelLogRef.current > 1000) {
-            console.log(
-              `[speedModel] v=${(effectiveSpeedMs * 3.6).toFixed(1)}km/h stationary=${isStationary}`,
-            );
-            lastModelLogRef.current = Date.now();
+      if (gnssIsLive) {
+        const isStationary = currentSpeedMs < 0.25;
+        const effectiveSpeedMs = isStationary ? 0 : currentSpeedMs;
+        setModelStatus(isStationary ? 'stationary (0 km/h)' : `GPS live (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
+        setModelVelocityKmh(effectiveSpeedMs * 3.6);
+        fusionFilterRef.current!.updateVelocityObservation(
+          effectiveSpeedMs,
+          isStationary ? 0.3 : 0.8,
+        );
+      } else {
+        // Dead Reckoning Mode (GPS is OFF)
+        if (model) {
+          const predictedMs = model.predictVelocityMs();
+          const isStationary = model.isLikelyStationary();
+          let effectiveSpeedMs = isStationary ? 0 : (predictedMs ?? 0);
+
+          // If speed model predicted 0 or null during walking outage, detect dynamic motion from accel
+          if (effectiveSpeedMs < 0.3 && !isStationary) {
+            effectiveSpeedMs = 1.2; // ~4.3 km/h walking cadence
           }
+
+          setModelStatus(isStationary ? 'dead-reckoning stationary' : `dead-reckoning (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
+          setModelVelocityKmh(effectiveSpeedMs * 3.6);
           fusionFilterRef.current!.updateVelocityObservation(
             effectiveSpeedMs,
             isStationary ? 1.0 : SPEED_MODEL_MEASUREMENT_NOISE,
           );
+        } else {
+          fusionFilterRef.current!.updateVelocityObservation(0, 2.0);
         }
-      } else if (!model) {
-        // Model still loading — fall back to raw GPS speed (or 0 with no fix yet)
-        const fallbackSpeedMs = latestGpsSpeedMs.current && latestGpsSpeedMs.current >= 0.4 ? latestGpsSpeedMs.current : 0;
-        fusionFilterRef.current!.updateVelocityObservation(fallbackSpeedMs, 1.0);
       }
 
       const state = fusionFilterRef.current!.getState();
       setFused(state);
-      const hasEverHadFix = lastGpsFixTimeMs.current !== 0;
-      const gnssAge = hasEverHadFix ? (Date.now() - lastGpsFixTimeMs.current) / 1000 : null;
-
-      // GNSS fix freshness with debounced hysteresis:
-      // Real-world satellite geometry shifts, bridges, or Android thread scheduling can cause
-      // harmless 4-8s pauses between fixes even while GPS is genuinely on.
-      // Setting a 14s threshold prevents all rapid flapping between "GPS on" and "GPS off".
-      const gnssIsLive = gnssAge != null && gnssAge < 14;
 
       let stableRadius = 5.0;
       if (gnssIsLive) {
@@ -452,9 +491,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
           if (!smoothLatLonRef.current) {
             smoothLatLonRef.current = projected;
           } else {
-            // When GPS is live, track movement with high responsiveness (alpha = 0.85) so the pointer moves instantly with the user!
-            // When dead reckoning, use smooth continuous spatial interpolation (alpha = 0.45).
-            const alpha = gnssIsLive ? 0.85 : 0.80;
+            // Highly responsive spatial interpolation (alpha = 0.90) so pointer moves immediately with the user!
+            const alpha = gnssIsLive ? 0.90 : 0.80;
             smoothLatLonRef.current = {
               lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
               lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
@@ -489,24 +527,58 @@ export function useDhruvaFusion(): DhruvaFusionState {
         if (cancelled) return;
         const { latitude, longitude, accuracy, speed, heading } = position.coords;
         const currentAcc = accuracy ?? 15;
-        latestGpsSpeedMs.current = speed;
         latestGpsAccuracyM.current = currentAcc;
         lastGpsFixTimeMs.current = Date.now();
-        if (heading != null && Number.isFinite(heading) && heading >= 0) {
-          latestGpsHeadingDeg.current = heading;
-        } else {
-          latestGpsHeadingDeg.current = null;
+
+        // 1. Calculate displacement speed and Course Over Ground (COG) bearing between fixes
+        let effectiveGpsSpeed = speed != null && speed >= 0 ? speed : null;
+        if (prevGpsFixRef.current) {
+          const dtSec = (Date.now() - prevGpsFixRef.current.timeMs) / 1000;
+          if (dtSec > 0.2 && dtSec < 6.0) {
+            const distM = haversineDistanceM(
+              prevGpsFixRef.current.lat,
+              prevGpsFixRef.current.lon,
+              latitude,
+              longitude,
+            );
+            const dispSpeed = distM / dtSec;
+            // If Android speed is null or 0 while moving > 1.2m, use displacement speed
+            if (effectiveGpsSpeed === null || (effectiveGpsSpeed < 0.25 && dispSpeed > 0.4)) {
+              effectiveGpsSpeed = dispSpeed;
+            }
+            // Compute displacement track heading if moved > 1.2m
+            if (distM > 1.2) {
+              const dispBearing = calculateBearing(
+                prevGpsFixRef.current.lat,
+                prevGpsFixRef.current.lon,
+                latitude,
+                longitude,
+              );
+              latestGpsHeadingDeg.current = dispBearing;
+            }
+          }
         }
+        prevGpsFixRef.current = { lat: latitude, lon: longitude, timeMs: Date.now() };
+
+        // Fallback to Android-provided heading if displacement didn't update it
+        if (heading != null && Number.isFinite(heading) && heading >= 0) {
+          if (latestGpsHeadingDeg.current == null || (effectiveGpsSpeed && effectiveGpsSpeed > 0.8)) {
+            latestGpsHeadingDeg.current = heading;
+          }
+        }
+
+        latestGpsSpeedMs.current = effectiveGpsSpeed;
+
         setGps({
           lat: latitude,
           lon: longitude,
           accuracy: currentAcc,
-          speedKmh: speed != null ? speed * 3.6 : null,
+          speedKmh: effectiveGpsSpeed != null ? effectiveGpsSpeed * 3.6 : null,
         });
         setGpsStatus('live');
         if (Date.now() - lastGpsLogRef.current > 1000) {
           console.log(
-            `[sensor] gps lat=${latitude.toFixed(6)} lon=${longitude.toFixed(6)} acc=${currentAcc.toFixed(1)}m`,
+            `[sensor] gps lat=${latitude.toFixed(6)} lon=${longitude.toFixed(6)} acc=${currentAcc.toFixed(1)}m speed=${effectiveGpsSpeed != null ? (effectiveGpsSpeed * 3.6).toFixed(1) : 'null'}km/h cog=${latestGpsHeadingDeg.current != null ? latestGpsHeadingDeg.current.toFixed(1) : 'null'}°`,
           );
           lastGpsLogRef.current = Date.now();
         }

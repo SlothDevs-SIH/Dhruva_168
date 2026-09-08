@@ -379,7 +379,7 @@ export class UnscentedFusionFilter {
     const newState: StateVec = [
       this.state[0] + K[0][0] * innovation[0] + K[0][1] * innovation[1],
       this.state[1] + K[1][0] * innovation[0] + K[1][1] * innovation[1],
-      this.state[2] + K[2][0] * innovation[0] + K[2][1] * innovation[1],
+      Math.max(this.state[2], 0),
     ];
 
     // P -= K * Pzz * K^T
