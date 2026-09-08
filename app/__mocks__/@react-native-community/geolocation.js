@@ -7,6 +7,10 @@ module.exports = {
   watchPosition: () => 1,
   clearWatch: () => {},
   requestAuthorization: () => {},
+  // Called at module scope in useDhruvaFusion.ts, so its absence here
+  // threw while merely importing the hook and failed the whole suite
+  // before a single test ran.
+  setRNConfiguration: () => {},
   getCurrentPosition: (success) => {
     success({
       coords: { latitude: 0, longitude: 0, accuracy: 0, speed: null },

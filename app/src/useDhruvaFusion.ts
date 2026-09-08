@@ -532,7 +532,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
         if (watchId != null) {
           try {
             Geolocation.clearWatch(watchId);
-          } catch (_) {}
+          } catch {}
           watchId = null;
         }
         try {
