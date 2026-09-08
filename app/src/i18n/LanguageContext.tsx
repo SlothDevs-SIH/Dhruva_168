@@ -24,7 +24,10 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
 
   const cardinalDirection = (deg: number | null): string => {
     if (deg == null) return '—';
-    const index = Math.round(((deg % 360) / 45)) % 8;
+    // `((x % n) + n) % n`, not plain `x % n` — JS's `%` preserves the
+    // dividend's sign, so a negative deg would otherwise produce a negative
+    // index here.
+    const index = (((Math.round(deg / 45) % 8) + 8) % 8);
     return t.cardinals[index] ?? '—';
   };
 

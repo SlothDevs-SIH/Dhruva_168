@@ -57,6 +57,8 @@ export interface TranslationStrings {
   startRoute: string;
   exitRoute: string;
   routeOverview: string;
+  searching: string;
+  noDestinationsFound: string;
 }
 
 export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
@@ -98,6 +100,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'Start Navigation',
     exitRoute: 'Exit Navigation',
     routeOverview: 'Active Route',
+    searching: 'Searching…',
+    noDestinationsFound: 'No destinations found',
   },
 
   hi: {
@@ -138,6 +142,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'नेविगेशन शुरू करें',
     exitRoute: 'नेविगेशन समाप्त करें',
     routeOverview: 'सक्रिय मार्ग',
+    searching: 'खोज रहे हैं…',
+    noDestinationsFound: 'कोई गंतव्य नहीं मिला',
   },
 
   mr: {
@@ -178,6 +184,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'नेव्हिगेशन सुरू करा',
     exitRoute: 'नेव्हिगेशन समाप्त करा',
     routeOverview: 'सक्रिय मार्ग',
+    searching: 'शोधत आहे…',
+    noDestinationsFound: 'कोणतेही गंतव्यस्थान आढळले नाही',
   },
 
   gu: {
@@ -218,6 +226,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'નેવિગેશન શરૂ કરો',
     exitRoute: 'નેવિગેશન સમાપ્ત કરો',
     routeOverview: 'સક્રિય માર્ગ',
+    searching: 'શોધી રહ્યાં છીએ…',
+    noDestinationsFound: 'કોઈ ગંતવ્ય મળ્યું નથી',
   },
 
   ta: {
@@ -258,6 +268,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'வழிசெலுத்தலைத் தொடங்கு',
     exitRoute: 'வெளியேறு',
     routeOverview: 'செயலில் உள்ள பாதை',
+    searching: 'தேடுகிறது…',
+    noDestinationsFound: 'இடங்கள் எதுவும் கிடைக்கவில்லை',
   },
 
   te: {
@@ -298,6 +310,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'నావిగేషన్ ప్రారంభించండి',
     exitRoute: 'నిష్క్రమించండి',
     routeOverview: 'క్రియాశీల మార్గం',
+    searching: 'శోధిస్తోంది…',
+    noDestinationsFound: 'గమ్యస్థానాలు కనుగొనబడలేదు',
   },
 
   kn: {
@@ -338,6 +352,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'ನ್ಯಾವಿಗೇಷನ್ ಪ್ರಾರಂಭಿಸಿ',
     exitRoute: 'ನಿರ್ಗಮಿಸಿ',
     routeOverview: 'ಸಕ್ರಿಯ ಮಾರ್ಗ',
+    searching: 'ಹುಡುಕಲಾಗುತ್ತಿದೆ…',
+    noDestinationsFound: 'ಯಾವುದೇ ಗಮ್ಯಸ್ಥಾನಗಳು ಕಂಡುಬಂದಿಲ್ಲ',
   },
 
   bn: {
@@ -378,6 +394,8 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'ন্যাভিগেশন শুরু করুন',
     exitRoute: 'প্রস্থান করুন',
     routeOverview: 'সক্রিয় রুট',
+    searching: 'অনুসন্ধান করা হচ্ছে…',
+    noDestinationsFound: 'কোনো গন্তব্য পাওয়া যায়নি',
   },
 
   pa: {
@@ -418,5 +436,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     startRoute: 'ਨੈਵੀਗੇਸ਼ਨ ਸ਼ੁਰੂ ਕਰੋ',
     exitRoute: 'ਬਾਹਰ ਨਿਕਲੋ',
     routeOverview: 'ਸਰਗਰਮ ਰੂਟ',
+    searching: 'ਖੋਜ ਕੀਤੀ ਜਾ ਰਹੀ ਹੈ…',
+    noDestinationsFound: 'ਕੋਈ ਮੰਜ਼ਿਲ ਨਹੀਂ ਮਿਲੀ',
   },
 };

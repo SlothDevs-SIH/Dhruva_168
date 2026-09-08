@@ -35,14 +35,25 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
   useEffect(() => {
     if (!isOpen) return;
 
+    // Guards against a stale response landing after a fresher one: clearing
+    // the debounce timer only protects against a query that hasn't fired
+    // its request yet, not one that's already in flight when a later
+    // keystroke starts a second, faster-resolving request.
+    let cancelled = false;
+
     const timer = setTimeout(async () => {
       setLoading(true);
       const res = await searchDestinations(query, userLat, userLon);
-      setResults(res);
-      setLoading(false);
+      if (!cancelled) {
+        setResults(res);
+        setLoading(false);
+      }
     }, 300);
 
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [query, isOpen, userLat, userLon]);
 
   const handleSelect = (dest: Destination) => {
@@ -154,7 +165,9 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
               ListEmptyComponent={
                 <View style={styles.emptyBox}>
                   <Text style={styles.emptyText}>
-                    {loading ? 'Searching…' : 'No destinations found'}
+                    {loading
+                      ? (t.searching || 'Searching…')
+                      : (t.noDestinationsFound || 'No destinations found')}
                   </Text>
                 </View>
               }
