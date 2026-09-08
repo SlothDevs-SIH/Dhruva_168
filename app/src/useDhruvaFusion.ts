@@ -28,7 +28,7 @@ import type { GeolocationResponse } from '@react-native-community/geolocation';
 Geolocation.setRNConfiguration({
   skipPermissionRequests: false,
   authorizationLevel: 'auto',
-  locationProvider: 'playServices',
+  locationProvider: 'auto',
 });
 import { OrientationFilter } from './fusion/orientation';
 import { UnscentedFusionFilter, FusionState } from './fusion/unscentedKalmanFilter';
@@ -488,20 +488,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
       if (originRef.current) {
         if (gnssIsLive && targetLatLonRef.current) {
-          // GPS IS LIVE:
-          // Directly track live GPS coordinates with smooth 10Hz interpolation!
-          // Alpha = 0.45 glides smoothly to the exact coordinate within 300ms without lag.
-          // Zero jitter, moves immediately as the user walks or drives!
-          if (!smoothLatLonRef.current) {
-            smoothLatLonRef.current = targetLatLonRef.current;
-          } else {
-            const alpha = 0.45;
-            smoothLatLonRef.current = {
-              lat: smoothLatLonRef.current.lat + alpha * (targetLatLonRef.current.lat - smoothLatLonRef.current.lat),
-              lon: smoothLatLonRef.current.lon + alpha * (targetLatLonRef.current.lon - smoothLatLonRef.current.lon),
-            };
-          }
-          setFusedLatLon(smoothLatLonRef.current);
+          // GPS IS LIVE: Exactly like Google Maps!
+          // Direct 1:1 synchronization with the live GPS fix coordinate — zero lag, zero freeze!
+          smoothLatLonRef.current = targetLatLonRef.current;
+          setFusedLatLon(targetLatLonRef.current);
         } else {
           // GPS IS OFF (Dead Reckoning Mode):
           // If stationary during outage, suppress drift
@@ -613,15 +603,15 @@ export function useDhruvaFusion(): DhruvaFusionState {
           lastGpsLogRef.current = Date.now();
         }
 
-        // Live GPS target position for smooth 10Hz interpolation
+        // Live GPS position — identical to Google Maps, moves immediately with every fix!
         targetLatLonRef.current = { lat: latitude, lon: longitude };
+        smoothLatLonRef.current = { lat: latitude, lon: longitude };
+        setFusedLatLon({ lat: latitude, lon: longitude });
 
         // Establish stable local coordinate origin on first fix
         if (!originRef.current) {
           originRef.current = { lat: latitude, lon: longitude };
-          smoothLatLonRef.current = { lat: latitude, lon: longitude };
           fusionFilterRef.current!.resetPosition(0, 0);
-          setFusedLatLon({ lat: latitude, lon: longitude });
           smoothUncertaintyRef.current = Math.max(currentAcc, 3.0);
           setUncertaintyM(smoothUncertaintyRef.current);
           return;
@@ -652,7 +642,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
                 setGpsStatus('waiting for GPS…');
               }
             },
-            { enableHighAccuracy: true, distanceFilter: 0, interval: 1000, fastestInterval: 500 },
+            { enableHighAccuracy: true, distanceFilter: 0, interval: 1000, fastestInterval: 500, maximumAge: 0 },
           );
         } catch (e) {
           console.log('[gps] watchPosition threw:', e);
@@ -671,10 +661,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
                   setGpsStatus('waiting for GPS…');
                 }
               },
-              { enableHighAccuracy: false, timeout: 3500, maximumAge: 4000 },
+              { enableHighAccuracy: false, timeout: 5000, maximumAge: 0, distanceFilter: 0 },
             );
           },
-          { enableHighAccuracy: true, timeout: 3500, maximumAge: 4000 },
+          { enableHighAccuracy: true, timeout: 5000, maximumAge: 0, distanceFilter: 0 },
         );
       };
 
