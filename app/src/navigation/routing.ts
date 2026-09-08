@@ -171,40 +171,19 @@ export async function fetchRoute(
   };
 }
 
-/**
- * Snaps a raw fused position onto the nearest point of the active route's
- * polyline — for display only, never mutates the actual fusion filter
- * state (the confidence circle and the underlying UKF estimate stay on the
- * real, honest position; only the marker/camera shown to the user snaps).
- *
- * Fixes a real reported issue: while navigating along a searched route,
- * ordinary GPS jitter and dead-reckoning drift made the marker visibly
- * wander off the road — a car clearly driving down a street shouldn't
- * render as if it's cutting through the building next to it.
- *
- * Returns null if the position is more than maxSnapDistanceM from every
- * segment of the route, so a genuine detour (the user actually left the
- * route) isn't forced back onto the wrong road.
- */
-export function snapToRoute(
-  point: { lat: number; lon: number },
-  routeCoordinates: readonly [number, number][], // [lon, lat][]
-  maxSnapDistanceM = 35,
-): { lat: number; lon: number } | null {
-  if (routeCoordinates.length < 2) {
-    return null;
-  }
-  // Project everything into a local metre-plane centred on the point
-  // itself — nearest-point-on-segment math is simple linear algebra there,
-  // versus messier spherical trig directly in lat/lon.
-  const origin = point;
-  const p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon);
-
+function nearestPointOnSegments(
+  p: { x: number; y: number },
+  routeCoordinates: readonly [number, number][],
+  origin: { lat: number; lon: number },
+  lo: number,
+  hi: number,
+) {
   let bestDistSq = Infinity;
   let bestX = 0;
   let bestY = 0;
+  let bestIndex = -1;
 
-  for (let i = 0; i < routeCoordinates.length - 1; i++) {
+  for (let i = lo; i <= hi; i++) {
     const [lon1, lat1] = routeCoordinates[i];
     const [lon2, lat2] = routeCoordinates[i + 1];
     const a = toLocalXY(lat1, lon1, origin.lat, origin.lon);
@@ -228,11 +207,74 @@ export function snapToRoute(
       bestDistSq = distSq;
       bestX = projX;
       bestY = projY;
+      bestIndex = i;
     }
   }
 
-  if (Math.sqrt(bestDistSq) > maxSnapDistanceM) {
+  return { bestDistSq, bestX, bestY, bestIndex };
+}
+
+// How many segments on either side of the last match to search first. A
+// route's OSRM geometry point spacing is typically a few metres to a few
+// tens of metres, so this comfortably covers a GPS-tick's worth of travel
+// even at highway speed, without re-scanning the whole route every tick.
+const SNAP_SEARCH_WINDOW = 12;
+
+/**
+ * Snaps a raw fused position onto the nearest point of the active route's
+ * polyline — for display only, never mutates the actual fusion filter
+ * state (the confidence circle and the underlying UKF estimate stay on the
+ * real, honest position; only the marker/camera shown to the user snaps).
+ *
+ * Fixes a real reported issue: while navigating along a searched route,
+ * ordinary GPS jitter and dead-reckoning drift made the marker visibly
+ * wander off the road — a car clearly driving down a street shouldn't
+ * render as if it's cutting through the building next to it.
+ *
+ * `hintIndex` — the segment index matched last call — anchors the search to
+ * a small window around it instead of scanning the whole route. This isn't
+ * just an optimisation: a route commonly passes close to itself (a parallel
+ * service road, a flyover crossing back underneath, a loop near the start),
+ * so a pure "closest point across the WHOLE route" search will happily jump
+ * the displayed marker to a totally unrelated part of the route whenever
+ * ordinary position noise briefly favours it. Anchoring to recent history
+ * keeps the match temporally stable. Falls back to a full-route search if
+ * no hint is given, or if the windowed search doesn't find anything within
+ * range (e.g. the hint is stale after a route change).
+ *
+ * Returns null if the position is more than maxSnapDistanceM from every
+ * candidate segment, so a genuine detour (the user actually left the
+ * route) isn't forced back onto the wrong road.
+ */
+export function snapToRoute(
+  point: { lat: number; lon: number },
+  routeCoordinates: readonly [number, number][], // [lon, lat][]
+  maxSnapDistanceM = 35,
+  hintIndex?: number,
+): { lat: number; lon: number; segmentIndex: number } | null {
+  if (routeCoordinates.length < 2) {
     return null;
   }
-  return toLatLon(bestX, bestY, origin.lat, origin.lon);
+  // Project everything into a local metre-plane centred on the point
+  // itself — nearest-point-on-segment math is simple linear algebra there,
+  // versus messier spherical trig directly in lat/lon.
+  const origin = point;
+  const p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon);
+  const lastSegmentIndex = routeCoordinates.length - 2;
+
+  let result;
+  if (hintIndex != null) {
+    const lo = Math.max(0, hintIndex - SNAP_SEARCH_WINDOW);
+    const hi = Math.min(lastSegmentIndex, hintIndex + SNAP_SEARCH_WINDOW);
+    result = nearestPointOnSegments(p, routeCoordinates, origin, lo, hi);
+  }
+  if (!result || Math.sqrt(result.bestDistSq) > maxSnapDistanceM) {
+    result = nearestPointOnSegments(p, routeCoordinates, origin, 0, lastSegmentIndex);
+  }
+
+  if (Math.sqrt(result.bestDistSq) > maxSnapDistanceM) {
+    return null;
+  }
+  const snapped = toLatLon(result.bestX, result.bestY, origin.lat, origin.lon);
+  return { ...snapped, segmentIndex: result.bestIndex };
 }

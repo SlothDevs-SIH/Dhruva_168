@@ -460,6 +460,17 @@ function AppContent() {
   const [activeRoute, setActiveRoute] = React.useState<RouteData | null>(null);
   const [, setIsCalculatingRoute] = React.useState(false);
 
+  // Route-snapping continuity: which route segment we last matched, and
+  // whether we're currently snapped. Reset whenever the active route itself
+  // changes (a new destination, or exiting navigation) so a stale hint from
+  // a previous route never leaks into the next one.
+  const lastRouteSegmentRef = React.useRef<number | null>(null);
+  const wasSnappedRef = React.useRef(false);
+  React.useEffect(() => {
+    lastRouteSegmentRef.current = null;
+    wasSnappedRef.current = false;
+  }, [activeRoute]);
+
   const handleSelectDestination = async (dest: Destination) => {
     if (!fusedLatLon) return;
     setIsCalculatingRoute(true);
@@ -516,19 +527,16 @@ function AppContent() {
 
   const handleRecenter = () => {
     setIsFollowingUser(true);
-    const recenterTarget = activeRoute && fusedLatLon
-      ? (snapToRoute(fusedLatLon, activeRoute.coordinates) ?? fusedLatLon)
-      : fusedLatLon;
-    if (recenterTarget && cameraRef.current) {
+    if (displayLatLon && cameraRef.current) {
       if (typeof cameraRef.current.easeTo === 'function') {
         cameraRef.current.easeTo({
-          center: [recenterTarget.lon, recenterTarget.lat],
+          center: [displayLatLon.lon, displayLatLon.lat],
           zoom: DEFAULT_ZOOM,
           duration: 500,
         });
       } else if (typeof cameraRef.current.flyTo === 'function') {
         cameraRef.current.flyTo({
-          center: [recenterTarget.lon, recenterTarget.lat],
+          center: [displayLatLon.lon, displayLatLon.lat],
           zoom: DEFAULT_ZOOM,
           duration: 500,
         });
@@ -558,11 +566,40 @@ function AppContent() {
   // drift. This only affects what's rendered — the confidence circle above
   // still uses the raw fusedLatLon, so uncertainty stays honest. Falls back
   // to the raw position if snapping fails (e.g. a real detour off-route).
-  const displayLatLon = React.useMemo(() => {
-    if (!fusedLatLon) return null;
-    if (!activeRoute) return fusedLatLon;
-    return snapToRoute(fusedLatLon, activeRoute.coordinates) ?? fusedLatLon;
-  }, [fusedLatLon, activeRoute]);
+  //
+  // Not memoized: fusedLatLon changes on essentially every fusion tick
+  // (~10Hz) anyway, so a useMemo here would recompute every time regardless
+  // — and this needs to mutate lastRouteSegmentRef/wasSnappedRef as it goes
+  // (see snapToRoute's hintIndex doc comment for why: it keeps the match
+  // anchored to the previously-matched segment instead of re-scanning the
+  // whole route and risking a jump to an unrelated nearby part of it).
+  //
+  // The snap-in/snap-out thresholds are deliberately different (hysteresis):
+  // once snapped, a bigger wobble is tolerated before falling back to the
+  // raw position, so jitter that hovers right around the boundary doesn't
+  // flicker the marker between "on the road" and "off the road" every tick.
+  let displayLatLon: { lat: number; lon: number } | null = null;
+  if (fusedLatLon) {
+    if (!activeRoute) {
+      displayLatLon = fusedLatLon;
+    } else {
+      const threshold = wasSnappedRef.current ? 60 : 35;
+      const snapped = snapToRoute(
+        fusedLatLon,
+        activeRoute.coordinates,
+        threshold,
+        lastRouteSegmentRef.current ?? undefined,
+      );
+      if (snapped) {
+        lastRouteSegmentRef.current = snapped.segmentIndex;
+        wasSnappedRef.current = true;
+        displayLatLon = { lat: snapped.lat, lon: snapped.lon };
+      } else {
+        wasSnappedRef.current = false;
+        displayLatLon = fusedLatLon;
+      }
+    }
+  }
 
   return (
     <View style={styles.container}>
