@@ -586,7 +586,7 @@ function AppContent() {
               : undefined
           }
           zoom={isFollowingUser && fusedLatLon ? DEFAULT_ZOOM : undefined}
-          duration={isFollowingUser ? 250 : 0}
+          duration={0}
         />
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
