@@ -79,7 +79,7 @@ import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
 import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
 import type { TranslationStrings } from './src/i18n/translations';
 import { GoogleMapsSearchBar } from './src/navigation/SearchBar';
-import { Destination, RouteData, fetchRoute } from './src/navigation/routing';
+import { Destination, RouteData, fetchRoute, snapToRoute } from './src/navigation/routing';
 
 // A small shared design system instead of colors/radii repeated ad hoc
 // throughout styles — one place to keep the driver UI visually coherent.
@@ -516,16 +516,19 @@ function AppContent() {
 
   const handleRecenter = () => {
     setIsFollowingUser(true);
-    if (fusedLatLon && cameraRef.current) {
+    const recenterTarget = activeRoute && fusedLatLon
+      ? (snapToRoute(fusedLatLon, activeRoute.coordinates) ?? fusedLatLon)
+      : fusedLatLon;
+    if (recenterTarget && cameraRef.current) {
       if (typeof cameraRef.current.easeTo === 'function') {
         cameraRef.current.easeTo({
-          center: [fusedLatLon.lon, fusedLatLon.lat],
+          center: [recenterTarget.lon, recenterTarget.lat],
           zoom: DEFAULT_ZOOM,
           duration: 500,
         });
       } else if (typeof cameraRef.current.flyTo === 'function') {
         cameraRef.current.flyTo({
-          center: [fusedLatLon.lon, fusedLatLon.lat],
+          center: [recenterTarget.lon, recenterTarget.lat],
           zoom: DEFAULT_ZOOM,
           duration: 500,
         });
@@ -548,6 +551,18 @@ function AppContent() {
         : null,
     [circleLat, circleLon, circleRadius],
   );
+
+  // While actively navigating, snap the DISPLAYED position onto the route's
+  // road geometry so the marker (and camera) reads as "on the road" instead
+  // of visibly drifting off it from ordinary GPS jitter / dead-reckoning
+  // drift. This only affects what's rendered — the confidence circle above
+  // still uses the raw fusedLatLon, so uncertainty stays honest. Falls back
+  // to the raw position if snapping fails (e.g. a real detour off-route).
+  const displayLatLon = React.useMemo(() => {
+    if (!fusedLatLon) return null;
+    if (!activeRoute) return fusedLatLon;
+    return snapToRoute(fusedLatLon, activeRoute.coordinates) ?? fusedLatLon;
+  }, [fusedLatLon, activeRoute]);
 
   return (
     <View style={styles.container}>
@@ -581,11 +596,11 @@ function AppContent() {
             zoom: 4,
           }}
           center={
-            isFollowingUser && fusedLatLon
-              ? [fusedLatLon.lon, fusedLatLon.lat]
+            isFollowingUser && displayLatLon
+              ? [displayLatLon.lon, displayLatLon.lat]
               : undefined
           }
-          zoom={isFollowingUser && fusedLatLon ? DEFAULT_ZOOM : undefined}
+          zoom={isFollowingUser && displayLatLon ? DEFAULT_ZOOM : undefined}
           duration={0}
         />
         {confidenceCircle && (
@@ -657,8 +672,8 @@ function AppContent() {
           </Marker>
         )}
 
-        {fusedLatLon && (
-          <Marker lngLat={[fusedLatLon.lon, fusedLatLon.lat]} anchor="center">
+        {displayLatLon && (
+          <Marker lngLat={[displayLatLon.lon, displayLatLon.lat]} anchor="center">
             <DirectionalPointer headingDeg={headingDeg} mapBearing={mapBearing} />
           </Marker>
         )}
