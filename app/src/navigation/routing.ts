@@ -278,3 +278,51 @@ export function snapToRoute(
   const snapped = toLatLon(result.bestX, result.bestY, origin.lat, origin.lon);
   return { ...snapped, segmentIndex: result.bestIndex };
 }
+
+/**
+ * Snaps a raw fused position onto the nearest of a set of arbitrary road
+ * lines — for the general "always show me on the road" case, with no
+ * destination selected and therefore no single route polyline to anchor
+ * against (that's what snapToRoute is for). Callers pull `roadLines` from
+ * the map's own already-rendered road layers (MapLibre's
+ * queryRenderedFeatures), so this works offline too, same as the map
+ * itself.
+ *
+ * No segment-index hint/hysteresis here the way snapToRoute has one: the
+ * candidate set is re-queried from the map periodically, so feature
+ * indices aren't stable across calls the way a fixed route array's are.
+ * The candidate set is also naturally small (roads currently on screen),
+ * so a full scan every call is cheap — no windowing needed for that
+ * reason either. Distance-based hysteresis (a looser threshold once
+ * already snapped) is still the caller's job, same pattern as snapToRoute.
+ */
+export function snapToNearestRoad(
+  point: { lat: number; lon: number },
+  roadLines: readonly (readonly [number, number][])[], // each: [lon, lat][]
+  maxSnapDistanceM = 25,
+): { lat: number; lon: number } | null {
+  if (roadLines.length === 0) {
+    return null;
+  }
+  const origin = point;
+  const p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon);
+
+  let bestDistSq = Infinity;
+  let bestX = 0;
+  let bestY = 0;
+
+  for (const line of roadLines) {
+    if (line.length < 2) continue;
+    const result = nearestPointOnSegments(p, line, origin, 0, line.length - 2);
+    if (result.bestDistSq < bestDistSq) {
+      bestDistSq = result.bestDistSq;
+      bestX = result.bestX;
+      bestY = result.bestY;
+    }
+  }
+
+  if (!Number.isFinite(bestDistSq) || Math.sqrt(bestDistSq) > maxSnapDistanceM) {
+    return null;
+  }
+  return toLatLon(bestX, bestY, origin.lat, origin.lon);
+}

@@ -79,7 +79,7 @@ import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
 import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
 import type { TranslationStrings } from './src/i18n/translations';
 import { GoogleMapsSearchBar } from './src/navigation/SearchBar';
-import { Destination, RouteData, fetchRoute, snapToRoute } from './src/navigation/routing';
+import { Destination, RouteData, fetchRoute, snapToRoute, snapToNearestRoad } from './src/navigation/routing';
 
 // A small shared design system instead of colors/radii repeated ad hoc
 // throughout styles — one place to keep the driver UI visually coherent.
@@ -131,6 +131,23 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 // entirely. Confirmed OpenFreeMap's glyphs are hosted at
 // tiles.openfreemap.org, not demotiles.maplibre.org.
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+
+// Non-casing, non-rail line layers from the OpenFreeMap Liberty style's
+// "transportation" source layer (checked directly against the style JSON at
+// MAP_STYLE_URL) — used to pull real road geometry straight out of the
+// already-rendered map for general "snap the marker to the nearest road"
+// display, without a selected destination/route to anchor against. Casing
+// layers are excluded because they're the same underlying geometry as their
+// non-casing counterpart (just a wider outline drawn behind it), so
+// including both would only return duplicate segments.
+const ROAD_LAYER_IDS = [
+  'road_motorway_link', 'road_service_track', 'road_link', 'road_minor',
+  'road_secondary_tertiary', 'road_trunk_primary', 'road_motorway', 'road_path_pedestrian',
+  'bridge_motorway_link', 'bridge_service_track', 'bridge_link', 'bridge_street',
+  'bridge_secondary_tertiary', 'bridge_trunk_primary', 'bridge_motorway', 'bridge_path_pedestrian',
+  'tunnel_motorway_link', 'tunnel_service_track', 'tunnel_link', 'tunnel_minor',
+  'tunnel_secondary_tertiary', 'tunnel_trunk_primary', 'tunnel_motorway', 'tunnel_path_pedestrian',
+];
 
 const DEFAULT_ZOOM = 17; // close enough that a single-digit-metre confidence circle is actually visible
 
@@ -451,10 +468,53 @@ function AppContent() {
   } = state;
 
   const cameraRef = React.useRef<any>(null);
+  const mapRef = React.useRef<any>(null);
   const [isFollowingUser, setIsFollowingUser] = React.useState(true);
   const [mapBearing, setMapBearing] = React.useState(0);
   const [showDiagnostics, setShowDiagnostics] = React.useState(false);
   const hasCenteredFirstFix = React.useRef(false);
+
+  // Real bug (2026-09-08, live report): with no destination/route selected,
+  // there was no road geometry to snap the marker to at all, so ordinary
+  // GPS/dead-reckoning position error (routinely 10-30m on a phone) made the
+  // marker visibly cut through buildings — "always show me on the road"
+  // shouldn't require an active route. Pull real road geometry straight out
+  // of the map's own already-rendered style (works offline too, same as the
+  // map itself) and keep it refreshed as the view changes.
+  const [nearbyRoadLines, setNearbyRoadLines] = React.useState<[number, number][][]>([]);
+  const wasSnappedToRoadRef = React.useRef(false);
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const fetchNearbyRoads = async () => {
+      if (!mapRef.current) return;
+      try {
+        const features = await mapRef.current.queryRenderedFeatures({ layers: ROAD_LAYER_IDS });
+        if (cancelled) return;
+        const lines: [number, number][][] = [];
+        for (const feature of features ?? []) {
+          const geom = feature?.geometry;
+          if (!geom) continue;
+          if (geom.type === 'LineString') {
+            lines.push(geom.coordinates);
+          } else if (geom.type === 'MultiLineString') {
+            for (const line of geom.coordinates) {
+              lines.push(line);
+            }
+          }
+        }
+        setNearbyRoadLines(lines);
+      } catch (err) {
+        console.log('[roadSnap] queryRenderedFeatures failed:', (err as Error).message);
+      }
+    };
+    fetchNearbyRoads();
+    const interval = setInterval(fetchNearbyRoads, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, []);
 
   // Active Navigation Route state (persists across GPS loss in dead-reckoning)
   const [activeRoute, setActiveRoute] = React.useState<RouteData | null>(null);
@@ -580,9 +640,7 @@ function AppContent() {
   // flicker the marker between "on the road" and "off the road" every tick.
   let displayLatLon: { lat: number; lon: number } | null = null;
   if (fusedLatLon) {
-    if (!activeRoute) {
-      displayLatLon = fusedLatLon;
-    } else {
+    if (activeRoute) {
       const threshold = wasSnappedRef.current ? 60 : 35;
       const snapped = snapToRoute(
         fusedLatLon,
@@ -598,12 +656,27 @@ function AppContent() {
         wasSnappedRef.current = false;
         displayLatLon = fusedLatLon;
       }
+    } else {
+      // No destination selected: no single route polyline to anchor
+      // against, but we can still snap to whatever real road geometry is
+      // currently on screen (see nearbyRoadLines above) instead of showing
+      // raw, ungrounded position error cutting through buildings.
+      const threshold = wasSnappedToRoadRef.current ? 45 : 25;
+      const snapped = snapToNearestRoad(fusedLatLon, nearbyRoadLines, threshold);
+      if (snapped) {
+        wasSnappedToRoadRef.current = true;
+        displayLatLon = snapped;
+      } else {
+        wasSnappedToRoadRef.current = false;
+        displayLatLon = fusedLatLon;
+      }
     }
   }
 
   return (
     <View style={styles.container}>
       <MapLibreMap
+        ref={mapRef}
         style={styles.map}
         mapStyle={MAP_STYLE_URL}
         // `compass`, not `compassEnabled` — the latter isn't a prop on this
