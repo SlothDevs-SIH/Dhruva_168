@@ -68,6 +68,47 @@ const OVERPASS_CATEGORY_LABELS: Record<string, string> = {
 };
 
 /**
+ * Runs one single-category Overpass query with its own timeout, returning
+ * [] on any failure (bad response, network error, or timeout) rather than
+ * throwing — a caller combining several of these must not let one slow or
+ * failing category take the rest down with it.
+ */
+async function fetchOverpassCategory(query: string, timeoutMs: number): Promise<any[]> {
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetch(OVERPASS_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          // Real root cause (2026-09-08, live report): every request here
+          // was coming back HTTP 429 "Please include a meaningful
+          // User-Agent string with your requests to avoid rate-limiting"
+          // — instantly, not from actual server load or query complexity
+          // as first suspected. This mirror (like Nominatim, see its own
+          // User-Agent below in searchDestinations) requires one.
+          'User-Agent': 'DhruvaNavigation/1.0',
+        },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    if (!response.ok) {
+      return [];
+    }
+    const json = await response.json();
+    return Array.isArray(json.elements) ? json.elements : [];
+  } catch (err) {
+    console.log('[routing] Overpass category query failed:', (err as Error).message);
+    return [];
+  }
+}
+
+/**
  * Real, location-aware nearby-places lookup for the search screen's default
  * (nothing typed yet) view.
  *
@@ -82,6 +123,16 @@ const OVERPASS_CATEGORY_LABELS: Record<string, string> = {
  * shows Pune Junction/Shivajinagar, Madhya Pradesh shows whatever's
  * actually nearby there, and so on.
  *
+ * Real bug fixed here too (same day, follow-up): originally this combined
+ * all four categories into a single Overpass query, which turned out
+ * consistently too slow for the free public endpoint under real mobile
+ * network conditions — it reliably hit even a generous 15s abort timeout
+ * and returned nothing every time. Categories now run as independent
+ * parallel requests, each with its own shorter timeout, so one slow or
+ * failing category can't block the others — whatever comes back in time
+ * is used; total wait is bounded by the slowest individual category, not
+ * the sum of all of them.
+ *
  * Deliberately returns [] rather than any fixed list on failure — showing
  * no suggestions is honest; showing suggestions from the wrong city is the
  * exact bug this replaces.
@@ -90,33 +141,17 @@ export async function fetchNearbyPlaces(lat: number, lon: number): Promise<Desti
   const city = bboxAround(lat, lon, 20000);
   const wide = bboxAround(lat, lon, 60000); // airports are sparse; a 20km box often has none at all
   const bbox = (b: ReturnType<typeof bboxAround>) => `${b.south},${b.west},${b.north},${b.east}`;
-  const query =
-    `[out:json][timeout:20];(` +
-    `node["railway"="station"]["name"](${bbox(city)});` +
-    `node["aeroway"="aerodrome"]["name"](${bbox(wide)});` +
-    `node["tourism"="attraction"]["name"](${bbox(city)});` +
-    `node["amenity"="university"]["name"](${bbox(city)});` +
-    `);out body 60;`;
+  const CATEGORY_TIMEOUT_MS = 8000;
+
+  const categoryResults = await Promise.all([
+    fetchOverpassCategory(`[out:json][timeout:8];node["railway"="station"]["name"](${bbox(city)});out body 20;`, CATEGORY_TIMEOUT_MS),
+    fetchOverpassCategory(`[out:json][timeout:8];node["aeroway"="aerodrome"]["name"](${bbox(wide)});out body 10;`, CATEGORY_TIMEOUT_MS),
+    fetchOverpassCategory(`[out:json][timeout:8];node["tourism"="attraction"]["name"](${bbox(city)});out body 20;`, CATEGORY_TIMEOUT_MS),
+    fetchOverpassCategory(`[out:json][timeout:8];node["amenity"="university"]["name"](${bbox(city)});out body 20;`, CATEGORY_TIMEOUT_MS),
+  ]);
 
   try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 15000);
-    let response: Response;
-    try {
-      response = await fetch(OVERPASS_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: `data=${encodeURIComponent(query)}`,
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timeoutId);
-    }
-    if (!response.ok) {
-      return [];
-    }
-    const json = await response.json();
-    const elements = Array.isArray(json.elements) ? json.elements : [];
+    const elements = categoryResults.flat();
 
     const seen = new Set<string>();
     const candidates: Array<{ dest: Destination; distanceM: number }> = [];
