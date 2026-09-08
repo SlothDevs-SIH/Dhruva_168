@@ -37,8 +37,21 @@
 // driving data showed 1s was enough to tell "genuinely still" apart from
 // "brief pause at a red light" without lagging real stop-start motion.
 export const STATIONARY_CHECK_SAMPLES = 8;
-export const STATIONARY_DYNAMIC_ACCEL_THRESHOLD = 0.28; // m/s^2 — genuine stationary linear motion threshold
-export const STATIONARY_ACCEL_STD_THRESHOLD = 0.35; // m/s^2 — genuine stationary vibration/stillness threshold
+// Retuned 2026-09-08 after a real bug report: a phone that had been moving,
+// then genuinely stopped with GPS off, kept reporting nonzero speed
+// indefinitely. Root cause traced to these thresholds having been tightened
+// to 0.28/0.35 — tight enough that ordinary phone accelerometer noise plus
+// the small residual error in gravity-vector subtraction (gravity comes from
+// a separate sensor, with its own lag/noise) can sit at or above that even
+// when the phone is truly motionless. With no independent GPS signal to
+// override a false "still moving" read, and the model having no learned
+// concept of true zero for a just-stopped vehicle (see this file's header —
+// IO-VNBD never recorded that transition), a gate that fails to fire here
+// has nothing backing it up: the model's out-of-distribution guess simply
+// persists. Restored to the wider margins these were originally validated
+// against with real driving data before being tightened.
+export const STATIONARY_DYNAMIC_ACCEL_THRESHOLD = 0.85; // m/s^2 — dynamic linear motion threshold (ignoring gravity tilt and hand tremor)
+export const STATIONARY_ACCEL_STD_THRESHOLD = 1.1; // m/s^2 — vibration/shake threshold
 export const STATIONARY_GYRO_MEAN_THRESHOLD = 0.60; // rad/s — rotation threshold
 
 /**

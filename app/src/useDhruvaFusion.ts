@@ -240,6 +240,10 @@ export function useDhruvaFusion(): DhruvaFusionState {
   // sensors — still enough to eyeball real values during Day 1 smoke tests.
   const lastLogRef = useRef(0);
   const lastGpsLogRef = useRef(0);
+  // When did the current unbroken stretch of "not stationary" (per the
+  // ZUPT gate) in dead-reckoning mode start? null while stationary or not
+  // in dead-reckoning. Backs the trust-decay safety net above.
+  const deadReckoningMovingSinceMsRef = useRef<number | null>(null);
   const lastFusionLogRef = useRef(0);
   // Throttle gates for pushing raw sensor values into React state (see the
   // comment in the subscription block below).
@@ -445,12 +449,37 @@ export function useDhruvaFusion(): DhruvaFusionState {
         if (model) {
           const predictedMs = model.predictVelocityMs();
           const isStationary = model.isLikelyStationary();
-          let effectiveSpeedMs = isStationary ? 0 : (predictedMs ?? 0);
 
-          // If speed model predicted 0 or null during walking outage, detect dynamic motion from accel
-          if (effectiveSpeedMs < 0.3 && !isStationary) {
-            effectiveSpeedMs = 1.2; // ~4.3 km/h walking cadence
+          if (isStationary) {
+            deadReckoningMovingSinceMsRef.current = null;
+          } else if (deadReckoningMovingSinceMsRef.current == null) {
+            deadReckoningMovingSinceMsRef.current = Date.now();
           }
+
+          // Real bug (2026-09-08): the speed model was trained only on
+          // moving-vehicle data (see stationaryGate.ts's header) — it has
+          // no learned concept of "just stopped" and can output an
+          // essentially arbitrary nonzero guess once out of that
+          // distribution. Normally the ZUPT gate (isStationary above)
+          // catches this, but with GPS off there's no independent signal
+          // to fall back on if the gate ever fails to fire on real
+          // hardware noise. So: trust the model at face value for the
+          // first ~6s of continuous "not stationary" — genuine
+          // acceleration, lane changes etc. shouldn't be second-guessed
+          // that fast — but past that, without GPS to confirm it, decay
+          // exponentially toward the ZUPT gate's own belief (0) rather
+          // than let a stale/hallucinated reading run indefinitely. A
+          // previous version instead had a hardcoded 1.2 m/s ("walking
+          // cadence") floor here whenever not-stationary — removed: it
+          // actively fought deceleration by overriding the model's own
+          // already-low prediction back up to a fixed walking speed,
+          // which is backwards for a vehicle dead-reckoning system with
+          // no walking-specific data or intent in the first place.
+          const movingDurationMs = deadReckoningMovingSinceMsRef.current != null
+            ? Date.now() - deadReckoningMovingSinceMsRef.current
+            : 0;
+          const trustDecay = Math.max(0, 1 - Math.max(0, movingDurationMs - 6000) / 15000);
+          const effectiveSpeedMs = isStationary ? 0 : (predictedMs ?? 0) * trustDecay;
 
           setModelStatus(isStationary ? 'dead-reckoning stationary' : `dead-reckoning (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
           setModelVelocityKmh(effectiveSpeedMs * 3.6);
