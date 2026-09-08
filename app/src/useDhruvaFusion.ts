@@ -433,7 +433,25 @@ export function useDhruvaFusion(): DhruvaFusionState {
         // is trustworthy (see gpsSpeedIsTrustworthy above). Until then, an
         // unknown-speed fix falls through to the speed model rather than
         // hard-forcing zero.
-        const isStationary = gpsSpeedIsTrustworthy && currentSpeedMs < 0.25;
+        //
+        // Real bug (2026-09-08, live report): before this session has ever
+        // seen a confident nonzero GPS speed — which is the entire time
+        // someone is just holding/testing the phone at rest, having not
+        // driven anywhere yet — `gpsSpeedIsTrustworthy` is false, and this
+        // used to hardcode isStationary=false unconditionally in that
+        // window. That fed the model's raw, ungated guess straight into
+        // the position filter: picking the phone up produces a real
+        // accelerometer jolt, the model (trained only on in-vehicle
+        // motion, per stationaryGate.ts's header) hallucinates a speed
+        // from it, and that speed got integrated into position with
+        // nothing to catch it. Fall back to the same accelerometer-based
+        // ZUPT gate the dead-reckoning branch below already uses whenever
+        // GPS speed itself isn't yet trustworthy, instead of assuming
+        // motion by default.
+        const modelIndicatesStationary = model ? model.isLikelyStationary() : true;
+        const isStationary = gpsSpeedIsTrustworthy
+          ? currentSpeedMs < 0.25
+          : modelIndicatesStationary;
         const modelFallbackMs = model ? (model.predictVelocityMs() ?? 0) : 0;
         const effectiveSpeedMs = isStationary
           ? 0
@@ -463,22 +481,37 @@ export function useDhruvaFusion(): DhruvaFusionState {
           // distribution. Normally the ZUPT gate (isStationary above)
           // catches this, but with GPS off there's no independent signal
           // to fall back on if the gate ever fails to fire on real
-          // hardware noise. So: trust the model at face value for the
-          // first ~6s of continuous "not stationary" — genuine
-          // acceleration, lane changes etc. shouldn't be second-guessed
-          // that fast — but past that, without GPS to confirm it, decay
-          // exponentially toward the ZUPT gate's own belief (0) rather
-          // than let a stale/hallucinated reading run indefinitely. A
-          // previous version instead had a hardcoded 1.2 m/s ("walking
-          // cadence") floor here whenever not-stationary — removed: it
-          // actively fought deceleration by overriding the model's own
-          // already-low prediction back up to a fixed walking speed,
-          // which is backwards for a vehicle dead-reckoning system with
-          // no walking-specific data or intent in the first place.
+          // hardware noise. So: trust the model at face value once motion
+          // has been sustained for a bit — genuine acceleration, lane
+          // changes etc. shouldn't be second-guessed that fast — but past
+          // ~6s, without GPS to confirm it, decay exponentially toward the
+          // ZUPT gate's own belief (0) rather than let a stale/
+          // hallucinated reading run indefinitely. A previous version
+          // instead had a hardcoded 1.2 m/s ("walking cadence") floor here
+          // whenever not-stationary — removed: it actively fought
+          // deceleration by overriding the model's own already-low
+          // prediction back up to a fixed walking speed, which is
+          // backwards for a vehicle dead-reckoning system with no
+          // walking-specific data or intent in the first place.
+          //
+          // Real bug (follow-up, same day): trust used to start at full
+          // strength the instant a reading flipped non-stationary, so a
+          // brief accelerometer blip well under a second long — picking
+          // the phone up, adjusting grip, anything that isn't actually
+          // sustained travel — got the model's raw guess integrated into
+          // position at full trust immediately, the same hallucination
+          // problem this comment already describes, just reached through
+          // a one-tick spike instead of a stale multi-second reading.
+          // Require the non-stationary state to hold for a short
+          // confirmation window first, so brief noise never gets
+          // believed at all, only genuine sustained motion does.
+          const MOTION_CONFIRM_MS = 1200;
           const movingDurationMs = deadReckoningMovingSinceMsRef.current != null
             ? Date.now() - deadReckoningMovingSinceMsRef.current
             : 0;
-          const trustDecay = Math.max(0, 1 - Math.max(0, movingDurationMs - 6000) / 15000);
+          const trustDecay = movingDurationMs < MOTION_CONFIRM_MS
+            ? 0
+            : Math.max(0, 1 - Math.max(0, movingDurationMs - 6000) / 15000);
           const effectiveSpeedMs = isStationary ? 0 : (predictedMs ?? 0) * trustDecay;
 
           setModelStatus(isStationary ? 'dead-reckoning stationary' : `dead-reckoning (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
