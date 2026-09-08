@@ -252,14 +252,14 @@ export class UnscentedFusionFilter {
     // demo segments) shrink it to numerical zero even faster than the
     // original bug. Confirmed via this file's own selfTest.ts scenario 4.
     //
-    // This version takes both fixes without their downsides: f() no longer
-    // clamps per-sigma-point at all (removing the asymmetric-bias source
-    // entirely), and if the state was confidently stationary *before* this
-    // step, the resulting mean position is discarded in favour of holding
-    // the previous position exactly — but P still gets the sigma-point
-    // covariance contribution plus Q every single tick, regardless of
-    // motion state, so GPS's corrective power never degrades.
-    const wasStationary = this.state[2] < 0.25;
+    // Where this landed: f() no longer clamps per-sigma-point at all,
+    // which removes the asymmetric-bias source entirely. The separate
+    // "freeze position while stationary" step that used to sit here was
+    // removed deliberately (it was causing false stationary freezes and
+    // visible tracking latency); velocity is simply clamped non-negative
+    // below instead. P still gets the sigma-point covariance contribution
+    // plus Q every single tick regardless of motion state, so GPS's
+    // corrective power never degrades.
 
     const sinH = Math.sin(headingRad);
     const cosH = Math.cos(headingRad);

@@ -239,7 +239,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
   // Throttled console logging so the JS thread isn't spammed at 10Hz*3
   // sensors — still enough to eyeball real values during Day 1 smoke tests.
   const lastLogRef = useRef(0);
-  const lastModelLogRef = useRef(0);
   const lastGpsLogRef = useRef(0);
   const lastFusionLogRef = useRef(0);
   // Throttle gates for pushing raw sensor values into React state (see the
@@ -371,6 +370,19 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const currentSpeedMs = latestGpsSpeedMs.current ?? 0;
       const hasGpsMotion = gnssIsLive && currentSpeedMs > 0.6; // > 2.1 km/h (walking or driving)
 
+      // Android's Location.getSpeed() returns 0.0 when it has NO speed
+      // estimate (hasSpeed() false) — the RN bridge forwards that as a
+      // real 0, so `speed === 0` usually means "unknown", not "stopped".
+      // Believing it outright forces a zero velocity observation with a
+      // tight noise value, which freezes the marker mid-drive every time a
+      // network-provider or first-lock fix arrives. Only trust a zero once
+      // this session has seen the provider report a genuine nonzero speed,
+      // which proves it actually supplies speed at all.
+      if (currentSpeedMs > 0.6) {
+        hasSeenRealGpsSpeedRef.current = true;
+      }
+      const gpsSpeedIsTrustworthy = hasSeenRealGpsSpeedRef.current;
+
       if (hasGpsMotion && latestGpsHeadingDeg.current != null) {
         // Moving with GPS: smoothly and rapidly lock fused heading to GPS track bearing!
         const diff = angleDiffDeg(latestGpsHeadingDeg.current, fusedHeadingDegRef.current);
@@ -413,8 +425,15 @@ export function useDhruvaFusion(): DhruvaFusionState {
       }
 
       if (gnssIsLive) {
-        const isStationary = currentSpeedMs < 0.25;
-        const effectiveSpeedMs = isStationary ? 0 : currentSpeedMs;
+        // Only conclude "stopped" from a zero GPS speed when that reading
+        // is trustworthy (see gpsSpeedIsTrustworthy above). Until then, an
+        // unknown-speed fix falls through to the speed model rather than
+        // hard-forcing zero.
+        const isStationary = gpsSpeedIsTrustworthy && currentSpeedMs < 0.25;
+        const modelFallbackMs = model ? (model.predictVelocityMs() ?? 0) : 0;
+        const effectiveSpeedMs = isStationary
+          ? 0
+          : (gpsSpeedIsTrustworthy ? currentSpeedMs : Math.max(currentSpeedMs, modelFallbackMs));
         setModelStatus(isStationary ? 'stationary (0 km/h)' : `GPS live (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
         setModelVelocityKmh(effectiveSpeedMs * 3.6);
         fusionFilterRef.current!.updateVelocityObservation(
