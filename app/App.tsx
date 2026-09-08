@@ -458,7 +458,7 @@ function AppContent() {
 
   // Active Navigation Route state (persists across GPS loss in dead-reckoning)
   const [activeRoute, setActiveRoute] = React.useState<RouteData | null>(null);
-  const [isCalculatingRoute, setIsCalculatingRoute] = React.useState(false);
+  const [, setIsCalculatingRoute] = React.useState(false);
 
   const handleSelectDestination = async (dest: Destination) => {
     if (!fusedLatLon) return;
@@ -473,7 +473,7 @@ function AppContent() {
           zoom: 16,
           duration: 800,
         });
-      } catch (_) {}
+      } catch {}
     }
   };
 
@@ -554,7 +554,10 @@ function AppContent() {
       <MapLibreMap
         style={styles.map}
         mapStyle={MAP_STYLE_URL}
-        compassEnabled={true}
+        // `compass`, not `compassEnabled` — the latter isn't a prop on this
+        // version of @maplibre/maplibre-react-native's Map, and using it
+        // broke the typecheck and the Jest render outright.
+        compass={true}
         compassPosition={{
           bottom: Math.round(insets.bottom + 85),
           left: 16,
