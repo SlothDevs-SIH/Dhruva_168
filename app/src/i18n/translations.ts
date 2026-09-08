@@ -61,6 +61,7 @@ export interface TranslationStrings {
   noDestinationsFound: string;
   noGpsSignalTitle: string;
   tapMapToSetLocation: string;
+  nearbyPlaces: string;
 }
 
 export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
@@ -106,6 +107,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'No destinations found',
     noGpsSignalTitle: 'No GPS Signal',
     tapMapToSetLocation: 'Tap the map to set your starting location',
+    nearbyPlaces: 'Nearby Places',
   },
 
   hi: {
@@ -150,6 +152,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'कोई गंतव्य नहीं मिला',
     noGpsSignalTitle: 'कोई जीपीएस सिग्नल नहीं',
     tapMapToSetLocation: 'अपना प्रारंभिक स्थान सेट करने के लिए मानचित्र पर टैप करें',
+    nearbyPlaces: 'आस-पास के स्थान',
   },
 
   mr: {
@@ -194,6 +197,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'कोणतेही गंतव्यस्थान आढळले नाही',
     noGpsSignalTitle: 'जीपीएस सिग्नल नाही',
     tapMapToSetLocation: 'तुमचे प्रारंभिक स्थान सेट करण्यासाठी नकाशावर टॅप करा',
+    nearbyPlaces: 'जवळपासची ठिकाणे',
   },
 
   gu: {
@@ -238,6 +242,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'કોઈ ગંતવ્ય મળ્યું નથી',
     noGpsSignalTitle: 'જીપીએસ સિગ્નલ નથી',
     tapMapToSetLocation: 'તમારું પ્રારંભિક સ્થાન સેટ કરવા માટે નકશા પર ટેપ કરો',
+    nearbyPlaces: 'નજીકના સ્થળો',
   },
 
   ta: {
@@ -282,6 +287,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'இடங்கள் எதுவும் கிடைக்கவில்லை',
     noGpsSignalTitle: 'ஜிபிஎஸ் சிக்னல் இல்லை',
     tapMapToSetLocation: 'உங்கள் தொடக்க இருப்பிடத்தை அமைக்க வரைபடத்தில் தட்டவும்',
+    nearbyPlaces: 'அருகிலுள்ள இடங்கள்',
   },
 
   te: {
@@ -326,6 +332,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'గమ్యస్థానాలు కనుగొనబడలేదు',
     noGpsSignalTitle: 'జిపిఎస్ సిగ్నల్ లేదు',
     tapMapToSetLocation: 'మీ ప్రారంభ స్థానాన్ని సెట్ చేయడానికి మ్యాప్‌ను నొక్కండి',
+    nearbyPlaces: 'సమీప ప్రదేశాలు',
   },
 
   kn: {
@@ -370,6 +377,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'ಯಾವುದೇ ಗಮ್ಯಸ್ಥಾನಗಳು ಕಂಡುಬಂದಿಲ್ಲ',
     noGpsSignalTitle: 'ಜಿಪಿಎಸ್ ಸಿಗ್ನಲ್ ಇಲ್ಲ',
     tapMapToSetLocation: 'ನಿಮ್ಮ ಆರಂಭಿಕ ಸ್ಥಳವನ್ನು ಹೊಂದಿಸಲು ನಕ್ಷೆಯನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ',
+    nearbyPlaces: 'ಹತ್ತಿರದ ಸ್ಥಳಗಳು',
   },
 
   bn: {
@@ -414,6 +422,7 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'কোনো গন্তব্য পাওয়া যায়নি',
     noGpsSignalTitle: 'কোনো জিপিএস সংকেত নেই',
     tapMapToSetLocation: 'আপনার প্রাথমিক অবস্থান নির্ধারণ করতে মানচিত্রে ট্যাপ করুন',
+    nearbyPlaces: 'কাছাকাছি স্থান',
   },
 
   pa: {
@@ -458,5 +467,6 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noDestinationsFound: 'ਕੋਈ ਮੰਜ਼ਿਲ ਨਹੀਂ ਮਿਲੀ',
     noGpsSignalTitle: 'ਕੋਈ ਜੀਪੀਐਸ ਸਿਗਨਲ ਨਹੀਂ',
     tapMapToSetLocation: 'ਆਪਣਾ ਸ਼ੁਰੂਆਤੀ ਟਿਕਾਣਾ ਸੈੱਟ ਕਰਨ ਲਈ ਨਕਸ਼ੇ ਤੇ ਟੈਪ ਕਰੋ',
+    nearbyPlaces: 'ਨੇੜਲੀਆਂ ਥਾਵਾਂ',
   },
 };

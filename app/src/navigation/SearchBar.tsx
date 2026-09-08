@@ -9,7 +9,7 @@ import {
   Modal,
   Keyboard,
 } from 'react-native';
-import { Destination, searchDestinations, POPULAR_DESTINATIONS } from './routing';
+import { Destination, searchDestinations } from './routing';
 import { TranslationStrings } from '../i18n/translations';
 
 interface SearchBarProps {
@@ -29,7 +29,7 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<Destination[]>(POPULAR_DESTINATIONS);
+  const [results, setResults] = useState<Destination[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
@@ -40,9 +40,13 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
     // its request yet, not one that's already in flight when a later
     // keystroke starts a second, faster-resolving request.
     let cancelled = false;
+    // Set immediately, not inside the debounce timeout below: without a
+    // query yet (results now come from a real nearby-places lookup, not an
+    // instant hardcoded list) there'd otherwise be a ~300ms flash of "No
+    // destinations found" before the fetch even starts.
+    setLoading(true);
 
     const timer = setTimeout(async () => {
-      setLoading(true);
       const res = await searchDestinations(query, userLat, userLon);
       if (!cancelled) {
         setResults(res);
@@ -143,6 +147,11 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
               data={results}
               keyExtractor={item => item.id}
               keyboardShouldPersistTaps="handled"
+              ListHeaderComponent={
+                query.trim().length === 0 && results.length > 0 ? (
+                  <Text style={styles.resultsSectionHeader}>{t.nearbyPlaces || 'Nearby Places'}</Text>
+                ) : undefined
+              }
               renderItem={({ item }) => (
                 <TouchableOpacity
                   style={styles.resultItem}
@@ -300,6 +309,16 @@ const styles = StyleSheet.create({
   resultAddress: {
     fontSize: 12,
     color: '#64748B',
+  },
+  resultsSectionHeader: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#94A3B8',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 6,
   },
   emptyBox: {
     padding: 24,

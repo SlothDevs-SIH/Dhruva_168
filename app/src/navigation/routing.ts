@@ -43,26 +43,120 @@ export interface RouteData {
   geoJson: any;
 }
 
-/**
- * Fast-suggest curated destinations around common Indian hubs (Delhi, Mumbai, Bengaluru, Pune)
- * so suggestions appear instantly even before network returns or in poor connectivity.
- */
-export const POPULAR_DESTINATIONS: Destination[] = [
-  { id: '1', name: 'Central Railway Station', address: 'Station Road, City Center', lat: 28.6429, lon: 77.2195 },
-  { id: '2', name: 'International Airport T3', address: 'Airport Express Highway', lat: 28.5562, lon: 77.1000 },
-  { id: '3', name: 'City Hospital & Medical Center', address: 'Hospital Road, Sector 12', lat: 28.6280, lon: 77.2080 },
-  { id: '4', name: 'Tech Park & IT Hub', address: 'Ring Road, Electronic City', lat: 28.5355, lon: 77.2500 },
-  { id: '5', name: 'Metro Interchange Station', address: 'Grand Trunk Road', lat: 28.6600, lon: 77.2300 },
-];
+function bboxAround(lat: number, lon: number, radiusM: number) {
+  const dLat = radiusM / 111320;
+  const dLon = radiusM / (111320 * Math.cos((lat * Math.PI) / 180));
+  return { south: lat - dLat, north: lat + dLat, west: lon - dLon, east: lon + dLon };
+}
+
+function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos((lat1 * Math.PI) / 180) * Math.cos((lat2 * Math.PI) / 180) * Math.sin(dLon / 2) ** 2;
+  return EARTH_RADIUS_M * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+const OVERPASS_URL = 'https://overpass.kumi.systems/api/interpreter';
+
+const OVERPASS_CATEGORY_LABELS: Record<string, string> = {
+  railway: 'Railway Station',
+  aeroway: 'Airport',
+  tourism: 'Tourist Attraction',
+  amenity: 'University',
+};
 
 /**
- * Search destinations using Nominatim OSM Geocoding when online.
- * Falls back to local fast-suggestions if network fails.
+ * Real, location-aware nearby-places lookup for the search screen's default
+ * (nothing typed yet) view.
+ *
+ * Real bug fixed here (2026-09-08, live report): this used to be a
+ * hardcoded list of 5 Delhi-area entries ("Central Railway Station",
+ * "International Airport T3", ...) shown to every user everywhere,
+ * regardless of where they actually were — someone searching from Pune
+ * would see fake Delhi suggestions with no connection to their actual
+ * location. Pulls real named railway stations, airports, tourist
+ * attractions and universities from OpenStreetMap (via the Overpass API)
+ * centred on the user's live position, sorted by actual distance — Pune
+ * shows Pune Junction/Shivajinagar, Madhya Pradesh shows whatever's
+ * actually nearby there, and so on.
+ *
+ * Deliberately returns [] rather than any fixed list on failure — showing
+ * no suggestions is honest; showing suggestions from the wrong city is the
+ * exact bug this replaces.
+ */
+export async function fetchNearbyPlaces(lat: number, lon: number): Promise<Destination[]> {
+  const city = bboxAround(lat, lon, 20000);
+  const wide = bboxAround(lat, lon, 60000); // airports are sparse; a 20km box often has none at all
+  const bbox = (b: ReturnType<typeof bboxAround>) => `${b.south},${b.west},${b.north},${b.east}`;
+  const query =
+    `[out:json][timeout:20];(` +
+    `node["railway"="station"]["name"](${bbox(city)});` +
+    `node["aeroway"="aerodrome"]["name"](${bbox(wide)});` +
+    `node["tourism"="attraction"]["name"](${bbox(city)});` +
+    `node["amenity"="university"]["name"](${bbox(city)});` +
+    `);out body 60;`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    let response: Response;
+    try {
+      response = await fetch(OVERPASS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: `data=${encodeURIComponent(query)}`,
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timeoutId);
+    }
+    if (!response.ok) {
+      return [];
+    }
+    const json = await response.json();
+    const elements = Array.isArray(json.elements) ? json.elements : [];
+
+    const seen = new Set<string>();
+    const candidates: Array<{ dest: Destination; distanceM: number }> = [];
+    for (const el of elements) {
+      const tags = el.tags ?? {};
+      const name: string | undefined = tags.name;
+      if (!name || el.lat == null || el.lon == null) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const categoryKey = tags.railway ? 'railway' : tags.aeroway ? 'aeroway' : tags.tourism ? 'tourism' : 'amenity';
+      const label = OVERPASS_CATEGORY_LABELS[categoryKey] ?? 'Nearby Place';
+      const addressCity = tags['addr:city'];
+      const address = addressCity ? `${label} · ${addressCity}` : label;
+
+      candidates.push({
+        dest: { id: `osm-${el.id}`, name, address, lat: el.lat, lon: el.lon },
+        distanceM: haversineM(lat, lon, el.lat, el.lon),
+      });
+    }
+
+    candidates.sort((a, b) => a.distanceM - b.distanceM);
+    return candidates.slice(0, 10).map(c => c.dest);
+  } catch (err) {
+    console.log('[routing] fetchNearbyPlaces failed:', (err as Error).message);
+    return [];
+  }
+}
+
+/**
+ * Search destinations using Nominatim OSM Geocoding when online. With no
+ * query typed, or when Nominatim finds nothing, falls back to real nearby
+ * places (see fetchNearbyPlaces) rather than a fixed list — see that
+ * function's doc comment for the bug this fixes.
  */
 export async function searchDestinations(query: string, userLat?: number, userLon?: number): Promise<Destination[]> {
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) {
-    return POPULAR_DESTINATIONS;
+    return userLat != null && userLon != null ? fetchNearbyPlaces(userLat, userLon) : [];
   }
 
   try {
@@ -90,13 +184,16 @@ export async function searchDestinations(query: string, userLat?: number, userLo
       }
     }
   } catch (err) {
-    console.log('[routing] Nominatim search failed, falling back to local list:', err);
+    console.log('[routing] Nominatim search failed:', err);
   }
 
-  // Fallback match from curated list
-  return POPULAR_DESTINATIONS.filter(
-    d => d.name.toLowerCase().includes(trimmed) || d.address.toLowerCase().includes(trimmed)
-  );
+  if (userLat != null && userLon != null) {
+    const nearby = await fetchNearbyPlaces(userLat, userLon);
+    return nearby.filter(
+      d => d.name.toLowerCase().includes(trimmed) || d.address.toLowerCase().includes(trimmed)
+    );
+  }
+  return [];
 }
 
 /**
