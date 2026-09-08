@@ -60,13 +60,6 @@ function haversineM(lat1: number, lon1: number, lat2: number, lon2: number): num
 
 const OVERPASS_URL = 'https://overpass.kumi.systems/api/interpreter';
 
-const OVERPASS_CATEGORY_LABELS: Record<string, string> = {
-  railway: 'Railway Station',
-  aeroway: 'Airport',
-  tourism: 'Tourist Attraction',
-  amenity: 'University',
-};
-
 /**
  * Runs one single-category Overpass query with its own timeout, returning
  * [] on any failure (bad response, network error, or timeout) rather than
@@ -124,14 +117,27 @@ async function fetchOverpassCategory(query: string, timeoutMs: number): Promise<
  * actually nearby there, and so on.
  *
  * Real bug fixed here too (same day, follow-up): originally this combined
- * all four categories into a single Overpass query, which turned out
+ * every category into a single Overpass query, which turned out
  * consistently too slow for the free public endpoint under real mobile
- * network conditions — it reliably hit even a generous 15s abort timeout
- * and returned nothing every time. Categories now run as independent
- * parallel requests, each with its own shorter timeout, so one slow or
- * failing category can't block the others — whatever comes back in time
- * is used; total wait is bounded by the slowest individual category, not
- * the sum of all of them.
+ * network conditions. Splitting into one request per fine-grained category
+ * (7 simultaneous connections) fixed that but traded it for a different
+ * failure: this free mirror throttles that many concurrent connections
+ * from one client, so most of them then timed out instead. Grouped into 3
+ * combined requests instead — few enough connections to avoid that
+ * throttling, each request still narrow enough (a handful of tag filters,
+ * not everything at once) to answer quickly.
+ *
+ * Real bug fixed here too (same day, second follow-up): universities in
+ * OpenStreetMap are frequently mapped as many separate nodes per campus —
+ * one per department/building ("Department of Law", "University Press",
+ * "Department of Commerce", all for the same institution) — so a plain
+ * global "nearest 10" sort let a single nearby campus flood the entire
+ * list and crowd out every other category. Diversity is enforced at the
+ * FINE-GRAINED type level (railway/metro/airport/hospital/college/
+ * university/tourism) regardless of which combined request a result came
+ * back in: each type is sorted by distance and capped to its own max
+ * contribution before the final merge, so grouping the network requests
+ * for reliability doesn't let one type dominate within its group either.
  *
  * Deliberately returns [] rather than any fixed list on failure — showing
  * no suggestions is honest; showing suggestions from the wrong city is the
@@ -141,41 +147,73 @@ export async function fetchNearbyPlaces(lat: number, lon: number): Promise<Desti
   const city = bboxAround(lat, lon, 20000);
   const wide = bboxAround(lat, lon, 60000); // airports are sparse; a 20km box often has none at all
   const bbox = (b: ReturnType<typeof bboxAround>) => `${b.south},${b.west},${b.north},${b.east}`;
-  const CATEGORY_TIMEOUT_MS = 8000;
+  const REQUEST_TIMEOUT_MS = 10000;
 
-  const categoryResults = await Promise.all([
-    fetchOverpassCategory(`[out:json][timeout:8];node["railway"="station"]["name"](${bbox(city)});out body 20;`, CATEGORY_TIMEOUT_MS),
-    fetchOverpassCategory(`[out:json][timeout:8];node["aeroway"="aerodrome"]["name"](${bbox(wide)});out body 10;`, CATEGORY_TIMEOUT_MS),
-    fetchOverpassCategory(`[out:json][timeout:8];node["tourism"="attraction"]["name"](${bbox(city)});out body 20;`, CATEGORY_TIMEOUT_MS),
-    fetchOverpassCategory(`[out:json][timeout:8];node["amenity"="university"]["name"](${bbox(city)});out body 20;`, CATEGORY_TIMEOUT_MS),
+  const [transitEls, civicEls, tourismEls] = await Promise.all([
+    fetchOverpassCategory(
+      `[out:json][timeout:10];(node["railway"="station"]["name"](${bbox(city)});node["aeroway"="aerodrome"]["name"](${bbox(wide)}););out body 30;`,
+      REQUEST_TIMEOUT_MS,
+    ),
+    fetchOverpassCategory(
+      `[out:json][timeout:10];node["amenity"~"^(hospital|college|university)$"]["name"](${bbox(city)});out body 40;`,
+      REQUEST_TIMEOUT_MS,
+    ),
+    fetchOverpassCategory(
+      `[out:json][timeout:10];node["tourism"="attraction"]["name"](${bbox(city)});out body 20;`,
+      REQUEST_TIMEOUT_MS,
+    ),
   ]);
 
-  try {
-    const elements = categoryResults.flat();
+  // Fine-grained type, independent of which combined request an element
+  // came back in -- this is what diversity is capped against, not the
+  // (coarser, request-count-driven) grouping above.
+  function classify(tags: Record<string, string>): { type: string; label: string } | null {
+    if (tags.railway === 'station') {
+      return tags.station === 'subway' ? { type: 'metro', label: 'Metro Station' } : { type: 'railway', label: 'Railway Station' };
+    }
+    if (tags.aeroway === 'aerodrome') return { type: 'airport', label: 'Airport' };
+    if (tags.amenity === 'hospital') return { type: 'hospital', label: 'Hospital' };
+    if (tags.amenity === 'college') return { type: 'college', label: 'College' };
+    if (tags.amenity === 'university') return { type: 'university', label: 'University' };
+    if (tags.tourism === 'attraction') return { type: 'tourism', label: 'Tourist Attraction' };
+    return null;
+  }
+  const TYPE_CAPS: Record<string, number> = {
+    railway: 3, metro: 3, airport: 2, hospital: 3, college: 3, university: 3, tourism: 2,
+  };
 
-    const seen = new Set<string>();
-    const candidates: Array<{ dest: Destination; distanceM: number }> = [];
-    for (const el of elements) {
+  try {
+    const byType = new Map<string, Array<{ dest: Destination; distanceM: number }>>();
+    const globalSeen = new Set<string>();
+
+    for (const el of [...transitEls, ...civicEls, ...tourismEls]) {
       const tags = el.tags ?? {};
       const name: string | undefined = tags.name;
       if (!name || el.lat == null || el.lon == null) continue;
+      const classified = classify(tags);
+      if (!classified) continue;
       const key = name.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (globalSeen.has(key)) continue;
+      globalSeen.add(key);
 
-      const categoryKey = tags.railway ? 'railway' : tags.aeroway ? 'aeroway' : tags.tourism ? 'tourism' : 'amenity';
-      const label = OVERPASS_CATEGORY_LABELS[categoryKey] ?? 'Nearby Place';
       const addressCity = tags['addr:city'];
-      const address = addressCity ? `${label} · ${addressCity}` : label;
-
-      candidates.push({
+      const address = addressCity ? `${classified.label} · ${addressCity}` : classified.label;
+      const list = byType.get(classified.type) ?? [];
+      list.push({
         dest: { id: `osm-${el.id}`, name, address, lat: el.lat, lon: el.lon },
         distanceM: haversineM(lat, lon, el.lat, el.lon),
       });
+      byType.set(classified.type, list);
     }
 
-    candidates.sort((a, b) => a.distanceM - b.distanceM);
-    return candidates.slice(0, 10).map(c => c.dest);
+    const merged: Array<{ dest: Destination; distanceM: number }> = [];
+    for (const [type, list] of byType) {
+      list.sort((a, b) => a.distanceM - b.distanceM);
+      merged.push(...list.slice(0, TYPE_CAPS[type] ?? 2));
+    }
+
+    merged.sort((a, b) => a.distanceM - b.distanceM);
+    return merged.slice(0, 10).map(c => c.dest);
   } catch (err) {
     console.log('[routing] fetchNearbyPlaces failed:', (err as Error).message);
     return [];
