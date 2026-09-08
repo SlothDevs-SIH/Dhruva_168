@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -32,6 +32,25 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
   const [results, setResults] = useState<Destination[]>([]);
   const [loading, setLoading] = useState(false);
 
+  // Real bug (2026-09-08, live report): userLat/userLon are the live fused
+  // GPS position, which changes on essentially every fusion tick (~10Hz)
+  // while tracking. Having them in the debounce effect's dependency array
+  // below meant the effect tore down and restarted every ~100ms — the
+  // 300ms debounce timer never survived long enough to fire, and worse,
+  // the (up to several seconds) nearby-places fetch never survived long
+  // enough to complete before being cancelled and restarted, forever. That
+  // showed up as "Searching…" that never updates. A typed query against
+  // Nominatim (usually a ~1s response) could occasionally win the race
+  // against a restart and appear to "work", which is why the empty-query
+  // nearby-places case broke far more visibly than typing did. Track the
+  // latest position in a ref instead, read only when the debounced fetch
+  // actually fires, so position updates don't affect this effect's
+  // lifecycle at all.
+  const userLocationRef = useRef({ lat: userLat, lon: userLon });
+  useEffect(() => {
+    userLocationRef.current = { lat: userLat, lon: userLon };
+  }, [userLat, userLon]);
+
   useEffect(() => {
     if (!isOpen) return;
 
@@ -47,7 +66,8 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
     setLoading(true);
 
     const timer = setTimeout(async () => {
-      const res = await searchDestinations(query, userLat, userLon);
+      const { lat, lon } = userLocationRef.current;
+      const res = await searchDestinations(query, lat, lon);
       if (!cancelled) {
         setResults(res);
         setLoading(false);
@@ -58,7 +78,7 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, isOpen, userLat, userLon]);
+  }, [query, isOpen]);
 
   const handleSelect = (dest: Destination) => {
     Keyboard.dismiss();
