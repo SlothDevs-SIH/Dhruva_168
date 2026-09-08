@@ -81,7 +81,33 @@ export function computeIsStationary(rows: readonly number[][]): boolean {
   const accelVariance = accelMags.reduce((a, b) => a + (b - meanAccelMag) ** 2, 0) / accelMags.length;
   const accelStd = Math.sqrt(accelVariance);
 
-  // 3. Dynamic motion check:
+  // 3. Gyroscope rotation magnitude.
+  // Real bug (2026-09-08, live report): STATIONARY_GYRO_MEAN_THRESHOLD was
+  // defined above but never actually read here — gyro data played no part
+  // in this decision at all. Rotating the phone in place (spinning it on a
+  // table, turning it over in hand) changes how gravity projects onto the
+  // phone's body-frame axes fast enough that the separately-filtered
+  // gravity sensor can lag the raw accelerometer's instantaneous reading,
+  // leaving a nonzero residual in the dynamic-acceleration subtraction
+  // above that looks like real translational motion even though the phone
+  // never moved from its position. Confirmed live: standing still and just
+  // rotating the phone made the model report nonzero speed and the fused
+  // position visibly shift. Sustained high rotation with no other signal
+  // of real driving is classified as in-hand rotation, not vehicle motion.
+  //
+  // Tradeoff, deliberately accepted: a sharp real turn while actually
+  // driving with GPS off could also exceed this and briefly read as
+  // stationary. That only pauses the dead-reckoning speed estimate for the
+  // ~0.8s check window before self-correcting once the turn eases — a
+  // brief conservative pause is a far smaller harm than the confirmed bug
+  // (the position visibly drifting while genuinely standing still).
+  const gyroMags = recent.map(r => Math.sqrt((r[6] ?? 0) ** 2 + (r[7] ?? 0) ** 2 + (r[8] ?? 0) ** 2));
+  const meanGyroMag = gyroMags.reduce((a, b) => a + b, 0) / gyroMags.length;
+  if (meanGyroMag > STATIONARY_GYRO_MEAN_THRESHOLD) {
+    return true;
+  }
+
+  // 4. Dynamic motion check:
   // If there is active dynamic acceleration or significant vibration, device is moving
   if (
     meanDynamicAccel >= STATIONARY_DYNAMIC_ACCEL_THRESHOLD ||

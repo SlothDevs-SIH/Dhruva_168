@@ -55,16 +55,16 @@ function buildRows(n: number, sample: (i: number) => number[]): number[][] {
 }
 
 // Scenario 3: phone rotating in place (e.g. turning to align a compass)
-// with steady, near-zero dynamic linear acceleration — should now be
-// classified stationary. Gyro used to be a third disqualifying signal
-// here (rotation alone would rule out "stationary"), but a teammate
-// correctly flagged a real false-positive this caused: rotating the phone
-// to calibrate/check the compass has negligible linear acceleration, so it
-// isn't vehicle travel, but the old 3-signal AND-logic still called it
-// "not stationary" purely from rotation — which meant the ZUPT gate
-// happily trusted a garbage nonzero speed-model reading during a rotation
-// event the model was never trained on either. Gyro was dropped from the
-// gate; the two accel-based signals alone now decide "moving or not".
+// with steady, near-zero dynamic linear acceleration — should be
+// classified stationary. Gyro previously disqualified "stationary"
+// outright whenever rotation was present (rotation alone would rule it
+// out), which a teammate correctly flagged as a false positive: rotating
+// the phone to calibrate/check the compass has negligible linear
+// acceleration, so it isn't vehicle travel, but that logic still called it
+// "not stationary" purely from rotation. Gyro's role has since been
+// inverted (see scenario 5 below): it now CONFIRMS stationary when
+// rotation is high, rather than ruling it out — so this case is
+// classified stationary via that same gyro signal now, not despite it.
 {
   const rows = buildRows(30, () => [0.1, 0.1, 9.8, 0.1, 0.1, 9.8, 0.8, 0.3, -0.5]);
   assert(computeIsStationary(rows), 'rotating-in-place case (no linear acceleration) SHOULD be classified stationary');
@@ -82,6 +82,24 @@ function buildRows(n: number, sample: (i: number) => number[]): number[][] {
 {
   const rows = buildRows(5, () => [0, 0, 9.8, 0, 0, 9.8, 0, 0, 0]);
   assert(computeIsStationary(rows), 'too-few-samples case defaults to stationary while the window fills');
+}
+
+// Scenario 5: real bug reproduced (2026-09-08, live report) — rotating the
+// phone in place while genuinely stationary made the fused position
+// visibly shift. Root cause: fast rotation changes how gravity projects
+// onto the phone's body-frame axes quickly enough that the separately
+// filtered gravity sensor can lag the raw accelerometer's instantaneous
+// reading, leaving a residual in the dynamic-acceleration subtraction that
+// looks like real motion even with no translation at all -- modelled here
+// directly as a dynamic-acceleration reading well past the threshold
+// (standing in for that lag residual, whatever its exact magnitude on
+// real hardware) paired with high rotation. Without the gyro override,
+// this would be classified "moving" purely from the accel-based checks;
+// with it, high rotation correctly identifies this as in-hand movement,
+// not vehicle travel.
+{
+  const rows = buildRows(30, () => [2.0, 2.0, 9.8, 0, 0, 9.8, 1.2, 0.9, -1.1]);
+  assert(computeIsStationary(rows), 'rotation-induced gravity-lag artifact should not be misread as real motion');
 }
 
 console.log(anyFailed ? '\nSelf-test complete — FAILURES ABOVE.' : '\nSelf-test complete — all passed.');
