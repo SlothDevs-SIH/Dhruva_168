@@ -49,7 +49,7 @@ export const UPDATE_INTERVAL_MS = 1000 / TARGET_UPDATE_HZ;
  * brief slip past the stationary gate) corrupt the velocity state more
  * than warranted — one contributor to the on-device position-drift crash
  * (see unscentedKalmanFilter.ts's header for the full root cause). */
-const SPEED_MODEL_MEASUREMENT_NOISE = 14.0;
+const SPEED_MODEL_MEASUREMENT_NOISE = 2.0;
 
 setUpdateIntervalForType(SensorTypes.accelerometer, UPDATE_INTERVAL_MS);
 setUpdateIntervalForType(SensorTypes.gyroscope, UPDATE_INTERVAL_MS);
@@ -454,7 +454,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
           } else {
             // When GPS is live, track movement with high responsiveness (alpha = 0.85) so the pointer moves instantly with the user!
             // When dead reckoning, use smooth continuous spatial interpolation (alpha = 0.45).
-            const alpha = gnssIsLive ? 0.85 : 0.45;
+            const alpha = gnssIsLive ? 0.85 : 0.80;
             smoothLatLonRef.current = {
               lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
               lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),

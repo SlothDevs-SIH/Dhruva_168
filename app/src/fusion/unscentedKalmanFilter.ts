@@ -280,10 +280,8 @@ export class UnscentedFusionFilter {
       [0, this.config.processNoisePosition * dtSec, 0],
       [0, 0, this.config.processNoiseVelocity * dtSec],
     ];
-    const newVelocity = mean[2] < 0.25 ? 0 : mean[2];
-    this.state = wasStationary
-      ? [this.state[0], this.state[1], newVelocity]
-      : [mean[0], mean[1], newVelocity];
+    const newVelocity = Math.max(mean[2], 0);
+    this.state = [mean[0], mean[1], newVelocity];
     this.P = [
       [cov[0][0] + Q[0][0], cov[0][1], cov[0][2]],
       [cov[1][0], cov[1][1] + Q[1][1], cov[1][2]],
