@@ -464,7 +464,7 @@ function AppContent() {
   // hook's mount time to judge. See its doc comment in useDhruvaFusion.ts.
   const {
     fusedLatLon, uncertaintyM, gps, headingDeg, fused,
-    gnssAgeSec, isInertialOnly,
+    gnssAgeSec, isInertialOnly, gpsNeverFixedTimeout, setManualOrigin,
   } = state;
 
   const cameraRef = React.useRef<any>(null);
@@ -688,6 +688,16 @@ function AppContent() {
           left: 16,
         }}
         onTouchStart={() => setIsFollowingUser(false)}
+        onPress={event => {
+          // Manual location fallback: only actionable while GPS has never
+          // produced a fix and the timeout prompt is showing (see
+          // gpsNeverFixedTimeout's doc comment in useDhruvaFusion.ts) —
+          // an ordinary map tap otherwise does nothing here.
+          if (gpsNeverFixedTimeout && !fusedLatLon) {
+            const [lon, lat] = event.nativeEvent.lngLat;
+            setManualOrigin(lat, lon);
+          }
+        }}
         onRegionIsChanging={event => {
           if (Number.isFinite(event.nativeEvent.bearing)) {
             setMapBearing(event.nativeEvent.bearing);
@@ -788,6 +798,19 @@ function AppContent() {
           </Marker>
         )}
       </MapLibreMap>
+
+      {/* Manual location fallback: GPS never produced a fix at all (no
+          signal, permission denied, no network positioning either), so
+          dead reckoning has no starting point — pointerEvents="none" lets
+          the tap that sets it land on the map underneath, not this card. */}
+      {gpsNeverFixedTimeout && !fusedLatLon && (
+        <View style={styles.noGpsPromptContainer} pointerEvents="none">
+          <View style={styles.noGpsPromptCard}>
+            <Text style={styles.noGpsPromptTitle}>{t.noGpsSignalTitle}</Text>
+            <Text style={styles.noGpsPromptBody}>{t.tapMapToSetLocation}</Text>
+          </View>
+        </View>
+      )}
 
       {/* Top Navigation Cards (Google Maps Driver View) */}
       <View style={[styles.topCardContainer, { top: insets.top + 8 }]}>
@@ -1229,6 +1252,38 @@ const styles = StyleSheet.create({
   },
 
   /* Active navigation route card */
+  noGpsPromptContainer: {
+    position: 'absolute',
+    top: '40%',
+    left: 24,
+    right: 24,
+    alignItems: 'center',
+  },
+  noGpsPromptCard: {
+    backgroundColor: COLORS.surface,
+    borderRadius: RADIUS.lg,
+    paddingVertical: 16,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: COLORS.warn,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    elevation: 7,
+  },
+  noGpsPromptTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.warn,
+    marginBottom: 4,
+  },
+  noGpsPromptBody: {
+    fontSize: 13,
+    color: COLORS.slate,
+    textAlign: 'center',
+  },
   activeRouteCard: {
     marginTop: 8,
     backgroundColor: COLORS.surface,

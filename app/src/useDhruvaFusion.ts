@@ -183,6 +183,22 @@ export type DhruvaFusionState = {
    * first GPS fix establishes a local-frame origin. This is what actually
    * drives the map marker + confidence circle + camera. */
   fusedLatLon: LatLon | null;
+  /** True once a meaningful amount of time has passed since launch with no
+   * GPS fix ever arriving (no signal, permission denied, no network
+   * positioning either) — pure dead reckoning has no starting point to
+   * anchor to, so without this the app is otherwise stuck forever on
+   * "waiting for GPS" with no way forward. Drives a UI prompt offering the
+   * manual fallback below. Cleared as soon as a fix arrives (real or
+   * manual). */
+  gpsNeverFixedTimeout: boolean;
+  /** Manually seeds the local coordinate frame's origin from a
+   * user-picked approximate point (e.g. a map tap), for when GPS never
+   * produces a fix at all. This only sets where "local (0,0)" is — it does
+   * NOT prevent a real GPS fix from correcting the estimate later; once
+   * one arrives, it flows through the normal Kalman position update like
+   * any other fix, just as a (likely large) disagreement to correct
+   * toward, the same as scenarios 3/4 in fusion/selfTest.ts. */
+  setManualOrigin: (lat: number, lon: number) => void;
 };
 
 export function useDhruvaFusion(): DhruvaFusionState {
@@ -206,6 +222,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const [modelStatus, setModelStatus] = useState('loading…');
   const [modelVelocityKmh, setModelVelocityKmh] = useState<number | null>(null);
   const [fusedLatLon, setFusedLatLon] = useState<LatLon | null>(null);
+  const [gpsNeverFixedTimeout, setGpsNeverFixedTimeout] = useState(false);
 
   // Latest raw readings, kept in refs (not state) so the 10Hz fusion tick
   // always reads the freshest value without re-subscribing every render.
@@ -253,6 +270,40 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const lastAccelUiRef = useRef(0);
   const lastGyroUiRef = useRef(0);
   const lastMagUiRef = useRef(0);
+
+  // Real gap (2026-09-08, live report): dead reckoning has no starting
+  // point of its own — it only tracks MOVEMENT relative to an origin, so
+  // without at least one GPS fix ever landing, originRef never gets set
+  // and the app sits on "waiting for GPS" forever, with no path forward at
+  // all. requestFreshFix/startWatching below already try a high-accuracy
+  // fix, then fall back to a coarser network-based one — this timeout is
+  // for when BOTH fail (no signal, permission denied, no network either).
+  // 15s comfortably clears both nested getCurrentPosition timeouts
+  // (5s + 5s) plus a margin, so this only fires when GPS has genuinely had
+  // its fair chance and failed, not just from ordinary slow first-fix
+  // latency.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (!originRef.current) {
+        setGpsNeverFixedTimeout(true);
+      }
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, []);
+
+  const setManualOrigin = (lat: number, lon: number) => {
+    originRef.current = { lat, lon };
+    fusionFilterRef.current!.resetPosition(0, 0);
+    // Large, honest uncertainty — this is a user guess, not a measured fix,
+    // and the confidence circle should say so rather than implying GPS-grade
+    // precision.
+    smoothUncertaintyRef.current = 50;
+    setUncertaintyM(50);
+    targetLatLonRef.current = { lat, lon };
+    smoothLatLonRef.current = { lat, lon };
+    setFusedLatLon({ lat, lon });
+    setGpsNeverFixedTimeout(false);
+  };
 
   useEffect(() => {
     // The raw accel/gyro/mag values feed two very different consumers:
@@ -791,5 +842,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
   return {
     accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg, compassOffsetDeg, setCompassOffsetDeg,
     uncertaintyM, gnssAgeSec, isInertialOnly, modelStatus, modelVelocityKmh, fusedLatLon,
+    gpsNeverFixedTimeout, setManualOrigin,
   };
 }
