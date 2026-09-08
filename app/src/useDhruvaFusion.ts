@@ -220,7 +220,9 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const latestGpsAccuracyM = useRef<number | null>(null);
   const lastGpsFixTimeMs = useRef<number>(0);
   const originRef = useRef<LatLon | null>(null);
+  const targetLatLonRef = useRef<LatLon | null>(null);
   const smoothLatLonRef = useRef<LatLon | null>(null);
+  const wasInertialRef = useRef<boolean>(false);
   const smoothUncertaintyRef = useRef<number | null>(null);
   const lastTickMsRef = useRef<number | null>(null);
 
@@ -471,38 +473,67 @@ export function useDhruvaFusion(): DhruvaFusionState {
         lastFusionLogRef.current = Date.now();
       }
 
-      if (originRef.current) {
-        // Only freeze position for stationary drift suppression during GNSS outages (dead reckoning mode).
-        // When GNSS is live, the real-world GPS position flows continuously with zero latency!
-        const isStationaryDeadReckon = !gnssIsLive && (!state.v || state.v < 0.25);
-        if (isStationaryDeadReckon && smoothLatLonRef.current) {
-          setFusedLatLon(smoothLatLonRef.current);
-          return;
+      // Handle seamless mode transition between GPS Live and Dead Reckoning
+      if (!gnssIsLive && !wasInertialRef.current) {
+        // Outage just started: re-anchor originRef to current position and reset Kalman filter to (0, 0)
+        if (smoothLatLonRef.current) {
+          originRef.current = { lat: smoothLatLonRef.current.lat, lon: smoothLatLonRef.current.lon };
+          fusionFilterRef.current!.resetPosition(0, 0);
         }
+        wasInertialRef.current = true;
+      } else if (gnssIsLive && wasInertialRef.current) {
+        // GPS fix restored
+        wasInertialRef.current = false;
+      }
 
-        const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
-        // Defense in depth against out-of-bounds LatLng
-        const valid =
-          Number.isFinite(projected.lat) &&
-          Number.isFinite(projected.lon) &&
-          Math.abs(projected.lat) <= 90 &&
-          Math.abs(projected.lon) <= 180;
-        if (valid) {
+      if (originRef.current) {
+        if (gnssIsLive && targetLatLonRef.current) {
+          // GPS IS LIVE:
+          // Directly track live GPS coordinates with smooth 10Hz interpolation!
+          // Alpha = 0.45 glides smoothly to the exact coordinate within 300ms without lag.
+          // Zero jitter, moves immediately as the user walks or drives!
           if (!smoothLatLonRef.current) {
-            smoothLatLonRef.current = projected;
+            smoothLatLonRef.current = targetLatLonRef.current;
           } else {
-            // Highly responsive spatial interpolation (alpha = 0.90) so pointer moves immediately with the user!
-            const alpha = gnssIsLive ? 0.90 : 0.80;
+            const alpha = 0.45;
             smoothLatLonRef.current = {
-              lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
-              lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
+              lat: smoothLatLonRef.current.lat + alpha * (targetLatLonRef.current.lat - smoothLatLonRef.current.lat),
+              lon: smoothLatLonRef.current.lon + alpha * (targetLatLonRef.current.lon - smoothLatLonRef.current.lon),
             };
           }
           setFusedLatLon(smoothLatLonRef.current);
-        } else if (smoothLatLonRef.current) {
-          // If projected coordinates ever drift out of bounds during a prolonged outage,
-          // hold last known good position so the pointer NEVER disappears from the map!
-          setFusedLatLon(smoothLatLonRef.current);
+        } else {
+          // GPS IS OFF (Dead Reckoning Mode):
+          // If stationary during outage, suppress drift
+          const isStationaryDeadReckon = !state.v || state.v < 0.25;
+          if (isStationaryDeadReckon && smoothLatLonRef.current) {
+            setFusedLatLon(smoothLatLonRef.current);
+            return;
+          }
+
+          const projected = localXYToLatLon(state.x, state.y, originRef.current.lat, originRef.current.lon);
+          // Defense in depth against out-of-bounds LatLng
+          const valid =
+            Number.isFinite(projected.lat) &&
+            Number.isFinite(projected.lon) &&
+            Math.abs(projected.lat) <= 90 &&
+            Math.abs(projected.lon) <= 180;
+          if (valid) {
+            if (!smoothLatLonRef.current) {
+              smoothLatLonRef.current = projected;
+            } else {
+              const alpha = 0.80;
+              smoothLatLonRef.current = {
+                lat: smoothLatLonRef.current.lat + alpha * (projected.lat - smoothLatLonRef.current.lat),
+                lon: smoothLatLonRef.current.lon + alpha * (projected.lon - smoothLatLonRef.current.lon),
+              };
+            }
+            setFusedLatLon(smoothLatLonRef.current);
+          } else if (smoothLatLonRef.current) {
+            // If projected coordinates ever drift out of bounds during a prolonged outage,
+            // hold last known good position so the pointer NEVER disappears from the map!
+            setFusedLatLon(smoothLatLonRef.current);
+          }
         }
       }
     }, UPDATE_INTERVAL_MS);
@@ -542,12 +573,11 @@ export function useDhruvaFusion(): DhruvaFusionState {
               longitude,
             );
             const dispSpeed = distM / dtSec;
-            // If Android speed is null or 0 while moving > 1.2m, use displacement speed
-            if (effectiveGpsSpeed === null || (effectiveGpsSpeed < 0.25 && dispSpeed > 0.4)) {
-              effectiveGpsSpeed = dispSpeed;
+            if (dispSpeed >= 0.25) {
+              effectiveGpsSpeed = Math.max(dispSpeed, effectiveGpsSpeed ?? 0);
             }
-            // Compute displacement track heading if moved > 1.2m
-            if (distM > 1.2) {
+            // Compute displacement track heading if moved > 0.8m
+            if (distM > 0.8) {
               const dispBearing = calculateBearing(
                 prevGpsFixRef.current.lat,
                 prevGpsFixRef.current.lon,
@@ -582,6 +612,9 @@ export function useDhruvaFusion(): DhruvaFusionState {
           );
           lastGpsLogRef.current = Date.now();
         }
+
+        // Live GPS target position for smooth 10Hz interpolation
+        targetLatLonRef.current = { lat: latitude, lon: longitude };
 
         // Establish stable local coordinate origin on first fix
         if (!originRef.current) {
