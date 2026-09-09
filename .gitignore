@@ -6,6 +6,8 @@ ml/.venv/
 ml/__pycache__/
 **/__pycache__/
 *.pyc
+ml/.coverage
+ml/.pytest_cache/
 
 # Node / React Native (app/) — app/ has its own .gitignore with the full
 # RN-specific list (node_modules, Android/iOS build dirs, etc.); this just
