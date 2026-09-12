@@ -269,34 +269,22 @@ export async function searchDestinations(query: string, userLat?: number, userLo
   return [];
 }
 
-function mockTrafficGeoJSON(coordinates: [number, number][]) {
-  const features = [];
-  let currentCongestion = 'fast';
-  let segmentCoords = [coordinates[0]];
-
-  for (let i = 1; i < coordinates.length; i++) {
-    segmentCoords.push(coordinates[i]);
-    
-    // Change traffic condition randomly to simulate real traffic patches
-    if (i % (Math.floor(Math.random() * 5) + 5) === 0 || i === coordinates.length - 1) {
-      features.push({
-        type: 'Feature',
-        properties: { congestion: currentCongestion },
-        geometry: { type: 'LineString', coordinates: [...segmentCoords] }
-      });
-      
-      const rand = Math.random();
-      if (rand > 0.85) currentCongestion = 'heavy';
-      else if (rand > 0.65) currentCongestion = 'moderate';
-      else currentCongestion = 'fast';
-
-      segmentCoords = [coordinates[i]]; // overlap point to prevent gaps
-    }
-  }
-
+// Route rendering supports a per-segment 'congestion' property (see the
+// route layers in App.tsx) for a future real traffic-data source. We don't
+// have one — OSRM's public demo server and offline routing carry no traffic
+// signal — so this deliberately returns the whole route as a single 'fast'
+// segment rather than fabricating heavy/moderate patches, which would show
+// the driver traffic conditions that were never actually measured.
+function routeGeoJSON(coordinates: [number, number][]) {
   return {
     type: 'FeatureCollection',
-    features,
+    features: [
+      {
+        type: 'Feature',
+        properties: { congestion: 'fast' },
+        geometry: { type: 'LineString', coordinates },
+      },
+    ],
   };
 }
 
@@ -322,7 +310,7 @@ export async function fetchRoute(
           distanceKm: Math.round((route.distance / 1000) * 10) / 10,
           durationMin: Math.max(1, Math.round(route.duration / 60)),
           coordinates,
-          geoJson: mockTrafficGeoJSON(coordinates),
+          geoJson: routeGeoJSON(coordinates),
         };
       }
     }
@@ -356,7 +344,7 @@ export async function fetchRoute(
     distanceKm: distKm,
     durationMin: Math.max(1, Math.round((distKm / 35) * 60)), // estimated at 35 km/h avg city speed
     coordinates,
-    geoJson: mockTrafficGeoJSON(coordinates),
+    geoJson: routeGeoJSON(coordinates),
   };
 }
 

@@ -15,6 +15,7 @@ import {
 import { GoogleMapsSearchBar } from './SearchBar';
 import { TRANSLATIONS } from '../i18n/translations';
 import { Destination } from './routing';
+import { ThemeProvider } from '../theme/ThemeContext';
 
 jest.mock('./routing', () => ({
   searchDestinations: jest.fn(),
@@ -58,14 +59,17 @@ function renderBar(props?: Partial<React.ComponentProps<typeof GoogleMapsSearchB
   let renderer: ReactTestRenderer.ReactTestRenderer;
   act(() => {
     renderer = ReactTestRenderer.create(
-      <GoogleMapsSearchBar
-        isGpsOff={false}
-        onSelectDestination={onSelectDestination}
-        userLat={12.9}
-        userLon={77.6}
-        t={t}
-        {...props}
-      />,
+      <ThemeProvider>
+        <GoogleMapsSearchBar
+          isGpsOff={false}
+          onSelectDestination={onSelectDestination}
+          userLat={12.9}
+          userLon={77.6}
+          t={t}
+          onMenuPress={jest.fn()}
+          {...props}
+        />
+      </ThemeProvider>,
     );
   });
   return { renderer: renderer!, onSelectDestination };
@@ -307,13 +311,16 @@ describe('GoogleMapsSearchBar', () => {
     // cancel the in-progress debounce timer — only the ref updates.
     act(() => {
       renderer.update(
-        <GoogleMapsSearchBar
-          isGpsOff={false}
-          onSelectDestination={jest.fn()}
-          userLat={99}
-          userLon={88}
-          t={t}
-        />,
+        <ThemeProvider>
+          <GoogleMapsSearchBar
+            isGpsOff={false}
+            onSelectDestination={jest.fn()}
+            userLat={99}
+            userLon={88}
+            t={t}
+            onMenuPress={jest.fn()}
+          />
+        </ThemeProvider>,
       );
     });
 

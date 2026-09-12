@@ -239,7 +239,9 @@ describe('fetchRoute', () => {
     expect(route.distanceKm).toBe(5);
     expect(route.durationMin).toBe(10);
     expect(route.coordinates).toEqual([[BASE_LON, BASE_LAT], [dest.lon, dest.lat]]);
-    expect(route.geoJson.geometry.type).toBe('LineString');
+    expect(route.geoJson.type).toBe('FeatureCollection');
+    expect(route.geoJson.features[0].geometry.type).toBe('LineString');
+    expect(route.geoJson.features[0].geometry.coordinates).toEqual(route.coordinates);
   });
 
   test('falls back to an interpolated route when OSRM returns no routes', async () => {

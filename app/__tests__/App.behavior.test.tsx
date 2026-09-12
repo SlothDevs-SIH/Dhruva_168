@@ -132,21 +132,30 @@ import { fetchRoute, snapToRoute, snapToNearestRoad } from '../src/navigation/ro
 jest.mock('../src/navigation/SearchBar', () => ({
   GoogleMapsSearchBar: (props: any) => {
     const ReactActual = require('react');
-    const { TouchableOpacity: TO, Text: T } = require('react-native');
+    const { View: V, TouchableOpacity: TO, Text: T } = require('react-native');
     return ReactActual.createElement(
-      TO,
-      {
-        testID: 'mock-search-bar',
-        onPress: () =>
-          props.onSelectDestination({
-            id: 'dest-1',
-            name: 'Test Destination',
-            address: '123 Test St',
-            lat: 1,
-            lon: 1,
-          }),
-      },
-      ReactActual.createElement(T, null, 'search'),
+      V,
+      null,
+      ReactActual.createElement(
+        TO,
+        {
+          testID: 'mock-search-bar',
+          onPress: () =>
+            props.onSelectDestination({
+              id: 'dest-1',
+              name: 'Test Destination',
+              address: '123 Test St',
+              lat: 1,
+              lon: 1,
+            }),
+        },
+        ReactActual.createElement(T, null, 'search'),
+      ),
+      ReactActual.createElement(
+        TO,
+        { testID: 'mock-menu-button', onPress: () => props.onMenuPress() },
+        ReactActual.createElement(T, null, '☰'),
+      ),
     );
   },
 }));
@@ -250,7 +259,14 @@ describe('App language selector', () => {
     let modal = root.root.findByType(LanguageSelectorModal);
     expect(modal.props.visible).toBe(false);
 
-    const langButtons = findAllTouchables(root.root).filter(t => touchableTextIncludes(t, '🌐'));
+    // The language switcher now lives inside the side menu (opened via the
+    // search bar's hamburger button), not as a standalone top-bar button.
+    const menuButtons = findAllTouchables(root.root).filter(t => touchableTextIncludes(t, '☰'));
+    await act(async () => {
+      menuButtons[0].props.onPress();
+    });
+
+    const langButtons = findAllTouchables(root.root).filter(t => touchableTextIncludes(t, 'EN'));
     await act(async () => {
       langButtons[0].props.onPress();
     });

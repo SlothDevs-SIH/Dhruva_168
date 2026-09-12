@@ -320,7 +320,7 @@ const DirectionalPointer = React.memo(function DirectionalPointerView({
   const styles = React.useMemo(() => createStyles(colors), [colors]);
 
   const effectiveRotation =
-    headingDeg != null ? (headingDeg - mapBearing + 180 + 360) % 360 : 0;
+    headingDeg != null ? (headingDeg - mapBearing + 360) % 360 : 0;
   const rotationStr = `${Math.round(effectiveRotation)}deg`;
   const pulse = usePulseAnimation();
   const pulseScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1.9] });
@@ -673,7 +673,7 @@ function AppContent() {
         key={`map-${isDarkMode ? 'dark' : 'light'}-${mapViewMode}`}
         ref={mapRef}
         style={styles.map}
-        mapStyle={mapViewMode === 'default' ? (isDarkMode ? DARK_MAP_STYLE_URL : MAP_STYLE_URL) : (isDarkMode ? DARK_MAP_STYLE_URL : MAP_STYLE_URL)} // Base style remains, we overlay raster for sat/terrain
+        mapStyle={isDarkMode ? DARK_MAP_STYLE_URL : MAP_STYLE_URL} // Base style stays the same across view modes — satellite/terrain are overlaid as raster layers below, not a different base style
         // `compass`, not `compassEnabled` — the latter isn't a prop on this
         // version of @maplibre/maplibre-react-native's Map, and using it
         // broke the typecheck and the Jest render outright.

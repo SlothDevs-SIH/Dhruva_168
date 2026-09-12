@@ -477,18 +477,30 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
       }
 
-      // Apply a stationary zero-velocity update before prediction. If this
-      // happens after predict(), one stale nonzero velocity can still move
-      // the position for a tick when the phone is only being rotated.
+      // Apply a stationary zero-velocity update before prediction, using the
+      // same stationarity determination the branches below already use for
+      // their own measurement update. Doing this before predict() (not
+      // after) means predict() itself propagates an already-corrected
+      // ~zero velocity, so a stale nonzero velocity can't move the position
+      // for one tick when the phone is only being rotated in place.
+      //
+      // The branches below reuse isStationaryNow rather than recomputing
+      // their own stationary check and skip their own updateVelocityObservation
+      // call whenever it's true — applying the identical zero-velocity
+      // measurement a second time in the same tick would double-count the
+      // same observation and over-shrink the filter's covariance, the same
+      // failure class as the 2026-09-07 covariance-collapse crash (see
+      // unscentedKalmanFilter.ts's predict() comment and selfTest.ts
+      // scenario 4).
       const modelIndicatesStationary = model ? model.isLikelyStationary() : true;
       const currentSpeedMsForZupt = latestGpsSpeedMs.current ?? 0;
       const gpsSpeedIsTrustworthyForZupt = hasSeenRealGpsSpeedRef.current;
-      const stationaryBeforePredict = gnssIsLive
+      const isStationaryNow = gnssIsLive
         ? gpsSpeedIsTrustworthyForZupt
           ? currentSpeedMsForZupt < 0.25
           : modelIndicatesStationary
         : modelIndicatesStationary;
-      if (stationaryBeforePredict) {
+      if (isStationaryNow) {
         fusionFilterRef.current!.updateVelocityObservation(0, gnssIsLive ? 0.3 : 1.0);
       }
       fusionFilterRef.current!.predict(headingRad, dt);
@@ -513,19 +525,18 @@ export function useDhruvaFusion(): DhruvaFusionState {
         // ZUPT gate the dead-reckoning branch below already uses whenever
         // GPS speed itself isn't yet trustworthy, instead of assuming
         // motion by default.
-        const isStationary = gpsSpeedIsTrustworthy
-          ? currentSpeedMs < 0.25
-          : modelIndicatesStationary;
+        const isStationary = isStationaryNow;
         const modelFallbackMs = model ? (model.predictVelocityMs() ?? 0) : 0;
         const effectiveSpeedMs = isStationary
           ? 0
           : (gpsSpeedIsTrustworthy ? currentSpeedMs : Math.max(currentSpeedMs, modelFallbackMs));
         setModelStatus(isStationary ? 'stationary (0 km/h)' : `GPS live (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
         setModelVelocityKmh(effectiveSpeedMs * 3.6);
-        fusionFilterRef.current!.updateVelocityObservation(
-          effectiveSpeedMs,
-          isStationary ? 0.3 : 0.8,
-        );
+        // The zero-velocity case was already applied above, before predict() —
+        // only the non-stationary observation still needs to happen here.
+        if (!isStationary) {
+          fusionFilterRef.current!.updateVelocityObservation(effectiveSpeedMs, 0.8);
+        }
       } else {
         // Dead Reckoning Mode (GPS is OFF)
         if (model) {
@@ -580,13 +591,16 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
           setModelStatus(isStationary ? 'dead-reckoning stationary' : `dead-reckoning (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
           setModelVelocityKmh(effectiveSpeedMs * 3.6);
-          fusionFilterRef.current!.updateVelocityObservation(
-            effectiveSpeedMs,
-            isStationary ? 1.0 : SPEED_MODEL_MEASUREMENT_NOISE,
-          );
-        } else {
-          fusionFilterRef.current!.updateVelocityObservation(0, 2.0);
+          // Stationary case already applied above, before predict() (same
+          // isStationaryNow value, same 1.0 noise) — only the moving case
+          // still needs to happen here.
+          if (!isStationary) {
+            fusionFilterRef.current!.updateVelocityObservation(effectiveSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE);
+          }
         }
+        // No model at all: modelIndicatesStationary defaults to true above,
+        // so the pre-predict zero-velocity update already covers this case
+        // — nothing left to do here.
       }
 
       const state = fusionFilterRef.current!.getState();
