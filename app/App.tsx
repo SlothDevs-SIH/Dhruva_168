@@ -66,6 +66,7 @@ import {
   GeoJSONSource,
   Layer,
   Marker,
+  RasterSource,
 } from '@maplibre/maplibre-react-native';
 import {
   useDhruvaFusion,
@@ -80,27 +81,12 @@ import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
 import type { TranslationStrings } from './src/i18n/translations';
 import { GoogleMapsSearchBar } from './src/navigation/SearchBar';
 import { Destination, RouteData, fetchRoute, snapToRoute, snapToNearestRoad } from './src/navigation/routing';
+import { ThemeProvider, useTheme, ThemeColors } from './src/theme/ThemeContext';
+import { SideMenu } from './src/navigation/SideMenu';
 
 // A small shared design system instead of colors/radii repeated ad hoc
 // throughout styles — one place to keep the driver UI visually coherent.
-const COLORS = {
-  accent: '#1976D2',
-  accentDeep: '#0F5FB8',
-  accentSoft: 'rgba(25, 118, 210, 0.14)',
-  ink: '#0F172A',
-  inkSoft: '#1E293B',
-  slate: '#475569',
-  slateSoft: '#64748B',
-  slateFaint: '#94A3B8',
-  border: '#E2E8F0',
-  surface: '#FFFFFF',
-  surfaceMuted: '#F1F5F9',
-  canvas: '#E8EAED',
-  success: '#22A559',
-  warn: '#F59E0B',
-  danger: '#DC2626',
-  hudBg: 'rgba(12, 18, 32, 0.94)',
-};
+// Removed static COLORS. Theme Context handles colors.
 const RADIUS = { sm: 8, md: 12, lg: 16, pill: 999 };
 
 if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
@@ -131,6 +117,7 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 // entirely. Confirmed OpenFreeMap's glyphs are hosted at
 // tiles.openfreemap.org, not demotiles.maplibre.org.
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const DARK_MAP_STYLE_URL = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
 // Non-casing, non-rail line layers from the OpenFreeMap Liberty style's
 // "transportation" source layer (checked directly against the style JSON at
@@ -194,6 +181,9 @@ const SensorHud = React.memo(function SensorHudView({
   modelVelocityKmh: number | null;
   t: TranslationStrings;
 }) {
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => createStyles(colors), [colors]);
+
   return (
     <View style={styles.hud} pointerEvents="box-none">
       <Text style={styles.hudTitle}>{t.diagnosticsTitle}</Text>
@@ -230,6 +220,8 @@ const SensorHud = React.memo(function SensorHudView({
 });
 
 function HudRow({ label, v }: { label: string; v: Vector3 | null }) {
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => createStyles(colors), [colors]);
   return (
     <Text style={styles.hudLine}>
       {label}: {v ? `${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)}` : '—'}
@@ -263,6 +255,9 @@ function OfflinePackButton({
   const center = fusedLatLon ?? (gps ? { lat: gps.lat, lon: gps.lon } : null);
   const isDownloading = state.phase === 'downloading';
   const isError = state.phase === 'error';
+
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => createStyles(colors), [colors]);
 
   return (
     <TouchableOpacity
@@ -321,8 +316,11 @@ const DirectionalPointer = React.memo(function DirectionalPointerView({
   // Arrow shows real-world heading relative to the rendered map:
   // (headingDeg - mapBearing) keeps the arrow locked to true world direction (stationary on the map)
   // regardless of how the user spins or rotates the map with two fingers.
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => createStyles(colors), [colors]);
+
   const effectiveRotation =
-    headingDeg != null ? (headingDeg - mapBearing + 360) % 360 : 0;
+    headingDeg != null ? (headingDeg - mapBearing + 180 + 360) % 360 : 0;
   const rotationStr = `${Math.round(effectiveRotation)}deg`;
   const pulse = usePulseAnimation();
   const pulseScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1.9] });
@@ -364,8 +362,6 @@ const DriverTopCard = React.memo(function DriverTopCardView({
   uncertaintyM,
   onToggleDiagnostics,
   showDiagnostics,
-  onOpenLanguage,
-  currentLangCode,
   t,
   cardinalDirection,
 }: {
@@ -379,11 +375,12 @@ const DriverTopCard = React.memo(function DriverTopCardView({
   uncertaintyM: number | null;
   onToggleDiagnostics: () => void;
   showDiagnostics: boolean;
-  onOpenLanguage: () => void;
-  currentLangCode: string;
   t: TranslationStrings;
   cardinalDirection: (deg: number | null) => string;
 }) {
+  const { colors } = useTheme();
+  const styles = React.useMemo(() => createStyles(colors), [colors]);
+
   return (
     <View style={styles.driverCard}>
       <View style={styles.driverCardRow}>
@@ -401,7 +398,7 @@ const DriverTopCard = React.memo(function DriverTopCardView({
             <View
               style={[
                 styles.statusIndicatorDot,
-                { backgroundColor: isStationary ? COLORS.warn : COLORS.success },
+                { backgroundColor: isStationary ? colors.warn : colors.success },
               ]}
             />
             <Text style={styles.statusBadgeText}>
@@ -426,16 +423,8 @@ const DriverTopCard = React.memo(function DriverTopCardView({
           )}
         </View>
 
-        {/* Action Buttons (Language & Diagnostics) */}
+        {/* Removed Language Switcher from here */}
         <View style={styles.topActionsCol}>
-          <TouchableOpacity
-            style={styles.langToggleBtn}
-            onPress={onOpenLanguage}
-            activeOpacity={0.7}
-          >
-            <Text style={styles.langToggleText}>🌐 {currentLangCode.toUpperCase()}</Text>
-          </TouchableOpacity>
-
           <TouchableOpacity
             style={[styles.diagToggleBtn, showDiagnostics && styles.diagToggleBtnActive]}
             onPress={onToggleDiagnostics}
@@ -456,6 +445,11 @@ function AppContent() {
   const insets = useSafeAreaInsets();
   const { t, cardinalDirection, language } = useLanguage();
   const [showLanguageModal, setShowLanguageModal] = React.useState(false);
+  const [isMenuOpen, setIsMenuOpen] = React.useState(false);
+  const [isManualLocationMode, setIsManualLocationMode] = React.useState(false);
+
+  const { colors, mapViewMode, isDarkMode } = useTheme();
+  const styles = React.useMemo(() => createStyles(colors), [colors]);
 
   const state = useDhruvaFusion();
   // isInertialOnly is derived in the hook rather than here — it has to
@@ -544,7 +538,7 @@ function AppContent() {
           zoom: 16,
           duration: 800,
         });
-      } catch {}
+      } catch { }
     }
   };
 
@@ -676,9 +670,10 @@ function AppContent() {
   return (
     <View style={styles.container}>
       <MapLibreMap
+        key={`map-${isDarkMode ? 'dark' : 'light'}-${mapViewMode}`}
         ref={mapRef}
         style={styles.map}
-        mapStyle={MAP_STYLE_URL}
+        mapStyle={mapViewMode === 'default' ? (isDarkMode ? DARK_MAP_STYLE_URL : MAP_STYLE_URL) : (isDarkMode ? DARK_MAP_STYLE_URL : MAP_STYLE_URL)} // Base style remains, we overlay raster for sat/terrain
         // `compass`, not `compassEnabled` — the latter isn't a prop on this
         // version of @maplibre/maplibre-react-native's Map, and using it
         // broke the typecheck and the Jest render outright.
@@ -689,11 +684,11 @@ function AppContent() {
         }}
         onTouchStart={() => setIsFollowingUser(false)}
         onPress={event => {
-          // Manual location fallback: only actionable while GPS has never
-          // produced a fix and the timeout prompt is showing (see
-          // gpsNeverFixedTimeout's doc comment in useDhruvaFusion.ts) —
-          // an ordinary map tap otherwise does nothing here.
-          if (gpsNeverFixedTimeout && !fusedLatLon) {
+          if (isManualLocationMode) {
+            const [lon, lat] = event.nativeEvent.lngLat;
+            setManualOrigin(lat, lon);
+            setIsManualLocationMode(false);
+          } else if (gpsNeverFixedTimeout && !fusedLatLon) {
             const [lon, lat] = event.nativeEvent.lngLat;
             setManualOrigin(lat, lon);
           }
@@ -723,6 +718,18 @@ function AppContent() {
           zoom={isFollowingUser && displayLatLon ? DEFAULT_ZOOM : undefined}
           duration={0}
         />
+
+        {mapViewMode === 'satellite' && (
+          <RasterSource id="satellite-source" tiles={['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}']}>
+            <Layer id="satellite-layer" type="raster" style={{ rasterOpacity: 1 }} />
+          </RasterSource>
+        )}
+        {mapViewMode === 'terrain' && (
+          <RasterSource id="terrain-source" tiles={['https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}']}>
+            <Layer id="terrain-layer" type="raster" style={{ rasterOpacity: 1 }} />
+          </RasterSource>
+        )}
+
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
             <Layer
@@ -730,7 +737,7 @@ function AppContent() {
               type="fill"
               source="dhruvaConfidenceSource"
               paint={{
-                'fill-color': isInertialOnly ? COLORS.warn : COLORS.accent,
+                'fill-color': isInertialOnly ? colors.warn : colors.accent,
                 'fill-opacity': isInertialOnly ? 0.18 : 0.13,
               }}
             />
@@ -739,14 +746,14 @@ function AppContent() {
               type="line"
               source="dhruvaConfidenceSource"
               paint={{
-                'line-color': isInertialOnly ? COLORS.warn : COLORS.accent,
+                'line-color': isInertialOnly ? colors.warn : colors.accent,
                 'line-width': isInertialOnly ? 2 : 1.5,
                 'line-opacity': isInertialOnly ? 0.8 : 0.55,
               }}
             />
           </GeoJSONSource>
         )}
-        {/* Active Navigation Route (Google Maps style polyline) */}
+        {/* Active Navigation Route (Google Maps style polyline with Traffic) */}
         {activeRoute && (
           <GeoJSONSource id="dhruvaRouteSource" data={activeRoute.geoJson}>
             <Layer
@@ -755,7 +762,14 @@ function AppContent() {
               source="dhruvaRouteSource"
               layout={{ 'line-cap': 'round', 'line-join': 'round' }}
               paint={{
-                'line-color': '#185ABC',
+                'line-color': [
+                  'match',
+                  ['get', 'congestion'],
+                  'fast', '#185ABC', // Blue casing
+                  'moderate', '#B45309', // Dark orange casing
+                  'heavy', '#991B1B', // Dark red casing
+                  '#185ABC'
+                ],
                 'line-width': 8,
                 'line-opacity': 0.85,
               }}
@@ -766,7 +780,14 @@ function AppContent() {
               source="dhruvaRouteSource"
               layout={{ 'line-cap': 'round', 'line-join': 'round' }}
               paint={{
-                'line-color': '#4285F4',
+                'line-color': [
+                  'match',
+                  ['get', 'congestion'],
+                  'fast', '#4285F4', // Blue fill
+                  'moderate', '#F59E0B', // Orange fill
+                  'heavy', '#EF4444', // Red fill
+                  '#4285F4'
+                ],
                 'line-width': 5,
                 'line-opacity': 1.0,
               }}
@@ -821,6 +842,7 @@ function AppContent() {
           userLat={fusedLatLon?.lat}
           userLon={fusedLatLon?.lon}
           t={t}
+          onMenuPress={() => setIsMenuOpen(true)}
         />
 
         <DriverTopCard
@@ -834,11 +856,27 @@ function AppContent() {
           uncertaintyM={uncertaintyM}
           onToggleDiagnostics={toggleDiagnostics}
           showDiagnostics={showDiagnostics}
-          onOpenLanguage={() => setShowLanguageModal(true)}
-          currentLangCode={language}
           t={t}
           cardinalDirection={cardinalDirection}
         />
+
+        {/* Manual Location Mode Prompt */}
+        {isManualLocationMode && (
+          <View style={styles.noGpsPromptContainer}>
+            <View style={styles.noGpsPromptCard}>
+              <Text style={styles.noGpsPromptTitle}>Tap Map to Set Location</Text>
+              <Text style={styles.noGpsPromptBody}>
+                Tap anywhere on the map to manually set your starting position for Dead Reckoning.
+              </Text>
+              <TouchableOpacity
+                style={[styles.exitRouteButton, { marginTop: 12 }]}
+                onPress={() => setIsManualLocationMode(false)}
+              >
+                <Text style={styles.exitRouteButtonText}>Cancel</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
 
         {/* Active Route Summary Card */}
         {activeRoute && (
@@ -889,10 +927,21 @@ function AppContent() {
         </View>
       </View>
 
-      {/* Driver-friendly Regional Language Switcher Modal */}
       <LanguageSelectorModal
         visible={showLanguageModal}
         onClose={() => setShowLanguageModal(false)}
+      />
+
+      <SideMenu
+        isOpen={isMenuOpen}
+        onClose={() => setIsMenuOpen(false)}
+        onOpenLanguage={() => setShowLanguageModal(true)}
+        currentLangCode={language}
+        gpsAvailable={!!gps}
+        onSetLocationManual={() => {
+          setIsManualLocationMode(true);
+          setIsMenuOpen(false);
+        }}
       />
     </View>
   );
@@ -903,14 +952,16 @@ function App() {
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
       <LanguageProvider>
-        <AppContent />
+        <ThemeProvider>
+          <AppContent />
+        </ThemeProvider>
       </LanguageProvider>
     </SafeAreaProvider>
   );
 }
 
-const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.canvas },
+const createStyles = (colors: ThemeColors) => StyleSheet.create({
+  container: { flex: 1, backgroundColor: colors.canvas },
   map: { flex: 1 },
 
   /* Google Maps style navigation marker */
@@ -943,15 +994,15 @@ const styles = StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: COLORS.accent,
+    backgroundColor: colors.accent,
   },
   positionBadge: {
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
     borderWidth: 2,
-    borderColor: COLORS.accent,
+    borderColor: colors.accent,
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#000',
@@ -974,7 +1025,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 10,
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
-    borderBottomColor: COLORS.accent,
+    borderBottomColor: colors.accent,
     marginTop: -2,
   },
 
@@ -985,7 +1036,7 @@ const styles = StyleSheet.create({
     right: 12,
   },
   driverCard: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
     borderRadius: RADIUS.lg,
     padding: 14,
     shadowColor: '#0B1220',
@@ -1000,7 +1051,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   speedBox: {
-    backgroundColor: COLORS.inkSoft,
+    backgroundColor: colors.inkSoft,
     borderRadius: RADIUS.md,
     paddingVertical: 8,
     paddingHorizontal: 14,
@@ -1009,14 +1060,14 @@ const styles = StyleSheet.create({
     minWidth: 74,
   },
   speedNumber: {
-    color: COLORS.surface,
+    color: colors.surface,
     fontSize: 26,
     fontWeight: '800',
     lineHeight: 30,
     letterSpacing: -0.5,
   },
   speedUnit: {
-    color: COLORS.slateFaint,
+    color: colors.slateFaint,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.6,
@@ -1041,28 +1092,28 @@ const styles = StyleSheet.create({
   statusBadgeText: {
     fontSize: 15,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: colors.ink,
     letterSpacing: -0.2,
   },
   headingText: {
     fontSize: 12.5,
     fontWeight: '600',
-    color: COLORS.slate,
+    color: colors.slate,
     marginBottom: 2,
   },
   calibratedTag: {
     fontSize: 11,
     fontWeight: '700',
-    color: COLORS.accent,
+    color: colors.accent,
   },
   gpsAccuracyText: {
     fontSize: 11,
-    color: COLORS.slateSoft,
+    color: colors.slateSoft,
     fontWeight: '500',
   },
   inertialOnlyText: {
     fontSize: 11,
-    color: COLORS.warn,
+    color: colors.warn,
     fontWeight: '800',
     letterSpacing: 0.3,
   },
@@ -1092,40 +1143,40 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 10,
     borderRadius: RADIUS.sm,
-    backgroundColor: COLORS.surfaceMuted,
+    backgroundColor: colors.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
     minWidth: 54,
   },
   diagToggleBtnActive: {
-    backgroundColor: COLORS.accentSoft,
+    backgroundColor: colors.accentSoft,
   },
   diagToggleIcon: {
     fontSize: 17,
-    color: COLORS.slate,
+    color: colors.slate,
   },
   diagToggleIconActive: {
-    color: COLORS.accentDeep,
+    color: colors.accentDeep,
   },
   diagToggleText: {
     fontSize: 10,
     fontWeight: '700',
-    color: COLORS.slate,
+    color: colors.slate,
     marginTop: 1,
   },
   diagToggleTextActive: {
-    color: COLORS.accentDeep,
+    color: colors.accentDeep,
   },
 
   /* Collapsible telemetry HUD */
   hud: {
     marginTop: 10,
-    backgroundColor: COLORS.hudBg,
+    backgroundColor: colors.hudBg,
     borderRadius: RADIUS.md,
     padding: 14,
   },
   hudTitle: {
-    color: COLORS.surface,
+    color: colors.surface,
     fontWeight: '700',
     marginBottom: 8,
     fontSize: 11,
@@ -1159,14 +1210,14 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.12)',
   },
   hudBtnAccent: {
-    backgroundColor: COLORS.accent,
-    borderColor: COLORS.accent,
+    backgroundColor: colors.accent,
+    borderColor: colors.accent,
   },
   hudBtnMuted: {
     backgroundColor: 'rgba(255,255,255,0.04)',
   },
   hudBtnText: {
-    color: COLORS.surface,
+    color: colors.surface,
     fontSize: 11,
     fontWeight: '700',
   },
@@ -1186,7 +1237,7 @@ const styles = StyleSheet.create({
     marginRight: 10,
   },
   offlineButton: {
-    backgroundColor: COLORS.accent,
+    backgroundColor: colors.accent,
     borderRadius: RADIUS.lg,
     paddingVertical: 14,
     paddingHorizontal: 18,
@@ -1199,13 +1250,13 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   offlineButtonComplete: {
-    backgroundColor: COLORS.success,
+    backgroundColor: colors.success,
   },
   offlineButtonError: {
-    backgroundColor: COLORS.danger,
+    backgroundColor: colors.danger,
   },
   offlineButtonText: {
-    color: COLORS.surface,
+    color: colors.surface,
     fontWeight: '700',
     fontSize: 14,
     textAlign: 'center',
@@ -1221,13 +1272,13 @@ const styles = StyleSheet.create({
   offlineProgressFill: {
     height: '100%',
     borderRadius: 2,
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
   },
   recenterFab: {
     width: 54,
     height: 54,
     borderRadius: RADIUS.pill,
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#0B1220',
@@ -1236,19 +1287,19 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 7,
     borderWidth: 1,
-    borderColor: COLORS.border,
+    borderColor: colors.border,
   },
   recenterFabActive: {
-    backgroundColor: COLORS.accentSoft,
-    borderColor: COLORS.accent,
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accent,
   },
   recenterIcon: {
     fontSize: 24,
-    color: COLORS.slate,
+    color: colors.slate,
     fontWeight: '600',
   },
   recenterIconActive: {
-    color: COLORS.accentDeep,
+    color: colors.accentDeep,
   },
 
   /* Active navigation route card */
@@ -1260,13 +1311,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   noGpsPromptCard: {
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
     borderRadius: RADIUS.lg,
     paddingVertical: 16,
     paddingHorizontal: 20,
     alignItems: 'center',
     borderWidth: 1.5,
-    borderColor: COLORS.warn,
+    borderColor: colors.warn,
     shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.2,
@@ -1276,17 +1327,17 @@ const styles = StyleSheet.create({
   noGpsPromptTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: COLORS.warn,
+    color: colors.warn,
     marginBottom: 4,
   },
   noGpsPromptBody: {
     fontSize: 13,
-    color: COLORS.slate,
+    color: colors.slate,
     textAlign: 'center',
   },
   activeRouteCard: {
     marginTop: 8,
-    backgroundColor: COLORS.surface,
+    backgroundColor: colors.surface,
     borderRadius: RADIUS.lg,
     paddingVertical: 10,
     paddingHorizontal: 14,
@@ -1314,7 +1365,7 @@ const styles = StyleSheet.create({
   activeRouteTag: {
     fontSize: 10,
     fontWeight: '700',
-    color: COLORS.accentDeep,
+    color: colors.accentDeep,
     letterSpacing: 0.4,
     textTransform: 'uppercase',
   },
@@ -1334,12 +1385,12 @@ const styles = StyleSheet.create({
   activeRouteDestName: {
     fontSize: 14,
     fontWeight: '700',
-    color: COLORS.ink,
+    color: colors.ink,
   },
   activeRouteMetrics: {
     fontSize: 12,
     fontWeight: '600',
-    color: COLORS.success,
+    color: colors.success,
     marginTop: 1,
   },
   exitRouteButton: {
