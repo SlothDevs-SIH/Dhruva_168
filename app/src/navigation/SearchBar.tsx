@@ -10,7 +10,9 @@ import {
   Keyboard,
 } from 'react-native';
 import { Destination, searchDestinations } from './routing';
+import { BlurView } from '@react-native-community/blur';
 import { TranslationStrings } from '../i18n/translations';
+import { useTheme } from '../theme/ThemeContext';
 
 interface SearchBarProps {
   isGpsOff: boolean;
@@ -18,6 +20,7 @@ interface SearchBarProps {
   userLat?: number;
   userLon?: number;
   t: TranslationStrings;
+  onMenuPress: () => void;
 }
 
 export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
@@ -26,7 +29,9 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
   userLat,
   userLon,
   t,
+  onMenuPress,
 }) => {
+  const { colors, isDarkMode } = useTheme();
   const [isOpen, setIsOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Destination[]>([]);
@@ -87,39 +92,105 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
     onSelectDestination(dest);
   };
 
+  const dynamicStyles = {
+    barWrapper: {
+      backgroundColor: 'rgba(255, 255, 255, 0.1)', // Literal glass transparent base
+      borderColor: colors.glassBorder,
+      borderWidth: 1,
+      overflow: 'hidden' as 'hidden', // Contain the blur view
+    },
+    barDisabled: {
+      backgroundColor: colors.surfaceMuted,
+      borderColor: colors.border,
+      opacity: 0.9,
+    },
+    placeholderText: {
+      color: colors.ink,
+    },
+    modalOverlay: {
+      backgroundColor: 'rgba(0,0,0,0.6)',
+    },
+    modalCard: {
+      backgroundColor: colors.surface,
+    },
+    modalInputRow: {
+      borderBottomColor: colors.border,
+    },
+    backArrow: {
+      color: colors.ink,
+    },
+    modalTextInput: {
+      color: colors.ink,
+    },
+    resultItem: {
+      borderBottomColor: colors.border,
+    },
+    pinCircle: {
+      backgroundColor: colors.surfaceMuted,
+    },
+    resultName: {
+      color: colors.ink,
+    },
+    resultAddress: {
+      color: colors.slate,
+    },
+    emptyText: {
+      color: colors.slateSoft,
+    },
+  };
+
   return (
     <View style={styles.container}>
       {/* Google Maps Style Floating Search Bar */}
-      <TouchableOpacity
-        style={[
-          styles.barWrapper,
-          isGpsOff && styles.barDisabled,
-        ]}
-        activeOpacity={isGpsOff ? 1 : 0.85}
-        onPress={() => {
-          if (!isGpsOff) {
-            setIsOpen(true);
-          }
-        }}
-      >
-        <View style={styles.searchIconSlot}>
-          <Text style={styles.searchIcon}>{isGpsOff ? '🔒' : '🔍'}</Text>
-        </View>
+      <View style={styles.row}>
+        {/* Hamburger Menu Icon */}
+        <TouchableOpacity
+          onPress={onMenuPress}
+          style={styles.menuIconSlot}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+        >
+          <Text style={[styles.menuIcon, { color: colors.ink }]}>☰</Text>
+        </TouchableOpacity>
 
-        <View style={styles.inputPreview}>
-          <Text
-            style={[
-              styles.placeholderText,
-              isGpsOff && styles.placeholderDisabled,
-            ]}
-            numberOfLines={1}
-          >
-            {isGpsOff
-              ? t.searchDisabledOffline || 'Search disabled (GPS off)'
-              : t.searchDestination || 'Search destination…'}
-          </Text>
-        </View>
-      </TouchableOpacity>
+        <TouchableOpacity
+          style={[
+            styles.barWrapper,
+            dynamicStyles.barWrapper,
+            isGpsOff && dynamicStyles.barDisabled,
+          ]}
+          activeOpacity={isGpsOff ? 1 : 0.85}
+          onPress={() => {
+            if (!isGpsOff) {
+              setIsOpen(true);
+            }
+          }}
+        >
+          <BlurView
+            style={StyleSheet.absoluteFill}
+            blurType={isDarkMode ? 'dark' : 'light'}
+            blurAmount={15}
+            reducedTransparencyFallbackColor={colors.glassBg}
+          />
+          <View style={styles.searchIconSlot}>
+            <Text style={styles.searchIcon}>{isGpsOff ? '🔒' : '🔍'}</Text>
+          </View>
+
+          <View style={styles.inputPreview}>
+            <Text
+              style={[
+                styles.placeholderText,
+                dynamicStyles.placeholderText,
+                isGpsOff && styles.placeholderDisabled,
+              ]}
+              numberOfLines={1}
+            >
+              {isGpsOff
+                ? t.searchDisabledOffline || 'Search disabled (GPS off)'
+                : t.searchDestination || 'Search destination…'}
+            </Text>
+          </View>
+        </TouchableOpacity>
+      </View>
 
       {/* Search & Suggestions Modal */}
       <Modal
@@ -128,10 +199,10 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
         transparent
         onRequestClose={() => setIsOpen(false)}
       >
-        <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+        <View style={[styles.modalOverlay, dynamicStyles.modalOverlay]}>
+          <View style={[styles.modalCard, dynamicStyles.modalCard]}>
             {/* Modal Search Input Header */}
-            <View style={styles.modalInputRow}>
+            <View style={[styles.modalInputRow, dynamicStyles.modalInputRow]}>
               <TouchableOpacity
                 onPress={() => {
                   Keyboard.dismiss();
@@ -139,13 +210,13 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
                 }}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               >
-                <Text style={styles.backArrow}>←</Text>
+                <Text style={[styles.backArrow, dynamicStyles.backArrow]}>←</Text>
               </TouchableOpacity>
 
               <TextInput
-                style={styles.modalTextInput}
+                style={[styles.modalTextInput, dynamicStyles.modalTextInput]}
                 placeholder={t.searchDestination || 'Search destination…'}
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.slateFaint}
                 value={query}
                 onChangeText={setQuery}
                 autoFocus
@@ -174,18 +245,18 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
               }
               renderItem={({ item }) => (
                 <TouchableOpacity
-                  style={styles.resultItem}
+                  style={[styles.resultItem, dynamicStyles.resultItem]}
                   onPress={() => handleSelect(item)}
                   activeOpacity={0.7}
                 >
-                  <View style={styles.pinCircle}>
+                  <View style={[styles.pinCircle, dynamicStyles.pinCircle]}>
                     <Text style={styles.pinIcon}>📍</Text>
                   </View>
                   <View style={styles.resultTextCol}>
-                    <Text style={styles.resultName} numberOfLines={1}>
+                    <Text style={[styles.resultName, dynamicStyles.resultName]} numberOfLines={1}>
                       {item.name}
                     </Text>
-                    <Text style={styles.resultAddress} numberOfLines={1}>
+                    <Text style={[styles.resultAddress, dynamicStyles.resultAddress]} numberOfLines={1}>
                       {item.address}
                     </Text>
                   </View>
@@ -193,7 +264,7 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
               )}
               ListEmptyComponent={
                 <View style={styles.emptyBox}>
-                  <Text style={styles.emptyText}>
+                  <Text style={[styles.emptyText, dynamicStyles.emptyText]}>
                     {loading
                       ? (t.searching || 'Searching…')
                       : (t.noDestinationsFound || 'No destinations found')}
@@ -214,10 +285,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     marginBottom: 8,
   },
-  barWrapper: {
+  row: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#FFFFFF',
+  },
+  menuIconSlot: {
+    marginRight: 12,
+    padding: 8,
+    borderRadius: 8,
+    backgroundColor: 'rgba(128,128,128,0.1)',
+  },
+  menuIcon: {
+    fontSize: 22,
+    fontWeight: 'bold',
+  },
+  barWrapper: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
     borderRadius: 24,
     height: 48,
     paddingHorizontal: 14,
@@ -226,14 +311,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.18,
     shadowRadius: 6,
     elevation: 6,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
   },
-  barDisabled: {
-    backgroundColor: '#F1F5F9',
-    borderColor: '#CBD5E1',
-    opacity: 0.9,
-  },
+  barDisabled: {},
   searchIconSlot: {
     marginRight: 10,
   },

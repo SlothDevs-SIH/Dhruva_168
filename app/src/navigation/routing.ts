@@ -269,6 +269,37 @@ export async function searchDestinations(query: string, userLat?: number, userLo
   return [];
 }
 
+function mockTrafficGeoJSON(coordinates: [number, number][]) {
+  const features = [];
+  let currentCongestion = 'fast';
+  let segmentCoords = [coordinates[0]];
+
+  for (let i = 1; i < coordinates.length; i++) {
+    segmentCoords.push(coordinates[i]);
+    
+    // Change traffic condition randomly to simulate real traffic patches
+    if (i % (Math.floor(Math.random() * 5) + 5) === 0 || i === coordinates.length - 1) {
+      features.push({
+        type: 'Feature',
+        properties: { congestion: currentCongestion },
+        geometry: { type: 'LineString', coordinates: [...segmentCoords] }
+      });
+      
+      const rand = Math.random();
+      if (rand > 0.85) currentCongestion = 'heavy';
+      else if (rand > 0.65) currentCongestion = 'moderate';
+      else currentCongestion = 'fast';
+
+      segmentCoords = [coordinates[i]]; // overlap point to prevent gaps
+    }
+  }
+
+  return {
+    type: 'FeatureCollection',
+    features,
+  };
+}
+
 /**
  * Fetch driving route from user coordinates to destination using public OSRM.
  * If network is unreachable, generates a smooth waypoint trajectory between origin and destination.
@@ -291,13 +322,7 @@ export async function fetchRoute(
           distanceKm: Math.round((route.distance / 1000) * 10) / 10,
           durationMin: Math.max(1, Math.round(route.duration / 60)),
           coordinates,
-          geoJson: {
-            type: 'Feature',
-            geometry: {
-              type: 'LineString',
-              coordinates,
-            },
-          },
+          geoJson: mockTrafficGeoJSON(coordinates),
         };
       }
     }
@@ -331,13 +356,7 @@ export async function fetchRoute(
     distanceKm: distKm,
     durationMin: Math.max(1, Math.round((distKm / 35) * 60)), // estimated at 35 km/h avg city speed
     coordinates,
-    geoJson: {
-      type: 'Feature',
-      geometry: {
-        type: 'LineString',
-        coordinates,
-      },
-    },
+    geoJson: mockTrafficGeoJSON(coordinates),
   };
 }
 

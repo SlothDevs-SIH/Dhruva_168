@@ -464,8 +464,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
         return;
       }
 
-      fusionFilterRef.current!.predict(headingRad, dt);
-
       // Velocity Observation:
       // When GPS is LIVE: GPS Doppler and displacement speed is the ground truth!
       // Feeding GPS speed prevents the speed model from incorrectly suppressing walking or driving.
@@ -478,6 +476,22 @@ export function useDhruvaFusion(): DhruvaFusionState {
           gyroX: latestGyro.current.x, gyroY: latestGyro.current.y, gyroZ: latestGyro.current.z,
         });
       }
+
+      // Apply a stationary zero-velocity update before prediction. If this
+      // happens after predict(), one stale nonzero velocity can still move
+      // the position for a tick when the phone is only being rotated.
+      const modelIndicatesStationary = model ? model.isLikelyStationary() : true;
+      const currentSpeedMsForZupt = latestGpsSpeedMs.current ?? 0;
+      const gpsSpeedIsTrustworthyForZupt = hasSeenRealGpsSpeedRef.current;
+      const stationaryBeforePredict = gnssIsLive
+        ? gpsSpeedIsTrustworthyForZupt
+          ? currentSpeedMsForZupt < 0.25
+          : modelIndicatesStationary
+        : modelIndicatesStationary;
+      if (stationaryBeforePredict) {
+        fusionFilterRef.current!.updateVelocityObservation(0, gnssIsLive ? 0.3 : 1.0);
+      }
+      fusionFilterRef.current!.predict(headingRad, dt);
 
       if (gnssIsLive) {
         // Only conclude "stopped" from a zero GPS speed when that reading
@@ -499,7 +513,6 @@ export function useDhruvaFusion(): DhruvaFusionState {
         // ZUPT gate the dead-reckoning branch below already uses whenever
         // GPS speed itself isn't yet trustworthy, instead of assuming
         // motion by default.
-        const modelIndicatesStationary = model ? model.isLikelyStationary() : true;
         const isStationary = gpsSpeedIsTrustworthy
           ? currentSpeedMs < 0.25
           : modelIndicatesStationary;
