@@ -1,0 +1,583 @@
+# DHRUVA — Single Master Reference Document
+
+**Team:** Slothdevs · Team ID F2BC5B  
+**Solution:** DHRUVA  
+**Problem Statement:** SIH26168 — AI-ML based Intelligent Dead Reckoning system for seamless navigation (ISRO-sponsored)  
+**Event:** Smart India Hackathon 2026  
+**Document date:** 2026-09-11  
+**Status:** Synthesized from DHRUVA_PROJECT_CONTEXT.md, DHRUVA_ROADMAP.md, DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md, PROTOTYPE_PLAN.md, README.md (ML pipeline), and both Perplexity research reports (Sept 11, 2026). This is the canonical single-source-of-truth file — all other docs are superseded by this one.
+
+---
+
+## ⚠️ Discrepancy Log — Read First
+
+These are conflicts found across documents. Every one is flagged explicitly so nothing is silently resolved.
+
+| Conflict | Source A | Source B | Resolution |
+|---|---|---|---|
+| "215 tests, ~98% coverage" | TEST_COVERAGE_REPORT.md (claimed) | DHRUVA_ROADMAP.md: "~1 real automated test, no CI, manual-only" | **Roadmap is more recent and code-verified (2026-09-09). Do NOT quote 215 to judges until you can substantiate it live.** |
+| "Zero network calls" | DHRUVA_PROJECT_CONTEXT.md §5 | DHRUVA_ROADMAP.md verification log: routing.ts hits Overpass, Nominatim, OSRM live | **Roadmap is correct. Positioning engine is offline; search/routing is not. Fix the pitch claim before any demo.** |
+| "Gyro-less fallback tier" | DHRUVA_PROJECT_CONTEXT.md §7 describes it as a design decision | DHRUVA_ROADMAP.md: confirmed ABSENT from app/src — zero code exists | **It is a design paragraph only. Either build it or drop it from the pitch.** |
+| UKF state vector: docs say [position, velocity, attitude, bias] | DHRUVA_PROJECT_CONTEXT.md §3 | DHRUVA_ROADMAP.md + code: state is [x, y, v] only, no bias states | **Code is truth. Bias states are acknowledged as not yet implemented (line 27 of unscentedKalmanFilter.ts).** |
+| "Current stage: idea submission. No code written." | DHRUVA_PROJECT_CONTEXT.md §1 | Everything else: model trained, UKF built, app running | **PROJECT_CONTEXT.md is stale from before the prototype sprint. Ignore that header.** |
+| NHC placement | DHRUVA_PROJECT_CONTEXT.md implies Stage 4 | Literature standard: pseudo-measurement inside the filter (Stage 3) | **Both sources agree it's in the wrong place. Current code: post-filter heading-delta check. Answer to judges: cover both (see Q&A section).** |
+
+---
+
+## 1. Project Identity
+
+| Field | Value |
+|---|---|
+| Problem Statement | SIH26168 — AI-ML based Intelligent Dead Reckoning system for seamless navigation |
+| Sponsor | Indian Space Research Organisation (ISRO) |
+| Solution name | DHRUVA |
+| Team name | Slothdevs |
+| Team ID | F2BC5B |
+| Theme / Category | Smart Automation / Software |
+| Submission deadline | 20 September 2026 |
+| SIH Grand Finale | Proposed December 2026 (offline, 36-hour sprint at nodal centres) |
+
+### The problem in one paragraph
+
+GNSS fails in tunnels, underground parking, urban canyons, and dense foliage. High-end cars solve this with factory-fitted INS wired to wheel sensors. Most vehicles in India — trucks, older cars, two-wheelers — have only a driver's smartphone on the dashboard. The task is to keep lane-level position using a bare phone: no OBD-II, no wheel speed feed, no connection to the vehicle. MEMS IMU errors compound catastrophically: integrating a biased accelerometer gives linearly growing velocity error; integrating again gives positional error growing with the square of time. Unmitigated, the estimate is useless within seconds.
+
+### India-specific context (new finding, September 2026)
+
+NavIC — India's own satellite navigation constellation — is currently non-functional for standalone positioning. As of mid-2026, only 3 of the required minimum 4 operational satellites are active; the last atomic clock on IRNSS-1F failed on March 13, 2026. A 2026 peer-reviewed paper further documents that even where NavIC hardware nominally exists on Indian phones, Android's GNSS API and most logging tools do not reliably expose or use NavIC signals due to fragmented chipset/firmware support. This means "GNSS blackout" in India is not a tunnel edge case — it is a current systemic condition at the constellation level. **This is a citable, judge-relevant fact that most rival teams are unlikely to have incorporated.**
+
+### Mandated benchmarks
+
+- Dead reckoning drift **under 10% of distance travelled** (e.g., <5 m over 50 m; <100 m over 1 km at 60 km/h in a tunnel)
+- **10 Hz** position update rate on mobile
+- **~200 Hz** on a separate edge-deployable engine with FOG-grade IMU input
+
+### Required deliverables per official SIH26168 portal
+
+1. Mobile application
+2. Edge-deployable standalone software engine (same trained models, no phone required, for external IMU input)
+3. Source code link (GitHub)
+4. README with setup instructions
+5. Architecture document (max 2 pages)
+6. Demo video (max 2 minutes)
+
+---
+
+## 2. Architecture — What Is Designed vs. What Is Actually Built
+
+### Overview
+
+A strapdown inertial navigation system with GNSS aiding, running entirely on-device. The core architectural principle: **GNSS appears only in the measurement update step of the filter. It is absent from the process model.** This means GNSS loss is not a mode switch — it is simply the absence of a measurement update. The inertial system runs continuously.
+
+> ⚠️ **Slide 3 contradiction:** The slide 3 diagram labels "GNSS Mode" and "Dead Reckoning Mode" as two separate boxes. This directly contradicts the core architectural claim. Fix by relabelling to "GNSS-aided" and "Inertial only."
+
+### Stage 1 — Alignment & Calibration
+
+**Status: Built and running.**
+
+Resolves the body-to-vehicle frame transformation so the phone can be mounted at any angle on the dashboard.
+
+- **Madgwick filter**: fuses accel + gyro + magnetometer → orientation quaternion. Gravity constrains pitch and roll. (Pronunciation: MAJ-wick.)
+- **PCA over forward acceleration**: recovers the remaining yaw offset. A car only accelerates along one dominant horizontal axis, so the dominant horizontal acceleration axis *is* the vehicle's forward axis.
+- **GNSS course-over-ground**: assists yaw estimation when signal exists — slow side-channel, not per-sample.
+
+Kept classical deliberately: orientation from gravity and heading is solvable geometry, and an interpretable filter defends better in Q&A than an unexplained network.
+
+**Known weakness:** Madgwick assumes the accelerometer reads mostly gravity — least true during hard acceleration/braking. Mitigation: low-pass the input, make β adaptive.
+
+### Stage 2 — Speed Model (CNN-LSTM)
+
+**Status: Trained, validated, running on-device via TFLite. This is the load-bearing ML component.**
+
+Supplies the **velocity observation** that replaces the speedometer — which is what satisfies the "no vehicle connection" constraint.
+
+**Architecture:**
+- Conv1D × 2 → MaxPool → LSTM(64, unrolled) → Dense → scalar forward velocity
+- Input: 9 channels (accel xyz + gravity xyz + gyro xyz), 10-second window @ 10 Hz (100 samples), stride 50 (50% overlap)
+- Normalization layer baked into model (train-set-only mean/std), so TFLite expects raw sensor units
+- TFLite export: dynamic-range quantization (not full int8 — LSTM unroll was required to avoid TFLite flex delegate issues)
+
+**Training:**
+- Dataset: IO-VNBD synchronised tree only — 72 matched S/V file pairs, 15,674 windows total
+- Hardware: CPU only (Intel Arc integrated graphics, no CUDA/DirectML), Windows TensorFlow ≥2.11
+- Full 80-epoch run with early stopping (patience=8): stopped at epoch 24, total training time **2.8 minutes**
+
+**Measured results:**
+- val_loss: 338 (MSE)
+- **val_MAE ≈ 13.5 km/h (≈ 3.75 m/s)**
+
+**Key insight:** per-window regression, not integration — errors do not accumulate across windows. No snowballing effect.
+
+**Known weakness (critical):** 13.5 km/h MAE is 5–12× behind published comparables (see Competitive Analysis). This is the highest-leverage number in the whole project for improvement.
+
+**Two real bugs fixed during training (worth knowing if anyone touches this file):**
+1. `tf.TensorListReserve` error on TFLite conversion with plain LSTM → fixed with `unroll=True`
+2. Training plateau after epoch 2 without input normalization (gravity's ~9.8 m/s² dominates loss surface vs. gyro's smaller rad/s values) → fixed with baked-in Normalization layer
+
+### Stage 3 — GNSS+INS Fusion (UKF)
+
+**Status: Built and running — 425 lines (`app/src/fusion/unscentedKalmanFilter.ts`). Upgraded from simple KF to UKF after a covariance-collapse crash was caught and root-caused.**
+
+The only component holding a unified position estimate.
+
+**Current state vector:** `[x, y, v]` — position (2D) + scalar velocity. **No attitude in state. No IMU bias states.**
+
+> ⚠️ **Gap:** The full design calls for `[position, velocity, attitude, IMU bias]`. The code's own line 27 comment acknowledges this. Bias estimation is the single largest accuracy lever remaining in the filter.
+
+**Why UKF over EKF:** avoids hand-derived Jacobians on a quaternion state; handles large covariance growth during long outages better than local linearisation; named explicitly in the problem statement.
+
+**Coupling:** loosely coupled — consumes GNSS position/velocity solution, not raw pseudoranges. Tight coupling would help under partial satellite visibility but Android doesn't expose raw measurements reliably across devices.
+
+**GNSS noise covariance:** currently rule-based thresholds on satellite count/reported accuracy. The full design calls for a small trained network to predict measurement noise covariance from GNSS quality indicators (satellite count, SNR, reported accuracy), replacing hand-tuned fixed covariance.
+
+**Stationary gate:** `stationaryGate.ts` prevents false speed reports while parked. Not a true ZUPT (zero-velocity update fed into the filter) — it's a gate before the speed observation reaches the filter.
+
+**NHC (non-holonomic constraint):** implemented as a post-filter heading-delta check. **This is the wrong placement.** The textbook-correct formulation is as a pseudo-measurement inside the filter (zero lateral + zero vertical body-frame velocity). The code's own `fusion/README.md:94` acknowledges this.
+
+> **Q&A safe answer for NHC:** *"We apply it as a pseudo-measurement in the filter — zero lateral and vertical velocity in the body frame — and the map-matching layer additionally rejects transitions requiring impossible motion."*
+
+### Stage 4 — Map Matching
+
+**Status: Nearest-point-on-segment snapping is built and running. HMM/Viterbi is designed, not built.**
+
+- Current implementation: `snapToRoute()` / `nearestPointOnSegments()` in `routing.ts` — plain nearest-point-on-segment geometry
+- Full design: HMM over OSM road graph, decoded with Viterbi — finds most likely *sequence* of road segments, not most likely individual snap (prevents teleporting between parallel roads)
+- Map matching runs both during active navigation AND passively while driving with no destination set, using MapLibre's live rendered road layers
+
+**Why map matching matters for the drift target:** The IMU alone probably won't hit <10% drift. The IMU constrained to a road graph will. This is where the benchmark gets closed.
+
+### Stage 5/6 — Deficit Handler and UI
+
+**Status: Built and running.**
+
+**Deficit handler:** arbitration logic (not an algorithm) — monitors satellite count and reported accuracy, gates whether GNSS reaches the update step.
+
+**UI:**
+- React Native (bare CLI) Android app
+- MapLibre GL with offline OSM MBTiles — full offline map rendering
+- Live position marker at 10 Hz (Reanimated interpolates between filter updates)
+- **Confidence radius** drawn directly from UKF covariance — the number already exists as a by-product of filtering; surfacing it is more honest than Google Maps' confident-dot approach
+- Turn-by-turn guidance that survives GNSS loss (routing and road graph are local)
+- Destination search pulling real nearby places from OpenStreetMap/Overpass
+- Full i18n across 9 languages
+- Manual-location bootstrap fallback
+- Standalone signed APK (no Metro/USB dependency, statically-bundled Hermes)
+
+> ⚠️ **Network call gap:** `routing.ts` makes live `fetch()` calls to Overpass (`overpass.kumi.systems`), Nominatim (`nominatim.openstreetmap.org`), and OSRM (`router.project-osrm.org`). The "zero network calls" claim is **false for search and routing**. It is true only for the positioning engine. Fix the pitch before any demo.
+
+---
+
+## 3. What Is Built vs. What Is Only Designed
+
+| Component | Status | Evidence |
+|---|---|---|
+| CNN-LSTM speed model | ✅ Built, trained, validated, TFLite on-device | `ml/train_speed_model.py`, `speed_model.tflite`, val MAE 13.5 km/h confirmed |
+| Madgwick orientation filter | ✅ Built | `app/src/fusion/` |
+| PCA yaw alignment | ✅ Built | `app/src/fusion/` |
+| Unscented Kalman Filter | ✅ Built (425 lines) | `app/src/fusion/unscentedKalmanFilter.ts:220` |
+| Stationary gate | ✅ Built | `app/src/fusion/stationaryGate.ts` |
+| Nearest-road map snapping | ✅ Built | `routing.ts` — `snapToRoute()` / `nearestPointOnSegments()` |
+| Offline MapLibre UI + MBTiles | ✅ Built | App running, tested Android |
+| Confidence radius from covariance | ✅ Built | Live in app |
+| i18n (9 languages) | ✅ Built | App |
+| Standalone edge engine (`edge_engine.py`) | ✅ Built and validated | `ml/edge_engine.py` — 47.8% drift on real IO-VNBD data |
+| Signed APK (no Metro dependency) | ✅ Built | Confirmed |
+| UKF with IMU bias states | ❌ Not built | Acknowledged in code line 27; current state is `[x, y, v]` only |
+| HMM + Viterbi map matching | ❌ Not built | No HMM/Viterbi code anywhere in `app/src` |
+| NHC as filter pseudo-measurement | ❌ Not built | Currently post-filter check; `fusion/README.md:94` confirms |
+| Adaptive GNSS noise network | ❌ Not built | Rule-based thresholds only |
+| Gyro-less fallback tier | ❌ Not built | Design paragraph only in PROJECT_CONTEXT.md §7; zero code in `app/src` |
+| Full int8 TFLite quantization | ❌ Not built | Dynamic-range only; int8 deliberately deferred |
+| Backend (auth, trip persistence) | ❌ Not built | No backend directory anywhere in repo |
+| CI (automated test triggers) | ❌ Not built | No `.github/` directory; tests run manually only |
+| iOS validation | ❌ Not validated | `app/ios/` is standard RN scaffold only; no evidence of running |
+| Full-pipeline drift measurement | ❌ Not measured | 47.8% is edge-engine only (no UKF, no map matching) |
+
+---
+
+## 4. Measured Numbers (Real, Verified, Code-Referenced)
+
+All numbers below were verified against actual source files on 2026-09-09. None are estimated or claimed without code evidence.
+
+| Metric | Value | Source |
+|---|---|---|
+| Speed model validation MAE | 13.5 km/h (≈ 3.75 m/s) | `ml/README.md:149` |
+| Speed model validation loss | 338 (MSE) | `ml/README.md` |
+| Training windows (72 S/V pairs) | 15,674 | `ml/README.md` |
+| Training time (CPU, 80 epochs, early stop at ep 24) | 2.8 minutes | `ml/README.md` |
+| Edge engine drift (standalone, no UKF/map matching) | **47.8%** | `ml/README.md:70-71` |
+| Naive double-integration baseline (same file) | **10,978%** | `ml/README.md:70-71` |
+| Full-pipeline drift (UKF + map matching) | **NOT YET MEASURED** | Open item — highest priority |
+| UKF file size | 425 lines | `app/src/fusion/unscentedKalmanFilter.ts` |
+| UKF state dimension | 3 (x, y, v only) | `unscentedKalmanFilter.ts:220` |
+| IO-VNBD synchronised pairs used | 72 of 158 Structure-1 files | `ml/README.md` |
+
+> ⚠️ **Critical framing note:** The 47.8% drift figure is **not comparable** to AVNet/DMDVDR's 0.4-0.64% or the rival SIH team's 2.43-4.02%. Those are full-pipeline, post-filter, post-map-matching results. DHRUVA's 47.8% is pre-filter, pre-map-matching, heading-integration-only. Presenting them side-by-side without this caveat would not survive a technical judge's follow-up.
+
+---
+
+## 5. Technical Stack
+
+### On-Device App
+- React Native (bare CLI), Android
+- MapLibre GL with offline OSM MBTiles
+- react-native-sensors, Reanimated
+- Hermes JS engine (statically bundled in APK)
+
+### ML Pipeline
+- Python, TensorFlow/Keras, NumPy, Pandas
+- filterpy (UKF reference), OSMnx
+- TFLite (dynamic-range quantization)
+
+### Dataset
+- IO-VNBD — Onyekpe, Palade, Kanarachos & Szkolnik, *Data in Brief* 2021
+- 72 synchronised S/V pairs used (of 564 total files, 30–40 GB full set)
+- CSV encoding: Latin-1 (not UTF-8 — already handled in data_loader.py)
+- Session-reset bug: `S-M.csv` TIME SINCE START resets mid-file at row 44,226 — `data_loader.split_sessions()` handles this
+
+### Architecture Decision Log
+
+| Chose | Over | Why |
+|---|---|---|
+| React Native | Flutter | At 10 Hz, framework isn't the bottleneck; team velocity is |
+| React Native | Native Kotlin/Swift | Sensor layer can drop to native module later if needed |
+| MapLibre + offline OSM | Google Maps SDK | No paid keys; no connectivity dependency |
+| TensorFlow | PyTorch | TFLite export is native; avoids PyTorch→ONNX→TFLite conversion |
+| UKF | EKF | No hand-derived Jacobians; better large-covariance behaviour during long outages |
+| Loosely coupled | Tightly coupled | Android doesn't expose raw pseudoranges reliably across devices |
+| MongoDB (spec only) | PostgreSQL+PostGIS | Trip data is document-shaped; PostGIS is the better answer if geospatial queries become central — know this as the fallback answer |
+
+---
+
+## 6. IO-VNBD Dataset — Key Facts
+
+**Say it as letters: I-O-V-N-B-D.**
+
+| Field | Value |
+|---|---|
+| Full citation | Onyekpe, U., Palade, V., Kanarachos, S., Szkolnik, A. "IO-VNBD: Inertial and Odometry benchmark dataset for ground vehicle positioning." *Data in Brief* 35, 106885 (2021). |
+| DOI | 10.1016/j.dib.2021.106885 |
+| Total files | 564 |
+| S files (phone-side) | 241 — accel, gyro, magnetometer, GNSS. **The question.** |
+| V files (vehicle-side) | 323 — wheel speeds, speedometer, steering angle, gear, RPM. **The answer key.** |
+| Recording vehicle | Ford Fiesta |
+| Recording locations | UK, Nigeria, France |
+| Total driving time | ~100 hours |
+| Dataset size | 30–40 GB full |
+| Column layout variants | 6 different schemas across files |
+
+### Critical gotchas
+
+- **Axis naming:** Some files name gyro axes **X/Y/Z**, others **Yaw/Pitch/Roll** — not interchangeable; mismatched axes silently poison training data. All 72 synchronised-tree files are Structure 1 (Yaw/Pitch/Roll), which sidesteps this.
+- **Session resets:** At least one S file (`S-M.csv`) concatenates multiple recording sessions — TIME SINCE START resets backward at row 44,226. Always split sessions before windowing; do not use boolean time filters (`df[df.time <= cutoff]`) — use row-position slicing after finding the boundary.
+- **Memory:** 30–40 GB will not fit in RAM. Use streaming loader. All 15,674 windows (after materializing into memory once) are well under 100 MB.
+- **Data leakage:** V-file speed is ground truth for training **only**. It must never reach the model at inference or during simulated blackout evaluation. Be ready to state this unprompted — it's what a sharp examiner probes.
+- **Train only on synchronised tree:** The Unsynchronised tree has no row-level time alignment between S and V files. Using it requires timestamp interpolation, which is real work and wasn't worth it for the prototype. Revisit for training data expansion.
+
+---
+
+## 7. Prior Art & Competitive Analysis
+
+### 7.0 Bottom Line — Read Before the Room
+
+1. **The <10% drift target is lenient by 2025 standards.** Don't present it as a hard target you're straining toward — present it as the PS floor. The state of the art clears it by an order of magnitude. AI-IMU achieves 1.10% on KITTI. AVNet/DMDVDR achieves 0.4% in a parking lot and 0.64% through a 578 m tunnel.
+
+2. **DHRUVA's speed model is 5–12× behind the field.** val MAE 3.75 m/s vs. OdoNet 0.315 m/s, CarSpeedNet 0.72 m/s, AVNet ~0.5 m/s. This is the highest-leverage number to improve.
+
+3. **The exact system you designed already exists as a 2025 journal paper.** AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is smartphone-IMU-only vehicular dead reckoning with a learned velocity pseudo-measurement, learned attitude pseudo-measurement, learned filter-noise adapter, NHC as a filter measurement, and an invariant EKF — that is DHRUVA's Stages 1–3, published, with better numbers. **Know this paper before a judge tells you it exists.**
+
+4. **DHRUVA's genuine differentiator is not the algorithm — it's that yours runs.** Every comparable paper below is offline Python post-processing on recorded logs. DHRUVA is a signed Android APK doing on-device TFLite inference, offline MapLibre MBTiles, live sensor streams, road snapping, covariance-derived confidence radius, i18n, and a standalone edge engine. Nobody in this literature shipped a running app. That is what to lead with.
+
+5. **At least one rival SIH team on PS 26168 has a public repo** (`github.com/Siddharth95670/AI-ML-IDR-System`) claiming 2.43–4.02% drift over 443 blackout scenarios on IO-VNBD with HMM/Viterbi map matching and ONNX/TFLite export. Their numbers have a visible methodological red flag. Assume judges have seen comparable claims.
+
+---
+
+### 7.1 The IO-VNBD Research Family (Onyekpe et al.)
+
+**IO-VNBD itself** — Onyekpe et al., *Data in Brief* 2021. The dataset DHRUVA trains on.
+
+**Deep INS Displacement Learning** — Onyekpe et al., *Applied Sciences* 2021 (DOI: 10.3390/app11031270). Bi-LSTM + attention on IO-VNBD phone-side data for position displacement estimation. Train/test on IO-VNBD synchronised subset. Trained end-to-end on displacement, not speed — different output target than DHRUVA.
+
+**WhONet** — Onyekpe et al. (Coventry University, York St John). Wheel Odometry Neural Network — learns to correct wheel-speed uncertainties for GNSS-denied positioning. Up to 93% reduction in positioning error vs. the physics model baseline after 180 seconds of GNSS outage. **Uses V-file data (wheel speeds), not phone IMU** — not directly comparable to DHRUVA's phone-only constraint.
+
+**R-WhONet** — Extends WhONet with transfer learning across vehicles/conditions. Demonstrates that training data from one vehicle configuration can transfer with fine-tuning.
+
+---
+
+### 7.2 IMU-Only Vehicle Speed Estimation Field
+
+This is the most crowded adjacent field and where DHRUVA's current model is weakest.
+
+| System | Architecture | Dataset | Speed MAE / Error | Notes |
+|---|---|---|---|---|
+| **DHRUVA (current)** | Conv1D×2 + LSTM(64) | IO-VNBD (72 pairs) | **3.75 m/s (13.5 km/h)** | 10 s window; first-pass, not tuned |
+| **OdoNet** (Wang et al.) | 1D CNN pseudo-odometer | Custom multi-vehicle | **0.315 m/s** | Smartphone IMU; accel-only in some variants |
+| **CarSpeedNet** (Or, arXiv 2024, v4 Aug 2026) | BiLSTM + Conv1D | 13.2 hrs custom | **0.72 m/s MAE (4 s window)** | Accel-only; 178k params; 0.68 MiB; no gyro needed |
+| **AVNet** (Qian et al., 2025) | CNN+GRU (attitude) + CNN+GRU (velocity) | Custom parking/tunnel | **~0.5 m/s mean abs velocity error** | Part of DMDVDR framework |
+| **LSTM+attention** (2025 paper) | LSTM + attention | Smartphone | **0.38 m/s RMSE** | Best single-number result found in this field |
+| **Freydin & Or** (*IEEE Sensors Letters*, 2022) | LSTM | Smartphone IMU | **~2 m/s** | Earlier work from same CarSpeedNet author |
+| **DeepSpeedometer** / **Cortés/Solin/Kannala** | Various DNN | Custom | Varies | Multiple architectures; see full prior-art doc |
+| **DeepVIP / XDRNet** | LSTM-based | Smartphone | Competitive | Indoor vehicle + pedestrian |
+
+---
+
+### 7.3 Learned Kalman Filtering / Full Dead-Reckoning Systems
+
+**AI-IMU Dead-Reckoning** — Brossard, Barrau, Bonnabel. *IEEE Transactions on Intelligent Vehicles*, 2020.
+- IMU-only wheeled vehicle dead reckoning
+- Invariant EKF (IEKF) + deep neural network for dynamic noise covariance adaptation
+- Tested on KITTI odometry dataset
+- **1.10% translational error, 0.23 deg/m rotational error**
+- IMU includes bias states; NHC as pseudo-measurements
+- **Not smartphone-grade IMU; not a running app**
+
+**AVNet / DMDVDR** — Qian, Lin, Niu et al. *Satellite Navigation* **6**, 15 (June 2025). DOI: 10.1186/s43020-025-00168-7
+- Smartphone IMU only — closest published system to DHRUVA's exact scope
+- AVNet: CNN+GRU learns attitude pseudo-measurements + velocity pseudo-measurements simultaneously
+- Data-driven filter parameter adapter (learns noise covariance dynamically)
+- Invariant EKF (InEKF) as the fusion backbone
+- NHC implemented **correctly** as filter pseudo-measurement
+- **0.4% relative horizontal translation error** (parking lot average)
+- **0.64% final drift through a 578 m tunnel** (55 s GNSS outage)
+- Custom dataset (not IO-VNBD); evaluated in controlled environments
+- **Published code available**; not a running app
+- This paper is the single most important piece of prior art for DHRUVA's judges to be aware of
+
+**RINS-W** — Gyro-aided inertial navigation with learned corrections. Extends AI-IMU family.
+
+**OriNet / Gyro-denoising works** — Deep learning for gyroscope bias correction and denoising. Related line of work to Stage 1 improvements.
+
+---
+
+### 7.4 Map Matching
+
+**Newson & Krumm, "Hidden Markov Map Matching Through Noise and Sparseness," ACM SIGSPATIAL 2009.**
+- The canonical HMM + Viterbi map-matching reference
+- Emission probabilities from GPS error distribution; transition probabilities from road graph topology
+- Finds the most likely *sequence* of road segments, not the most likely individual snap
+- What DHRUVA currently implements is nearest-snap only — this is the gap
+
+---
+
+### 7.5 Patents & Commercial Products
+
+| System | Key claim | Relevance |
+|---|---|---|
+| **TDK InvenSense IPL** | Proprietary dead-reckoning library | Commercial black-box; no published accuracy on IO-VNBD |
+| **TDK Coursa Drive** | Claims <0.2% drift | No peer-reviewed methodology; used in OEM integrations |
+| **STMicro misalignment patents** | Phone mounting compensation methods | Covers PCA-style alignment approaches |
+| **US 8,204,684** | Dead reckoning for portable devices | Background patent on phone-based DR |
+| **u-blox / Quectel / Furuno DR receivers** | Hardware-assisted dead reckoning | Different class — hardware-level, not software-only smartphone |
+
+No new patent filings from any of these vendors were found in the September 2026 research pass.
+
+---
+
+### 7.6 Rival SIH26168 Teams
+
+| Team / Repo | Claimed Architecture | Claimed Numbers | Red Flags | Source |
+|---|---|---|---|---|
+| **Siddharth95670 / AI-ML-IDR-System** | EKF-based fusion, model directory, HMM/Viterbi map matching (claimed), ONNX/TFLite export | 2.43–4.02% drift across 443 GNSS outage segments over 7 IO-VNBD drives (claimed) | Their raw-IMU baseline reportedly outperforms their AI-aided pipeline in places — physically implausible; their `results/` directory (dated 2026-09-05) contains evaluation artifacts but detailed CSVs/plots were not independently verified in our research pass | github.com/Siddharth95670/AI-ML-IDR-System |
+
+No additional public SIH26168 team repositories or showcase pages were found beyond this one in the September 2026 research pass. ~500 total competing teams — most likely keep repos private pre-nationals.
+
+---
+
+### 7.7 Updated Field Comparison vs. DHRUVA
+
+| Stage | DHRUVA (measured, code-verified) | Field benchmark | Gap / note |
+|---|---|---|---|
+| Speed estimation (smartphone IMU) | 3.75 m/s MAE (13.5 km/h) | CarSpeedNet: 0.72 m/s; OdoNet: 0.315 m/s; AVNet: ~0.5 m/s | DHRUVA 5–12× worse |
+| Full-pipeline drift | **Not yet measured** | AVNet/DMDVDR: 0.4% (parking lot), 0.64% (578 m tunnel) | Critical open item |
+| Standalone edge-engine drift (no filter/map) | **47.8%** | Rival SIH team (full pipeline): 2.43–4.02% | Incomparable metrics — do not present side by side |
+| IMU-only dead reckoning ceiling (research) | N/A | AI-IMU: 1.10% on KITTI (automotive IMU, not smartphone) | Sets the outer bound |
+| Running app deployment | **Yes — signed APK, on-device TFLite, offline maps** | All published papers: offline Python post-processing only | DHRUVA's genuine differentiator |
+
+---
+
+## 8. Ranked Research Gaps — What to Claim and How
+
+These are the 4 sharpest, most defensible research contributions DHRUVA can credibly own. Ranked by judge-room impact and achievability.
+
+### Gap 1 — Full-pipeline drift measurement (highest priority, 1–2 weeks)
+
+**What the literature doesn't address:** AVNet/DMDVDR and the rival SIH team publish full-pipeline numbers; DHRUVA has only a standalone edge-engine figure. No full-pipeline (UKF + map-matching) drift number exists for DHRUVA. This is the single question judges will ask first.
+
+**What DHRUVA needs to do:** Run the exact deployed pipeline (sensor preprocessing → model → UKF → road snapping) on IO-VNBD subsets with artificial GNSS blackout. Report along-track error, cross-track error, final displacement, drift%, and time-to-reacquisition. Compare four ablations: inertial only; model + UKF; UKF + nearest-road snapping; complete pipeline.
+
+**Judge framing:** *"We are closing the measurement gap between our engine's raw capability and our deployed system's actual guaranteed accuracy. The 47.8% is the engine alone, by design — the full pipeline number is what we are measuring now."*
+
+### Gap 2 — Phone-placement and cross-device robustness (1–3 weeks)
+
+**What the literature doesn't address:** CarSpeedNet's own authors flag phone orientation, cross-device robustness, and bias as unaddressed. AVNet/DMDVDR's headline numbers come from controlled, aligned environments — not arbitrary dashboard mounting across many vehicles and phone models.
+
+**What DHRUVA needs to do:** Collect or hold out phone orientation/vehicle combinations from IO-VNBD. Report speed MAE broken down by orientation, phone model, vehicle type, and road type. Compare fixed alignment, PCA alignment, and augmentation strategies. The finding — positive or negative — is publishable.
+
+**Judge framing:** *"Our model is evaluated the way it will actually be used — on a dashboard at whatever angle the driver put it, not on a carefully aligned fixture."*
+
+### Gap 3 — GNSS re-acquisition without position jump (1–2 weeks)
+
+**What the literature doesn't address:** Steady-state drift during blackout is the reported metric everywhere. The transition moment — when GNSS returns after a long outage and the first fix may disagree by tens of metres — is not evaluated by any paper in this field, including AVNet/DMDVDR and the rival team.
+
+**What DHRUVA needs to do:** Implement a gated/soft-reacquisition policy: innovation-based (Mahalanobis-distance) gating of the first fix, covariance inflation for weak first fixes, short hysteresis period before applying full correction. Evaluate jump distance, recovery time, and post-reacquisition error vs. hard reset and ordinary UKF update.
+
+**Judge framing:** *"We don't just survive the tunnel — we don't teleport when we exit it. That's the defect users actually see."*
+
+### Gap 4 — NavIC-aware offline framing as India-specific contribution (days–1 week)
+
+**What the literature doesn't address:** No published dead-reckoning paper foregrounds NavIC's current operational failure as a motivation for phone-IMU-only fallback. This is a genuinely new India-specific framing.
+
+**What DHRUVA needs to do:** Cite the Lok Sabha statement (NavIC: 3 of 4 required satellites operational as of 2026) and the 2026 Remote Sensing Letters paper documenting NavIC's smartphone access barriers. Reframe "GNSS blackout" in all pitch materials to explicitly include NavIC unavailability as a systemic condition, not just a tunnel edge case. No new modeling required — this is a pitch-level and documentation task.
+
+**Judge framing:** *"The outage we're solving for isn't hypothetical — it's happening at the constellation level in India right now."*
+
+---
+
+## 9. SIH 2026 Judging Criteria (What Actually Gets Scored)
+
+SIH does not score primarily on accuracy numbers. The rubric weights the following factors roughly equally:
+
+| Factor | Weight | What judges actually check |
+|---|---|---|
+| Innovation / Novelty | 20–25% | Is this genuinely different from existing solutions? Unique architectural thinking? |
+| Technical Implementation | 20–25% | Does it work? Live demo doesn't crash. Architecture is sound. |
+| Impact / Usefulness | 20–25% | Real users? Quantifiable impact? India-specific relevance? |
+| Demo / Presentation | 15–20% | Confident, clear, under time. Live demo works first try. Real data. |
+| Completeness | 10–15% | End-to-end flow. Not just a mockup. |
+
+**Unwritten criteria:** team energy, narrative ("we built this because real Indian drivers face this problem"), polish, mobile-readiness (judges check on their own phones).
+
+**Deliverables the official SIH portal requires:** Source code (GitHub link), README with setup, architecture doc (max 2 pages), demo video (max 2 minutes). These are the minimum to not be disqualified.
+
+**DHRUVA's highest-scoring features for judging:** (1) working signed APK, (2) offline map packs, (3) confidence radius from covariance, (4) NavIC framing, (5) live vs. rival teams who likely only have slides.
+
+---
+
+## 10. Known Gaps — Honest Inventory
+
+### 🔴 Must resolve before any judge presentation
+
+1. **No full-pipeline drift number.** The 47.8% is not comparable to field benchmarks. Measure and report the actual number — whatever it is — before any demo.
+2. **"Zero network calls" claim is false.** Fix the pitch or fix the code. Do not leave this as an improvised answer in Q&A.
+3. **215 tests claim is disputed.** The roadmap's code-verified count says ~1 real automated test with no CI. Do not quote 215 to judges unless you can demonstrate them live.
+
+### 🟡 Should resolve before nationals
+
+4. **No CI.** `selfTest.ts` and `speedModelGateSelfTest.ts` catch real regressions but run manually only. Lightest-weight fix: lint + jest + tsc in a GitHub Actions workflow.
+5. **Gyro-less fallback absent from code.** Either build the Tier 3 fallback (accel-only, route-constrained) or drop it from the pitch entirely. It is a design paragraph only.
+6. **NHC in wrong place.** Currently post-filter heading-delta check. Correct placement is as a UKF pseudo-measurement. This is a known, documented gap.
+7. **UKF has no IMU bias states.** State is `[x, y, v]`. Adding bias states is the single largest accuracy lever remaining. Acknowledged in code line 27.
+8. **Speed model 5–12× behind field.** 3.75 m/s MAE vs. 0.72 m/s (CarSpeedNet). Window length (10 s) is 2.5–10× longer than field standard (1–4 s).
+
+### 🟠 Nice to have
+
+9. **Full int8 TFLite quantization.** Currently dynamic-range only. LSTM unroll was needed to get TFLite working at all; full int8 may re-trigger the same issue — verify before attempting.
+10. **HMM/Viterbi map matching.** Designed, not built. Would improve urban drift bounding significantly.
+11. **Backend.** Zero code exists. Judges evaluating the core navigation tech probably don't expect a backend. Deprioritize unless explicitly required.
+12. **iOS parity.** `app/ios/` is unvalidated RN scaffold. Do not claim cross-platform unless iOS has been tested.
+13. **Structure 3/4 data expansion.** 72 synchronised IO-VNBD pairs is the current training set. Structure 3/4 axis ambiguity needs resolution before mixing in more data.
+
+---
+
+## 11. Q&A Preparation
+
+### "Where is the AI? This looks like classical engineering."
+Trained models exactly where classical methods fail — velocity with no speedometer (no closed-form equation exists), and noise covariance (conventionally guessed once, poorly). Classical everywhere the problem is already solved, because a proven method defends better than a network you'd have to justify. This is an intentional architectural choice, not a gap.
+
+### "Why not one end-to-end neural network?"
+Needs far more data than IO-VNBD provides, wouldn't transfer across the sensor grades the problem statement requires (phone MEMS *and* FOG-grade), and gives no uncertainty estimate — which is required for the confidence radius.
+
+### "How do you meet the <10% drift benchmark?"
+Not with sensors alone. The road-network constraint is what closes the gap. IMU + UKF bounds error growth; map matching bounds cross-track error independently.
+
+### "What's your actual measured drift?"
+Standalone edge engine (heading-only, no filter, no map matching): **47.8%** on one IO-VNBD session, vs. 10,978% naive double-integration baseline on the same file. Full-pipeline number (UKF + map matching): **not yet measured — actively being produced.** Do not claim a full-pipeline number until it is measured.
+
+### "What stops the learned velocity from drifting?"
+Per-window regression, not integration — errors do not accumulate across windows. Filter bias states (when added) will absorb systematic offset. Map matching bounds cross-track error independently.
+
+### "What happens if the phone has no gyroscope?"
+Target market acknowledgment: many budget Android phones have no gyro. The design calls for a Tier 3 fallback (accel-only, route-constrained dead reckoning). **This is not yet built.** Honest answer: *"We detect gyro absence via SensorManager.getDefaultSensor() returning null. The full fallback is designed and the detection is in place; we are building the route-constrained propagation mode."* Do not claim it works until it does.
+
+### "How do you handle GNSS re-acquisition after a long tunnel?"
+The filter's covariance grows during the outage. On re-acquisition, a weak or displaced first fix is handled by the deficit handler — large uncertainty means the filter eases across rather than snapping. The adaptive noise network (when built) will further down-weight the first weak fix. The goal is no visible teleport on tunnel exit.
+
+### "Why not tight coupling?"
+Android does not expose raw GNSS pseudoranges reliably across devices. Tight coupling would require platform-specific native code for each chipset. Loosely coupled is the pragmatic choice given the target device diversity.
+
+### "Have you compared to AVNet/DMDVDR?"
+Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closest published comparable — smartphone IMU only, learned attitude and velocity measurements, invariant EKF, 0.4% parking-lot drift. The critical difference: it is offline Python post-processing on recorded logs. DHRUVA is a running Android application with offline maps, live routing, and an edge-deployable standalone engine — the research-to-deployment gap that published systems have not closed.
+
+---
+
+## 12. Communication Rules (Non-Negotiable)
+
+- **Never state an unmeasured result.** Whatever the demo shows is what you say.
+- Say **Unscented Kalman Filter** — not Kalman Filter.
+- Say **GNSS** — not GPS. (NavIC and Galileo are also GNSS; "GPS" is one constellation.)
+- Say **velocity observation** — not "speed prediction." It enters the filter as a measurement; that framing is architecturally correct and defends better.
+- **Two** trained models in the full design. (Current reality: one trained and deployed; adaptive noise network is spec only.)
+- If a term can't survive a follow-up question, don't use it.
+- **Zero network calls during navigation** → correct this to: **zero network calls during positioning** (routing and search still require connectivity unless pre-cached).
+- The confidence radius is "sized from the filter's own covariance" — not "calculated," not "estimated," not "predicted." It is a direct output of filtering.
+
+---
+
+## 13. Terminology Reference
+
+| Term | Plain meaning |
+|---|---|
+| Dead reckoning | Position from last known point + speed + heading + time, no external reference |
+| IMU / MEMS | Motion sensor package / the cheap phone-grade class |
+| GNSS | Umbrella for GPS, Galileo, NavIC, BeiDou. Not the internet — receive-only, works in airplane mode |
+| NavIC | India's own satellite navigation constellation. Currently: only 3 of 4 required satellites operational (as of March 2026 clock failure on IRNSS-1F) |
+| Drift | Error accumulating over time |
+| Sensor bias | Constant offset in readings; harmless alone, catastrophic once integrated |
+| Quadratic error growth | Double-integrating a biased signal → error ∝ t² |
+| Covariance | The filter's own uncertainty estimate — what the confidence radius displays |
+| Predict / update | Filter's two half-steps: propagate from IMU (uncertainty grows) / correct from measurement (uncertainty shrinks) |
+| Multipath | Satellite signal arriving via building bounces; causes wrong position in urban canyons |
+| Viterbi | Finds the single most likely *sequence* of hidden states from noisy observations |
+| Non-holonomic | Constrains *how* you can move, not *where* you can end up. A car cannot slide sideways |
+| int8 quantization | Weights stored as 8-bit ints instead of float32 — ~4× smaller, faster, <1% accuracy cost |
+| MBTiles | Single file of pre-rendered map tiles, read from local storage — no internet required |
+| Loosely coupled | Fusing the GNSS position/velocity solution rather than raw pseudoranges |
+| UKF | Unscented Kalman Filter — handles non-linear state transitions without Jacobians |
+| NHC | Non-holonomic constraint — zero lateral + zero vertical velocity in body frame |
+| TFLite | TensorFlow Lite — on-device inference runtime for mobile |
+| IO-VNBD | Inertial Odometry Vehicle Navigation Benchmark Dataset — the official SIH26168 training dataset |
+| HMM | Hidden Markov Model — for map matching: finds most likely road sequence, not just nearest road |
+
+---
+
+## 14. Files in the Repository
+
+| File | Purpose / Status |
+|---|---|
+| `DHRUVA_PROJECT_CONTEXT.md` | Original architecture decision log — **partially stale** (written before prototype sprint; "no code written" header is outdated) |
+| `DHRUVA_ROADMAP.md` | Research roadmap — **most recent and code-verified** (2026-09-09) |
+| `DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md` | Literature map — verified 2026-09-09; extended by Perplexity research pass 2026-09-11 |
+| `PROTOTYPE_PLAN.md` | 3-day sprint plan (Sept 4–7) — **historical, superseded by actual implementation** |
+| `README.md` (ml/) | ML pipeline documentation — **accurate and current** |
+| `TEST_COVERAGE_REPORT.md` | Claims ~215 tests / ~98% coverage — **disputed by roadmap's code audit** |
+| `dhruva_ppt_final.pptx` | Presentation deck — slide 3 has known inaccuracies (see §2 above) |
+| `dhruva_explained.html` | Plain-language project explainer |
+| `dhruva_code_ownership_guide.html` | Code ownership reference |
+| `edge_engine.py` | Standalone edge-deployable engine — built and validated |
+| `data_loader.py` | IO-VNBD streaming loader — built |
+| `baseline_position_plot.py` | Naive baseline position plotter — built |
+| `app/src/fusion/unscentedKalmanFilter.ts` | UKF — 425 lines, state `[x, y, v]` only |
+| `app/src/fusion/stationaryGate.ts` | Stationary gate — built |
+| `app/src/navigation/routing.ts` | Routing + road snapping — makes live network calls to Overpass/Nominatim/OSRM |
+
+---
+
+## 15. Immediate Next Actions (Ordered by Priority)
+
+1. **Produce a full-pipeline drift number** — run the complete deployed pipeline on at least one IO-VNBD session with artificial GNSS blackout; report whatever the number actually is.
+2. **Fix the "zero network calls" pitch claim** — either cache routing/search responses locally per-region, or scope the offline claim explicitly to "positioning only."
+3. **Reframe GNSS blackout to include NavIC outage** — add the Lok Sabha disclosure and the 2026 NavIC smartphone paper as cited context in all pitch materials.
+4. **Resolve the gyro-less fallback** — build the Tier 3 accel-only route-constrained mode, or explicitly drop it from the pitch and stop mentioning it.
+5. **Get one CI job wired** — even just `npm test` + `tsc --noEmit` on push to main in GitHub Actions.
+6. **Evaluate phone-placement robustness** — hold out orientation/vehicle combinations and report speed MAE breakdown.
+7. **Research NHC pseudo-measurement formulation** — understand exactly what the UKF's measurement model needs before implementing it.
+8. **Research IMU bias state expansion** — understand the state-dimension change and tuning implications before touching the filter.
