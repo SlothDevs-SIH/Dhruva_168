@@ -62,6 +62,7 @@ import {
   Map as MapLibreMap,
   Camera as MapLibreCamera,
   GeoJSONSource,
+  RasterSource,
   Layer,
   Marker,
 } from '@maplibre/maplibre-react-native';
@@ -73,6 +74,8 @@ import {
   LatLon,
 } from './src/useDhruvaFusion';
 import { useOfflineMapPack, OfflinePackUiState } from './src/offline/offlinePack';
+import { useNetworkStatus } from './src/network/useNetworkStatus';
+import { TOMTOM_API_KEY } from './src/config/apiKeys';
 import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
 import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
 import type { TranslationStrings } from './src/i18n/translations';
@@ -121,6 +124,21 @@ const COLORS = {
 // entirely. Confirmed OpenFreeMap's glyphs are hosted at
 // tiles.openfreemap.org, not demotiles.maplibre.org.
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+
+export type MapViewMode = 'default' | 'satellite' | 'terrain';
+
+// Free, no-API-key raster tile sources — online-only (need a live fetch per
+// tile), gated behind useNetworkStatus() below. Esri's public World_Imagery/
+// World_Topo_Map endpoints, same ones used by many open-source map apps for
+// exactly this "satellite/terrain toggle with no billing account" need.
+const SATELLITE_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const TERRAIN_TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}';
+
+// TomTom Traffic Flow tiles — also online-only, additionally gated behind
+// TOMTOM_API_KEY being set (src/config/apiKeys.ts) since it's a metered key,
+// not a free-forever public endpoint like the two above.
+const TRAFFIC_TILE_URL = (key: string) =>
+  `https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${key}`;
 
 // Non-casing, non-rail line layers from the OpenFreeMap Liberty style's
 // "transportation" source layer (checked directly against the style JSON at
@@ -390,6 +408,24 @@ function AppContent() {
   const [isSidebarVisible, setIsSidebarVisible] = React.useState(false);
   const [isDarkMode, setIsDarkMode] = React.useState(true);
 
+  // Online-only features (satellite/terrain imagery, live traffic) — none
+  // of this touches routing, turn-by-turn, or position tracking below,
+  // which are all already network-independent by design (see
+  // useDhruvaFusion.ts). isOnline going false only hides these; it never
+  // gates navigation itself.
+  const isOnline = useNetworkStatus();
+  const [mapViewMode, setMapViewMode] = React.useState<MapViewMode>('default');
+  const [showTraffic, setShowTraffic] = React.useState(false);
+  React.useEffect(() => {
+    if (!isOnline) {
+      // Don't strand the user on a blank/stale satellite or terrain layer
+      // once tiles stop loading — fall back to the offline-capable
+      // vector style automatically.
+      setMapViewMode('default');
+      setShowTraffic(false);
+    }
+  }, [isOnline]);
+
   const state = useDhruvaFusion();
   // isInertialOnly is derived in the hook rather than here — it has to
   // cover both "a fix went stale" and "no fix ever arrived because
@@ -658,6 +694,29 @@ function AppContent() {
         />
         
         {/* Dark map overrides removed to fix native MapLibre style crash */}
+
+        {/* Online-only imagery overlays — base vector style stays the same
+            underneath; satellite/terrain replace what's visible on top of
+            it, traffic layers on top of everything else. All gated on
+            isOnline (see the effect above that snaps back to 'default' and
+            hides traffic the moment connectivity drops), so there's never
+            a dead/blank tile layer left on screen while offline. */}
+        {isOnline && mapViewMode === 'satellite' && (
+          <RasterSource id="dhruvaSatelliteSource" tiles={[SATELLITE_TILE_URL]} tileSize={256}>
+            <Layer id="dhruvaSatelliteLayer" type="raster" source="dhruvaSatelliteSource" />
+          </RasterSource>
+        )}
+        {isOnline && mapViewMode === 'terrain' && (
+          <RasterSource id="dhruvaTerrainSource" tiles={[TERRAIN_TILE_URL]} tileSize={256}>
+            <Layer id="dhruvaTerrainLayer" type="raster" source="dhruvaTerrainSource" />
+          </RasterSource>
+        )}
+        {isOnline && showTraffic && TOMTOM_API_KEY.length > 0 && (
+          <RasterSource id="dhruvaTrafficSource" tiles={[TRAFFIC_TILE_URL(TOMTOM_API_KEY)]} tileSize={256}>
+            <Layer id="dhruvaTrafficLayer" type="raster" source="dhruvaTrafficSource" paint={{ 'raster-opacity': 0.75 }} />
+          </RasterSource>
+        )}
+
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
             <Layer
@@ -766,9 +825,17 @@ function AppContent() {
             />
           </View>
 
-          <View style={[styles.offlineStatusPill, !isDarkMode && styles.offlineStatusPillLight]}>
-            <Text style={styles.offlineStatusIcon}>📡</Text>
-            <Text style={[styles.offlineStatusText, !isDarkMode && styles.offlineStatusTextLight]}>Offline Mode</Text>
+          <View style={[
+            styles.offlineStatusPill,
+            !isDarkMode && styles.offlineStatusPillLight,
+            !isOnline && styles.offlineStatusPillWarn,
+          ]}>
+            <Text style={styles.offlineStatusIcon}>{isOnline ? '🌐' : '📡'}</Text>
+            <Text style={[
+              styles.offlineStatusText,
+              !isDarkMode && styles.offlineStatusTextLight,
+              !isOnline && styles.offlineStatusTextWarn,
+            ]}>{isOnline ? 'Online' : 'Offline Mode'}</Text>
           </View>
         </View>
 
@@ -853,6 +920,12 @@ function AppContent() {
         }}
         currentLangCode={language}
         t={t}
+        isOnline={isOnline}
+        mapViewMode={mapViewMode}
+        onSetMapViewMode={setMapViewMode}
+        showTraffic={showTraffic}
+        onToggleTraffic={() => setShowTraffic(v => !v)}
+        trafficAvailable={TOMTOM_API_KEY.length > 0}
       />
     </View>
   );
@@ -939,6 +1012,13 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.brandCyan,
     fontWeight: '700',
+  },
+  offlineStatusPillWarn: {
+    borderColor: 'rgba(251, 191, 36, 0.4)',
+    backgroundColor: 'rgba(251, 191, 36, 0.08)',
+  },
+  offlineStatusTextWarn: {
+    color: THEME_COLORS.warning,
   },
   rightControls: {
     position: 'absolute',
