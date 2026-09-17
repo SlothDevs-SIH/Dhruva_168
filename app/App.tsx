@@ -689,7 +689,11 @@ function AppContent() {
               : undefined
           }
           zoom={isFollowingUser && displayLatLon ? DEFAULT_ZOOM : undefined}
-          pitch={60} // Tilted perspective camera
+          // Tilted perspective camera — lower/higher-overhead than a full
+          // horizon-level 3D view (was 60, which reads as ground-level and
+          // gets disorienting while actually moving), but still clearly 3D
+          // rather than flat top-down.
+          pitch={40}
           duration={0}
         />
         
