@@ -90,6 +90,23 @@ outages. This is a genuine, reportable tuning tension in the shipped
 filter (safety-margin covariance floor vs. live-tracking tightness), not
 an artifact of this evaluation.
 
+Reading the saved plot: all three ablations' plotted tracks span from the
+blackout start to the end of the file (not just the blackout itself), so
+you'll typically see them visually re-converge on the true track for the
+remainder of the drive after the blackout — including ablation A, despite
+it having "no filter, no GPS, ever again." That's not a contradiction of
+the reported drift% (which is scored strictly at the moment the blackout
+ends, i.e. the worst point, visible as the excursion loop in the plot) —
+it's because heading in this eval comes directly from the dataset's own
+recorded orientation column rather than a live-integrated filter (see
+"Known simplifications" above), so open-loop position error here comes
+only from velocity-prediction noise, not from compounding heading drift,
+and doesn't grow catastrophically over a long open-loop stretch the way
+real device-orientation drift would. Don't read the plot's long-run
+re-convergence as "inertial-only recovers on its own" — that's an
+artifact of this simplification, not a claim about Stage 1's real
+long-run accuracy.
+
 Usage:
     python pipeline_eval.py <path to S-*.csv> [--model speed_model.tflite]
         [--blackout-start-sec N] [--blackout-duration-sec N] [--max-seconds N]

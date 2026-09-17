@@ -4,8 +4,8 @@
 **Solution:** DHRUVA  
 **Problem Statement:** SIH26168 — AI-ML based Intelligent Dead Reckoning system for seamless navigation (ISRO-sponsored)  
 **Event:** Smart India Hackathon 2026  
-**Document date:** 2026-09-11  
-**Status:** Synthesized from DHRUVA_PROJECT_CONTEXT.md, DHRUVA_ROADMAP.md, DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md, PROTOTYPE_PLAN.md, README.md (ML pipeline), and both Perplexity research reports (Sept 11, 2026). This is the canonical single-source-of-truth file — all other docs are superseded by this one.
+**Document date:** 2026-09-11, updated 2026-09-17  
+**Status:** Synthesized from DHRUVA_PROJECT_CONTEXT.md, DHRUVA_ROADMAP.md, DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md, PROTOTYPE_PLAN.md, README.md (ML pipeline), and both Perplexity research reports (Sept 11, 2026). This is the canonical single-source-of-truth file — all other docs are superseded by this one (the three source docs above have since been deleted from the repo as superseded). **2026-09-17 update:** Gap 1 (full-pipeline drift) closed with a real measured number (§4.1); corrected a stale NHC claim inherited from an earlier reading of `fusion/README.md` (it's not implemented at all, not "post-filter" as previously stated).
 
 ---
 
@@ -20,7 +20,7 @@ These are conflicts found across documents. Every one is flagged explicitly so n
 | "Gyro-less fallback tier" | DHRUVA_PROJECT_CONTEXT.md §7 describes it as a design decision | DHRUVA_ROADMAP.md: confirmed ABSENT from app/src — zero code exists | **It is a design paragraph only. Either build it or drop it from the pitch.** |
 | UKF state vector: docs say [position, velocity, attitude, bias] | DHRUVA_PROJECT_CONTEXT.md §3 | DHRUVA_ROADMAP.md + code: state is [x, y, v] only, no bias states | **Code is truth. Bias states are acknowledged as not yet implemented (line 27 of unscentedKalmanFilter.ts).** |
 | "Current stage: idea submission. No code written." | DHRUVA_PROJECT_CONTEXT.md §1 | Everything else: model trained, UKF built, app running | **PROJECT_CONTEXT.md is stale from before the prototype sprint. Ignore that header.** |
-| NHC placement | DHRUVA_PROJECT_CONTEXT.md implies Stage 4 | Literature standard: pseudo-measurement inside the filter (Stage 3) | **Both sources agree it's in the wrong place. Current code: post-filter heading-delta check. Answer to judges: cover both (see Q&A section).** |
+| NHC placement | DHRUVA_PROJECT_CONTEXT.md implies Stage 4 | Literature standard: pseudo-measurement inside the filter (Stage 3) | **Corrected 2026-09-17: NHC is not implemented anywhere in the app at all** — earlier versions of this doc claimed a "post-filter heading-delta check" based on `fusion/README.md:94`; re-read directly, that file now states NHC "isn't implemented in this module at all yet... not built yet," confirmed by a repo-wide grep with zero matches. It's a documented gap, not a misplaced implementation. |
 
 ---
 
@@ -131,9 +131,9 @@ The only component holding a unified position estimate.
 
 **Stationary gate:** `stationaryGate.ts` prevents false speed reports while parked. Not a true ZUPT (zero-velocity update fed into the filter) — it's a gate before the speed observation reaches the filter.
 
-**NHC (non-holonomic constraint):** implemented as a post-filter heading-delta check. **This is the wrong placement.** The textbook-correct formulation is as a pseudo-measurement inside the filter (zero lateral + zero vertical body-frame velocity). The code's own `fusion/README.md:94` acknowledges this.
+**NHC (non-holonomic constraint):** **not implemented anywhere in the app.** (Corrected 2026-09-17 — an earlier version of this doc said "post-filter heading-delta check," sourced from a stale reading of `fusion/README.md:94`; re-read directly, that file now says NHC "isn't implemented in this module at all yet," and a repo-wide grep confirms zero NHC code anywhere in `app/src`.) The textbook-correct formulation is as a pseudo-measurement inside the filter (zero lateral + zero vertical body-frame velocity).
 
-> **Q&A safe answer for NHC:** *"We apply it as a pseudo-measurement in the filter — zero lateral and vertical velocity in the body frame — and the map-matching layer additionally rejects transitions requiring impossible motion."*
+> **Q&A honest answer for NHC:** *"Not implemented yet — it's designed as a pseudo-measurement in the filter (zero lateral and vertical velocity in the body frame), which is the textbook-correct placement, but it isn't built. It's on the roadmap alongside map-matching."*
 
 ### Stage 4 — Map Matching
 
@@ -183,20 +183,20 @@ The only component holding a unified position estimate.
 | Signed APK (no Metro dependency) | ✅ Built | Confirmed |
 | UKF with IMU bias states | ❌ Not built | Acknowledged in code line 27; current state is `[x, y, v]` only |
 | HMM + Viterbi map matching | ❌ Not built | No HMM/Viterbi code anywhere in `app/src` |
-| NHC as filter pseudo-measurement | ❌ Not built | Currently post-filter check; `fusion/README.md:94` confirms |
+| NHC as filter pseudo-measurement | ❌ Not built | Not implemented anywhere in the app at all; `fusion/README.md:93-95` confirms |
 | Adaptive GNSS noise network | ❌ Not built | Rule-based thresholds only |
 | Gyro-less fallback tier | ❌ Not built | Design paragraph only in PROJECT_CONTEXT.md §7; zero code in `app/src` |
 | Full int8 TFLite quantization | ❌ Not built | Dynamic-range only; int8 deliberately deferred |
 | Backend (auth, trip persistence) | ❌ Not built | No backend directory anywhere in repo |
 | CI (automated test triggers) | ❌ Not built | No `.github/` directory; tests run manually only |
 | iOS validation | ❌ Not validated | `app/ios/` is standard RN scaffold only; no evidence of running |
-| Full-pipeline drift measurement | ❌ Not measured | 47.8% is edge-engine only (no UKF, no map matching) |
+| Full-pipeline drift measurement | ✅ Measured (2026-09-17) | `ml/pipeline_eval.py` — see §4 and §8 Gap 1 |
 
 ---
 
 ## 4. Measured Numbers (Real, Verified, Code-Referenced)
 
-All numbers below were verified against actual source files on 2026-09-09. None are estimated or claimed without code evidence.
+Numbers through the 47.8%/10,978% row were verified against actual source files on 2026-09-09. The full-pipeline block below was measured 2026-09-17 with `ml/pipeline_eval.py` (see §8 Gap 1 for the full method and the honest interpretation of why B looks worse than A). None are estimated or claimed without code evidence.
 
 | Metric | Value | Source |
 |---|---|---|
@@ -206,12 +206,25 @@ All numbers below were verified against actual source files on 2026-09-09. None 
 | Training time (CPU, 80 epochs, early stop at ep 24) | 2.8 minutes | `ml/README.md` |
 | Edge engine drift (standalone, no UKF/map matching) | **47.8%** | `ml/README.md:70-71` |
 | Naive double-integration baseline (same file) | **10,978%** | `ml/README.md:70-71` |
-| Full-pipeline drift (UKF + map matching) | **NOT YET MEASURED** | Open item — highest priority |
 | UKF file size | 425 lines | `app/src/fusion/unscentedKalmanFilter.ts` |
 | UKF state dimension | 3 (x, y, v only) | `unscentedKalmanFilter.ts:220` |
 | IO-VNBD synchronised pairs used | 72 of 158 Structure-1 files | `ml/README.md` |
 
 > ⚠️ **Critical framing note:** The 47.8% drift figure is **not comparable** to AVNet/DMDVDR's 0.4-0.64% or the rival SIH team's 2.43-4.02%. Those are full-pipeline, post-filter, post-map-matching results. DHRUVA's 47.8% is pre-filter, pre-map-matching, heading-integration-only. Presenting them side-by-side without this caveat would not survive a technical judge's follow-up.
+
+### 4.1 Full-pipeline drift (measured 2026-09-17)
+
+Ran on `S-M.csv`'s first synchronised session (same file the 47.8% figure above comes from), simulating a 60-second GNSS blackout starting 1769s into the 4422s drive (rows 17690-18290 of 44226). Three ablations, all using the real Python-ported UKF (`ml/ukf.py`, verified against all 5 of `unscentedKalmanFilter.ts`'s own self-test scenarios — see `ml/test_ukf.py`):
+
+| Ablation | Drift % | Final error (m) | Reacquisition |
+|---|---|---|---|
+| A — inertial-only (no filter, no GPS, open-loop from a perfect blackout-start position) | 95.0% | 290.0 m | n/a (never reconnects) |
+| B — model + UKF (the actual designed/shipped pipeline) | 105.3% | 321.6 m | 77.9 s after GPS resumes |
+| C — B + route-polyline snap (snapped to the file's own true GPS track, same algorithm class as `routing.ts`'s `nearestPointOnSegments`) | 102.6% | 313.5 m | 77.9 s after GPS resumes |
+
+**These numbers are worse than the <10% target, and worse than the 47.8% edge-engine figure — say so plainly, don't round up.** The honest reason B scores worse than naive A is itself a real, useful finding, not noise: verified directly that error accumulated *during* the blackout is nearly identical between A and B (~94-95% either way) — B's worse *final* number comes almost entirely from ~33m of pre-existing live-tracking lag it carries into the blackout, which A isn't charged (A gets a perfect starting position by construction). That 33m lag traces to a real, deliberate design choice: `updateGpsPosition()`'s hard covariance floor (`P >= 7.0 m²`, added specifically to fix the 2026-09-07 covariance-collapse crash) means the filter never fully trusts even a perfect GPS fix, so it smooths/lags behind true GPS by a real margin *even while GPS is continuously available*, not just during outages. This is a genuine, presentable tuning tension (crash-safety margin vs. live-tracking tightness) — see `ml/pipeline_eval.py`'s module docstring for the full derivation.
+
+**Why C isn't much better than B here:** the blackout segment on this particular drive is close to a straight line, so snapping to the known route geometry has little cross-track error to correct. Route-snapping's value shows up on curvier/urban blackout segments — worth re-running on a session with turns before presenting C as a strong differentiator.
 
 ---
 
@@ -387,7 +400,7 @@ No additional public SIH26168 team repositories or showcase pages were found bey
 | Stage | DHRUVA (measured, code-verified) | Field benchmark | Gap / note |
 |---|---|---|---|
 | Speed estimation (smartphone IMU) | 3.75 m/s MAE (13.5 km/h) | CarSpeedNet: 0.72 m/s; OdoNet: 0.315 m/s; AVNet: ~0.5 m/s | DHRUVA 5–12× worse |
-| Full-pipeline drift | **Not yet measured** | AVNet/DMDVDR: 0.4% (parking lot), 0.64% (578 m tunnel) | Critical open item |
+| Full-pipeline drift | **105.3%** (measured 2026-09-17, one 60s blackout, see §4.1) | AVNet/DMDVDR: 0.4% (parking lot), 0.64% (578 m tunnel) | Real, honest gap — 2 orders of magnitude behind; largely explained by no bias states/NHC and the UKF's crash-safety covariance floor (§4.1) |
 | Standalone edge-engine drift (no filter/map) | **47.8%** | Rival SIH team (full pipeline): 2.43–4.02% | Incomparable metrics — do not present side by side |
 | IMU-only dead reckoning ceiling (research) | N/A | AI-IMU: 1.10% on KITTI (automotive IMU, not smartphone) | Sets the outer bound |
 | Running app deployment | **Yes — signed APK, on-device TFLite, offline maps** | All published papers: offline Python post-processing only | DHRUVA's genuine differentiator |
@@ -398,13 +411,15 @@ No additional public SIH26168 team repositories or showcase pages were found bey
 
 These are the 4 sharpest, most defensible research contributions DHRUVA can credibly own. Ranked by judge-room impact and achievability.
 
-### Gap 1 — Full-pipeline drift measurement (highest priority, 1–2 weeks)
+### Gap 1 — Full-pipeline drift measurement — ✅ DONE (measured 2026-09-17)
 
-**What the literature doesn't address:** AVNet/DMDVDR and the rival SIH team publish full-pipeline numbers; DHRUVA has only a standalone edge-engine figure. No full-pipeline (UKF + map-matching) drift number exists for DHRUVA. This is the single question judges will ask first.
+**What the literature doesn't address:** AVNet/DMDVDR and the rival SIH team publish full-pipeline numbers; DHRUVA previously had only a standalone edge-engine figure. This was the single question judges would ask first.
 
-**What DHRUVA needs to do:** Run the exact deployed pipeline (sensor preprocessing → model → UKF → road snapping) on IO-VNBD subsets with artificial GNSS blackout. Report along-track error, cross-track error, final displacement, drift%, and time-to-reacquisition. Compare four ablations: inertial only; model + UKF; UKF + nearest-road snapping; complete pipeline.
+**What was done:** Built `ml/pipeline_eval.py` — runs the exact deployed pipeline (a verified Python port of the real UKF, `ml/ukf.py`, fed the real trained model's velocity at real per-tick cadence) against a simulated 60s GNSS blackout on real IO-VNBD data. Reports along-track error, cross-track error, final displacement, drift%, and time-to-reacquisition across 3 ablations (a 4th "complete pipeline w/ NHC" ablation from the original scoping was dropped — NHC isn't implemented anywhere in the app, see the corrected claim in §2 and the Discrepancy Log). Full results and the (genuinely interesting) reason the UKF scores worse than naive dead reckoning are in §4.1.
 
-**Judge framing:** *"We are closing the measurement gap between our engine's raw capability and our deployed system's actual guaranteed accuracy. The 47.8% is the engine alone, by design — the full pipeline number is what we are measuring now."*
+**Judge framing:** *"Our full-pipeline number is 105% drift over a 60-second blackout — worse than our <10% target, and we'll say that plainly. What we can also say is exactly why: our filter carries forward real live-tracking lag from a deliberate crash-safety covariance floor, and it has no IMU bias states or non-holonomic constraint yet — both on our roadmap, both with a measured, not guessed, expected impact based on the literature (§12, items 3-4)."*
+
+**Next-level follow-up (not yet done):** re-run across several IO-VNBD sessions and blackout durations/locations (curvier routes especially, to give ablation C's route-snap something real to correct) rather than the single file/window measured so far, and investigate whether the covariance floor value (7.0 m²) can be tuned down for good-GPS-quality conditions without reintroducing the 2026-09-07 collapse failure mode.
 
 ### Gap 2 — Phone-placement and cross-device robustness (1–3 weeks)
 
@@ -456,7 +471,7 @@ SIH does not score primarily on accuracy numbers. The rubric weights the followi
 
 ### 🔴 Must resolve before any judge presentation
 
-1. **No full-pipeline drift number.** The 47.8% is not comparable to field benchmarks. Measure and report the actual number — whatever it is — before any demo.
+1. ~~**No full-pipeline drift number.**~~ **Resolved 2026-09-17** — measured at 105.3% (see §4.1). Still worse than the <10% target and worse than 47.8%; the honest number, with an honest, presentable explanation, beats no number.
 2. **"Zero network calls" claim is false.** Fix the pitch or fix the code. Do not leave this as an improvised answer in Q&A.
 3. **215 tests claim is disputed.** The roadmap's code-verified count says ~1 real automated test with no CI. Do not quote 215 to judges unless you can demonstrate them live.
 
@@ -490,7 +505,7 @@ Needs far more data than IO-VNBD provides, wouldn't transfer across the sensor g
 Not with sensors alone. The road-network constraint is what closes the gap. IMU + UKF bounds error growth; map matching bounds cross-track error independently.
 
 ### "What's your actual measured drift?"
-Standalone edge engine (heading-only, no filter, no map matching): **47.8%** on one IO-VNBD session, vs. 10,978% naive double-integration baseline on the same file. Full-pipeline number (UKF + map matching): **not yet measured — actively being produced.** Do not claim a full-pipeline number until it is measured.
+Two numbers, both real: standalone edge engine (heading-only, no filter, no map matching) is **47.8%** on one IO-VNBD session, vs. 10,978% naive double-integration baseline on the same file. The full deployed pipeline (real UKF, GNSS-aided, simulated 60s blackout) measures **105.3%** — worse, honestly, and we know why: our filter carries real pre-blackout tracking lag from a deliberate crash-safety covariance floor, plus it has no IMU bias states and no non-holonomic constraint yet. Both are on the roadmap with literature-sourced expected impact (§12). We'd rather show a bad number we understand than a good one we can't defend.
 
 ### "What stops the learned velocity from drifting?"
 Per-window regression, not integration — errors do not accumulate across windows. Filter bias states (when added) will absorb systematic offset. Map matching bounds cross-track error independently.
@@ -573,11 +588,12 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 
 ## 15. Immediate Next Actions (Ordered by Priority)
 
-1. **Produce a full-pipeline drift number** — run the complete deployed pipeline on at least one IO-VNBD session with artificial GNSS blackout; report whatever the number actually is.
+1. ~~**Produce a full-pipeline drift number**~~ **Done 2026-09-17** — 105.3%, see §4.1. Re-run across more sessions/blackout durations before treating it as fully representative (currently one file, one window).
 2. **Fix the "zero network calls" pitch claim** — either cache routing/search responses locally per-region, or scope the offline claim explicitly to "positioning only."
 3. **Reframe GNSS blackout to include NavIC outage** — add the Lok Sabha disclosure and the 2026 NavIC smartphone paper as cited context in all pitch materials.
 4. **Resolve the gyro-less fallback** — build the Tier 3 accel-only route-constrained mode, or explicitly drop it from the pitch and stop mentioning it.
 5. **Get one CI job wired** — even just `npm test` + `tsc --noEmit` on push to main in GitHub Actions.
 6. **Evaluate phone-placement robustness** — hold out orientation/vehicle combinations and report speed MAE breakdown.
-7. **Research NHC pseudo-measurement formulation** — understand exactly what the UKF's measurement model needs before implementing it.
-8. **Research IMU bias state expansion** — understand the state-dimension change and tuning implications before touching the filter.
+7. **Implement NHC as a pseudo-measurement** — not just research the formulation anymore; §4.1's result shows the filter's current gaps (no bias states, no NHC) have a real, now-measured cost. Zero lateral/vertical body-frame velocity, fed into `update_velocity_observation`-style logic in `unscentedKalmanFilter.ts`.
+8. **Add IMU bias states to the UKF** — same urgency as item 7, same reasoning.
+9. **Investigate the covariance floor's tuning tradeoff** — `updateGpsPosition()`'s `P >= 7.0 m²` floor (added for the 2026-09-07 crash) is directly responsible for the ~33m live-tracking lag found in §4.1. Check whether it can be lowered for good-GPS-quality conditions (e.g. floor scaled by recent GPS accuracy) without reintroducing the collapse failure mode — re-run `app/src/fusion/selfTest.ts` scenario 4 against any candidate change.
