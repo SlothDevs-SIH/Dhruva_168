@@ -62,6 +62,13 @@ export interface TranslationStrings {
   noGpsSignalTitle: string;
   tapMapToSetLocation: string;
   nearbyPlaces: string;
+  map: string;
+  savedPlaces: string;
+  offlineMaps: string;
+  routeOptions: string;
+  settings: string;
+  language: string;
+  darkMode: string;
 }
 
 export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
@@ -108,6 +115,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'No GPS Signal',
     tapMapToSetLocation: 'Tap the map to set your starting location',
     nearbyPlaces: 'Nearby Places',
+    map: 'Map',
+    savedPlaces: 'Saved Places',
+    offlineMaps: 'Offline Maps',
+    routeOptions: 'Route Options',
+    settings: 'Settings',
+    language: 'Language',
+    darkMode: 'Dark Mode',
   },
 
   hi: {
@@ -153,6 +167,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'कोई जीपीएस सिग्नल नहीं',
     tapMapToSetLocation: 'अपना प्रारंभिक स्थान सेट करने के लिए मानचित्र पर टैप करें',
     nearbyPlaces: 'आस-पास के स्थान',
+    map: 'मानचित्र',
+    savedPlaces: 'सहेजे गए स्थान',
+    offlineMaps: 'ऑफ़लाइन नक्शे',
+    routeOptions: 'मार्ग विकल्प',
+    settings: 'सेटिंग्स',
+    language: 'भाषा',
+    darkMode: 'डार्क मोड',
   },
 
   mr: {
@@ -198,6 +219,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'जीपीएस सिग्नल नाही',
     tapMapToSetLocation: 'तुमचे प्रारंभिक स्थान सेट करण्यासाठी नकाशावर टॅप करा',
     nearbyPlaces: 'जवळपासची ठिकाणे',
+    map: 'नकाशा',
+    savedPlaces: 'जतन केलेली ठिकाणे',
+    offlineMaps: 'ऑफलाइन नकाशे',
+    routeOptions: 'मार्ग पर्याय',
+    settings: 'सेटिंग्ज',
+    language: 'भाषा',
+    darkMode: 'डार्क मोड',
   },
 
   gu: {
@@ -243,6 +271,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'જીપીએસ સિગ્નલ નથી',
     tapMapToSetLocation: 'તમારું પ્રારંભિક સ્થાન સેટ કરવા માટે નકશા પર ટેપ કરો',
     nearbyPlaces: 'નજીકના સ્થળો',
+    map: 'નકશો',
+    savedPlaces: 'સાચવેલા સ્થળો',
+    offlineMaps: 'ઑફલાઇન નકશા',
+    routeOptions: 'માર્ગ વિકલ્પો',
+    settings: 'સેટિંગ્સ',
+    language: 'ભાષા',
+    darkMode: 'ડાર્ક મોડ',
   },
 
   ta: {
@@ -288,6 +323,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'ஜிபிஎஸ் சிக்னல் இல்லை',
     tapMapToSetLocation: 'உங்கள் தொடக்க இருப்பிடத்தை அமைக்க வரைபடத்தில் தட்டவும்',
     nearbyPlaces: 'அருகிலுள்ள இடங்கள்',
+    map: 'வரைபடம்',
+    savedPlaces: 'சேமிக்கப்பட்ட இடங்கள்',
+    offlineMaps: 'ஆஃப்லைன் வரைபடங்கள்',
+    routeOptions: 'வழி விருப்பங்கள்',
+    settings: 'அமைப்புகள்',
+    language: 'மொழி',
+    darkMode: 'டார்க் மோட்',
   },
 
   te: {
@@ -333,6 +375,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'జిపిఎస్ సిగ్నల్ లేదు',
     tapMapToSetLocation: 'మీ ప్రారంభ స్థానాన్ని సెట్ చేయడానికి మ్యాప్‌ను నొక్కండి',
     nearbyPlaces: 'సమీప ప్రదేశాలు',
+    map: 'మ్యాప్',
+    savedPlaces: 'సేవ్ చేసిన ప్రదేశాలు',
+    offlineMaps: 'ఆఫ్‌లైన్ మ్యాప్‌లు',
+    routeOptions: 'మార్గం ఎంపికలు',
+    settings: 'సెట్టింగ్‌లు',
+    language: 'భాష',
+    darkMode: 'డार्क మోడ్',
   },
 
   kn: {
@@ -378,6 +427,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'ಜಿಪಿಎಸ್ ಸಿಗ್ನಲ್ ಇಲ್ಲ',
     tapMapToSetLocation: 'ನಿಮ್ಮ ಆರಂಭಿಕ ಸ್ಥಳವನ್ನು ಹೊಂದಿಸಲು ನಕ್ಷೆಯನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ',
     nearbyPlaces: 'ಹತ್ತಿರದ ಸ್ಥಳಗಳು',
+    map: 'ನಕ್ಷೆ',
+    savedPlaces: 'ಉಳಿಸಿದ ಸ್ಥಳಗಳು',
+    offlineMaps: 'ಆಫ್‌ಲೈನ್ ನಕ್ಷೆಗಳು',
+    routeOptions: 'ಮಾರ್ಗ ಆಯ್ಕೆಗಳು',
+    settings: 'ಸೆಟ್ಟಿಂಗ್‌ಗಳು',
+    language: 'ಭಾಷೆ',
+    darkMode: 'ಡಾರ್ಕ್ ಮೋಡ್',
   },
 
   bn: {
@@ -423,6 +479,13 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'কোনো জিপিএস সংকেত নেই',
     tapMapToSetLocation: 'আপনার প্রাথমিক অবস্থান নির্ধারণ করতে মানচিত্রে ট্যাপ করুন',
     nearbyPlaces: 'কাছাকাছি স্থান',
+    map: 'মানচিত্র',
+    savedPlaces: 'সংরক্ষিত স্থান',
+    offlineMaps: 'অফলাইন মানচিত্র',
+    routeOptions: 'রুট বিকল্প',
+    settings: 'সেটিংস',
+    language: 'ভাষা',
+    darkMode: 'ডার্ক মোড',
   },
 
   pa: {
@@ -468,5 +531,12 @@ export const TRANSLATIONS: Record<SupportedLanguage, TranslationStrings> = {
     noGpsSignalTitle: 'ਕੋਈ ਜੀਪੀਐਸ ਸਿਗਨਲ ਨਹੀਂ',
     tapMapToSetLocation: 'ਆਪਣਾ ਸ਼ੁਰੂਆਤੀ ਟਿਕਾਣਾ ਸੈੱਟ ਕਰਨ ਲਈ ਨਕਸ਼ੇ ਤੇ ਟੈਪ ਕਰੋ',
     nearbyPlaces: 'ਨੇੜਲੀਆਂ ਥਾਵਾਂ',
+    map: 'ਨਕਸ਼ਾ',
+    savedPlaces: 'ਸੁਰੱਖਿਅਤ ਕੀਤੀਆਂ ਥਾਵਾਂ',
+    offlineMaps: 'ਔਫਲਾਈਨ ਨਕਸ਼ੇ',
+    routeOptions: 'ਰੂਟ ਵਿਕਲਪ',
+    settings: 'ਸੈਟਿੰਗਾਂ',
+    language: 'ਭਾਸ਼ਾ',
+    darkMode: 'ਡਾਰਕ ਮੋਡ',
   },
 };

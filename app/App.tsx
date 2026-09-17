@@ -46,14 +46,12 @@
 
 import React from 'react';
 import {
-  Animated,
   LayoutAnimation,
   Platform,
   StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
-  UIManager,
   View,
 } from 'react-native';
 import {
@@ -66,7 +64,6 @@ import {
   GeoJSONSource,
   Layer,
   Marker,
-  RasterSource,
 } from '@maplibre/maplibre-react-native';
 import {
   useDhruvaFusion,
@@ -79,24 +76,31 @@ import { useOfflineMapPack, OfflinePackUiState } from './src/offline/offlinePack
 import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
 import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
 import type { TranslationStrings } from './src/i18n/translations';
+
+import { COLORS as THEME_COLORS, RADIUS } from './src/design/theme';
+import { GlassPanel } from './src/components/GlassPanel';
+import { BottomSheet } from './src/components/BottomSheet';
+import { Sidebar } from './src/components/Sidebar';
+import { DhruvaMarker } from './src/components/DhruvaMarker';
 import { GoogleMapsSearchBar } from './src/navigation/SearchBar';
-import { Destination, RouteData, fetchRoute, snapToRoute, snapToNearestRoad } from './src/navigation/routing';
-import { ThemeProvider, useTheme, ThemeColors } from './src/theme/ThemeContext';
-import { SideMenu } from './src/navigation/SideMenu';
+import { fetchRoute, snapToNearestRoad, snapToRoute } from './src/navigation/routing';
+import type { Destination, RouteData } from './src/navigation/routing';
 
-// A small shared design system instead of colors/radii repeated ad hoc
-// throughout styles — one place to keep the driver UI visually coherent.
-// Removed static COLORS. Theme Context handles colors.
-const RADIUS = { sm: 8, md: 12, lg: 16, pill: 999 };
-
-if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental) {
-  UIManager.setLayoutAnimationEnabledExperimental(true);
-}
-
-// Map style / tile SOURCE — OpenFreeMap's free, no-API-key "liberty" style,
-// with real street-level vector detail. This is an orthogonal concern from
-// the OFFLINE MECHANISM in src/offline/offlinePack.ts: OfflineManager
-// pre-downloads tiles from *whatever* style URL is configured here, so
+const COLORS = {
+  ...THEME_COLORS,
+  canvas: THEME_COLORS.backgroundPrimary,
+  accent: THEME_COLORS.brandCyan,
+  accentSoft: THEME_COLORS.brandCyanGlow,
+  accentDeep: THEME_COLORS.brandCyanSecondary,
+  surfaceMuted: THEME_COLORS.backgroundSecondary,
+  ink: THEME_COLORS.textPrimary,
+  inkSoft: THEME_COLORS.textSecondary,
+  slate: THEME_COLORS.textSecondary,
+  slateSoft: THEME_COLORS.textMuted,
+  slateFaint: THEME_COLORS.textMuted,
+  warn: THEME_COLORS.warning,
+  hudBg: THEME_COLORS.glassPrimary,
+};
 // swapping this constant for a different production style later doesn't
 // change how offline works, just what map gets shown.
 //
@@ -117,7 +121,6 @@ if (Platform.OS === 'android' && UIManager.setLayoutAnimationEnabledExperimental
 // entirely. Confirmed OpenFreeMap's glyphs are hosted at
 // tiles.openfreemap.org, not demotiles.maplibre.org.
 const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
-const DARK_MAP_STYLE_URL = 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json';
 
 // Non-casing, non-rail line layers from the OpenFreeMap Liberty style's
 // "transportation" source layer (checked directly against the style JSON at
@@ -181,9 +184,6 @@ const SensorHud = React.memo(function SensorHudView({
   modelVelocityKmh: number | null;
   t: TranslationStrings;
 }) {
-  const { colors } = useTheme();
-  const styles = React.useMemo(() => createStyles(colors), [colors]);
-
   return (
     <View style={styles.hud} pointerEvents="box-none">
       <Text style={styles.hudTitle}>{t.diagnosticsTitle}</Text>
@@ -220,8 +220,6 @@ const SensorHud = React.memo(function SensorHudView({
 });
 
 function HudRow({ label, v }: { label: string; v: Vector3 | null }) {
-  const { colors } = useTheme();
-  const styles = React.useMemo(() => createStyles(colors), [colors]);
   return (
     <Text style={styles.hudLine}>
       {label}: {v ? `${v.x.toFixed(2)}, ${v.y.toFixed(2)}, ${v.z.toFixed(2)}` : '—'}
@@ -256,9 +254,6 @@ function OfflinePackButton({
   const isDownloading = state.phase === 'downloading';
   const isError = state.phase === 'error';
 
-  const { colors } = useTheme();
-  const styles = React.useMemo(() => createStyles(colors), [colors]);
-
   return (
     <TouchableOpacity
       style={[
@@ -287,70 +282,6 @@ function OfflinePackButton({
   );
 }
 
-/** A slow, continuous breathing pulse behind the location puck — a
- * standard "this is you, live" affordance (Google/Apple Maps both use a
- * version of it). Purely decorative: Animated.loop with useNativeDriver,
- * so it costs nothing on the JS thread once started. */
-function usePulseAnimation(): Animated.Value {
-  const pulse = React.useRef(new Animated.Value(0)).current;
-  React.useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, { toValue: 1, duration: 1600, useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 0, duration: 0, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulse]);
-  return pulse;
-}
-
-const DirectionalPointer = React.memo(function DirectionalPointerView({
-  headingDeg,
-  mapBearing = 0,
-}: {
-  headingDeg: number | null;
-  mapBearing?: number;
-}) {
-  // Arrow shows real-world heading relative to the rendered map:
-  // (headingDeg - mapBearing) keeps the arrow locked to true world direction (stationary on the map)
-  // regardless of how the user spins or rotates the map with two fingers.
-  const { colors } = useTheme();
-  const styles = React.useMemo(() => createStyles(colors), [colors]);
-
-  const effectiveRotation =
-    headingDeg != null ? (headingDeg - mapBearing + 360) % 360 : 0;
-  const rotationStr = `${Math.round(effectiveRotation)}deg`;
-  const pulse = usePulseAnimation();
-  const pulseScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [0.6, 1.9] });
-  const pulseOpacity = pulse.interpolate({ inputRange: [0, 0.7, 1], outputRange: [0.35, 0.08, 0] });
-
-  return (
-    <View style={styles.pointerContainer}>
-      {/* Directional Vision / Forward Beam (Google Maps style) */}
-      <View style={[styles.coneWrapper, { transform: [{ rotate: rotationStr }] }]}>
-        <View style={styles.headingBeam} />
-      </View>
-
-      {/* Live breathing pulse — the "you are here, tracking" affordance */}
-      <Animated.View
-        style={[
-          styles.pulseRing,
-          { opacity: pulseOpacity, transform: [{ scale: pulseScale }] },
-        ]}
-      />
-
-      {/* Core Location Circle with Navigation Arrow */}
-      <View style={styles.positionBadge}>
-        <View style={[styles.navArrowWrapper, { transform: [{ rotate: rotationStr }] }]}>
-          <View style={styles.navArrowHead} />
-        </View>
-      </View>
-    </View>
-  );
-});
-
 const DriverTopCard = React.memo(function DriverTopCardView({
   fusedSpeedKmh,
   isStationary,
@@ -362,8 +293,11 @@ const DriverTopCard = React.memo(function DriverTopCardView({
   uncertaintyM,
   onToggleDiagnostics,
   showDiagnostics,
+  onOpenLanguage,
+  currentLangCode,
   t,
   cardinalDirection,
+  isDarkMode = true,
 }: {
   fusedSpeedKmh: number;
   isStationary: boolean;
@@ -375,18 +309,18 @@ const DriverTopCard = React.memo(function DriverTopCardView({
   uncertaintyM: number | null;
   onToggleDiagnostics: () => void;
   showDiagnostics: boolean;
+  onOpenLanguage: () => void;
+  currentLangCode: string;
   t: TranslationStrings;
   cardinalDirection: (deg: number | null) => string;
+  isDarkMode?: boolean;
 }) {
-  const { colors } = useTheme();
-  const styles = React.useMemo(() => createStyles(colors), [colors]);
-
   return (
-    <View style={styles.driverCard}>
+    <View style={[styles.driverCard, !isDarkMode && styles.driverCardLight]}>
       <View style={styles.driverCardRow}>
         {/* Speedometer */}
-        <View style={styles.speedBox}>
-          <Text style={styles.speedNumber}>
+        <View style={[styles.speedBox, !isDarkMode && styles.speedBoxLight]}>
+          <Text style={[styles.speedNumber, !isDarkMode && styles.speedNumberLight]}>
             {isStationary ? '0' : Math.round(fusedSpeedKmh)}
           </Text>
           <Text style={styles.speedUnit}>{t.speedUnit}</Text>
@@ -398,33 +332,41 @@ const DriverTopCard = React.memo(function DriverTopCardView({
             <View
               style={[
                 styles.statusIndicatorDot,
-                { backgroundColor: isStationary ? colors.warn : colors.success },
+                { backgroundColor: isStationary ? COLORS.warn : COLORS.success },
               ]}
             />
-            <Text style={styles.statusBadgeText}>
+            <Text style={[styles.statusBadgeText, !isDarkMode && styles.statusBadgeTextLight]}>
               {isStationary ? t.stopped : t.driving}
             </Text>
           </View>
           <TouchableOpacity onPress={onToggleDiagnostics} activeOpacity={0.7} hitSlop={{ top: 4, bottom: 4 }}>
-            <Text style={styles.headingText}>
+            <Text style={[styles.headingText, !isDarkMode && styles.headingTextLight]}>
               🧭 {headingDeg != null ? `${Math.round(headingDeg)}° ${cardinalDirection(headingDeg)}` : t.aligning}
               <Text style={styles.calibratedTag}> · {t.calibrated}</Text>
             </Text>
           </TouchableOpacity>
           {isInertialOnly ? (
             <Text style={styles.inertialOnlyText}>
-              {t.gnssLostInertial}{gnssAgeSec != null ? ` · ${Math.round(gnssAgeSec)}s` : ''}
+              DR MODE · {t.gnssLostInertial}{gnssAgeSec != null ? ` · ${Math.round(gnssAgeSec)}s` : ''}
               {uncertaintyM != null ? ` · ±${Math.round(uncertaintyM)}m` : ''}
             </Text>
           ) : (
-            <Text style={styles.gpsAccuracyText}>
+            <Text style={[styles.gpsAccuracyText, !isDarkMode && styles.gpsAccuracyTextLight]}>
               {t.gnssLive} · {gpsStatus === 'live' ? `±${Math.round(accuracy ?? 10)}m` : gpsStatus}
             </Text>
           )}
         </View>
 
-        {/* Removed Language Switcher from here */}
+        {/* Action Buttons (Language & Diagnostics) */}
         <View style={styles.topActionsCol}>
+          <TouchableOpacity
+            style={styles.langToggleBtn}
+            onPress={onOpenLanguage}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.langToggleText}>🌐 {currentLangCode.toUpperCase()}</Text>
+          </TouchableOpacity>
+
           <TouchableOpacity
             style={[styles.diagToggleBtn, showDiagnostics && styles.diagToggleBtnActive]}
             onPress={onToggleDiagnostics}
@@ -445,11 +387,8 @@ function AppContent() {
   const insets = useSafeAreaInsets();
   const { t, cardinalDirection, language } = useLanguage();
   const [showLanguageModal, setShowLanguageModal] = React.useState(false);
-  const [isMenuOpen, setIsMenuOpen] = React.useState(false);
-  const [isManualLocationMode, setIsManualLocationMode] = React.useState(false);
-
-  const { colors, mapViewMode, isDarkMode } = useTheme();
-  const styles = React.useMemo(() => createStyles(colors), [colors]);
+  const [isSidebarVisible, setIsSidebarVisible] = React.useState(false);
+  const [isDarkMode, setIsDarkMode] = React.useState(true);
 
   const state = useDhruvaFusion();
   // isInertialOnly is derived in the hook rather than here — it has to
@@ -538,7 +477,7 @@ function AppContent() {
           zoom: 16,
           duration: 800,
         });
-      } catch { }
+      } catch {}
     }
   };
 
@@ -670,25 +609,23 @@ function AppContent() {
   return (
     <View style={styles.container}>
       <MapLibreMap
-        key={`map-${isDarkMode ? 'dark' : 'light'}-${mapViewMode}`}
         ref={mapRef}
         style={styles.map}
-        mapStyle={isDarkMode ? DARK_MAP_STYLE_URL : MAP_STYLE_URL} // Base style stays the same across view modes — satellite/terrain are overlaid as raster layers below, not a different base style
+        mapStyle={MAP_STYLE_URL}
         // `compass`, not `compassEnabled` — the latter isn't a prop on this
         // version of @maplibre/maplibre-react-native's Map, and using it
-        // broke the typecheck and the Jest render outright.
+        // broke the typecheck and the Jest render outright. Also required:
+        // it defaults to false, so omitting it hides the compass entirely.
         compass={true}
         compassPosition={{
-          bottom: Math.round(insets.bottom + 85),
+          bottom: Math.round(insets.bottom + 420),
           left: 16,
         }}
+
+
         onTouchStart={() => setIsFollowingUser(false)}
         onPress={event => {
-          if (isManualLocationMode) {
-            const [lon, lat] = event.nativeEvent.lngLat;
-            setManualOrigin(lat, lon);
-            setIsManualLocationMode(false);
-          } else if (gpsNeverFixedTimeout && !fusedLatLon) {
+          if (gpsNeverFixedTimeout && !fusedLatLon) {
             const [lon, lat] = event.nativeEvent.lngLat;
             setManualOrigin(lat, lon);
           }
@@ -716,20 +653,11 @@ function AppContent() {
               : undefined
           }
           zoom={isFollowingUser && displayLatLon ? DEFAULT_ZOOM : undefined}
+          pitch={60} // Tilted perspective camera
           duration={0}
         />
-
-        {mapViewMode === 'satellite' && (
-          <RasterSource id="satellite-source" tiles={['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}']}>
-            <Layer id="satellite-layer" type="raster" style={{ rasterOpacity: 1 }} />
-          </RasterSource>
-        )}
-        {mapViewMode === 'terrain' && (
-          <RasterSource id="terrain-source" tiles={['https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}']}>
-            <Layer id="terrain-layer" type="raster" style={{ rasterOpacity: 1 }} />
-          </RasterSource>
-        )}
-
+        
+        {/* Dark map overrides removed to fix native MapLibre style crash */}
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
             <Layer
@@ -737,7 +665,7 @@ function AppContent() {
               type="fill"
               source="dhruvaConfidenceSource"
               paint={{
-                'fill-color': isInertialOnly ? colors.warn : colors.accent,
+                'fill-color': isInertialOnly ? THEME_COLORS.warning : THEME_COLORS.brandCyanSecondary,
                 'fill-opacity': isInertialOnly ? 0.18 : 0.13,
               }}
             />
@@ -746,14 +674,15 @@ function AppContent() {
               type="line"
               source="dhruvaConfidenceSource"
               paint={{
-                'line-color': isInertialOnly ? colors.warn : colors.accent,
+                'line-color': isInertialOnly ? THEME_COLORS.warning : THEME_COLORS.brandCyanSecondary,
                 'line-width': isInertialOnly ? 2 : 1.5,
                 'line-opacity': isInertialOnly ? 0.8 : 0.55,
               }}
             />
           </GeoJSONSource>
         )}
-        {/* Active Navigation Route (Google Maps style polyline with Traffic) */}
+        
+        {/* Active Navigation Route (Cyan style) */}
         {activeRoute && (
           <GeoJSONSource id="dhruvaRouteSource" data={activeRoute.geoJson}>
             <Layer
@@ -762,16 +691,9 @@ function AppContent() {
               source="dhruvaRouteSource"
               layout={{ 'line-cap': 'round', 'line-join': 'round' }}
               paint={{
-                'line-color': [
-                  'match',
-                  ['get', 'congestion'],
-                  'fast', '#185ABC', // Blue casing
-                  'moderate', '#B45309', // Dark orange casing
-                  'heavy', '#991B1B', // Dark red casing
-                  '#185ABC'
-                ],
-                'line-width': 8,
-                'line-opacity': 0.85,
+                'line-color': THEME_COLORS.brandCyanGlow,
+                'line-width': 12,
+                'line-opacity': 0.5,
               }}
             />
             <Layer
@@ -780,15 +702,8 @@ function AppContent() {
               source="dhruvaRouteSource"
               layout={{ 'line-cap': 'round', 'line-join': 'round' }}
               paint={{
-                'line-color': [
-                  'match',
-                  ['get', 'congestion'],
-                  'fast', '#4285F4', // Blue fill
-                  'moderate', '#F59E0B', // Orange fill
-                  'heavy', '#EF4444', // Red fill
-                  '#4285F4'
-                ],
-                'line-width': 5,
+                'line-color': THEME_COLORS.brandCyan,
+                'line-width': 4,
                 'line-opacity': 1.0,
               }}
             />
@@ -804,9 +719,6 @@ function AppContent() {
             <View style={styles.destinationMarker}>
               <View style={styles.destinationPinBubble}>
                 <Text style={styles.destinationPinIcon}>🏁</Text>
-                <Text style={styles.destinationPinLabel} numberOfLines={1}>
-                  {activeRoute.destination.name}
-                </Text>
               </View>
               <View style={styles.destinationPinArrow} />
             </View>
@@ -815,36 +727,52 @@ function AppContent() {
 
         {displayLatLon && (
           <Marker lngLat={[displayLatLon.lon, displayLatLon.lat]} anchor="center">
-            <DirectionalPointer headingDeg={headingDeg} mapBearing={mapBearing} />
+            <DhruvaMarker headingDeg={headingDeg} mapBearing={mapBearing} />
           </Marker>
         )}
       </MapLibreMap>
 
-      {/* Manual location fallback: GPS never produced a fix at all (no
-          signal, permission denied, no network positioning either), so
-          dead reckoning has no starting point — pointerEvents="none" lets
-          the tap that sets it land on the map underneath, not this card. */}
+
+
       {gpsNeverFixedTimeout && !fusedLatLon && (
         <View style={styles.noGpsPromptContainer} pointerEvents="none">
-          <View style={styles.noGpsPromptCard}>
+          <GlassPanel style={styles.noGpsPromptCard}>
             <Text style={styles.noGpsPromptTitle}>{t.noGpsSignalTitle}</Text>
             <Text style={styles.noGpsPromptBody}>{t.tapMapToSetLocation}</Text>
-          </View>
+          </GlassPanel>
         </View>
       )}
 
-      {/* Top Navigation Cards (Google Maps Driver View) */}
-      <View style={[styles.topCardContainer, { top: insets.top + 8 }]}>
-        {/* Google Maps Search Bar (Disabled as soon as GPS is off) */}
-        <GoogleMapsSearchBar
-          isGpsOff={isInertialOnly}
-          onSelectDestination={handleSelectDestination}
-          userLat={fusedLatLon?.lat}
-          userLon={fusedLatLon?.lon}
-          t={t}
-          onMenuPress={() => setIsMenuOpen(true)}
-        />
+      {/* Top Floating Status Bar & Navigation Header */}
+      <View style={[styles.topCardContainer, { top: insets.top + 8 }]} pointerEvents="box-none">
+        
+        {/* Top Header Row */}
+        <View style={styles.headerRow}>
+          <TouchableOpacity 
+            style={[styles.hamburgerBtn, !isDarkMode && styles.hamburgerBtnLight]}
+            onPress={() => setIsSidebarVisible(true)}
+          >
+            <Text style={[styles.hamburgerIcon, !isDarkMode && styles.hamburgerIconLight]}>☰</Text>
+          </TouchableOpacity>
 
+          <View style={{ flex: 1, paddingHorizontal: 12 }}>
+            <GoogleMapsSearchBar 
+              isGpsOff={!fusedLatLon} 
+              onSelectDestination={handleSelectDestination}
+              userLat={fusedLatLon?.lat}
+              userLon={fusedLatLon?.lon}
+              t={t}
+              isDarkMode={isDarkMode}
+            />
+          </View>
+
+          <View style={[styles.offlineStatusPill, !isDarkMode && styles.offlineStatusPillLight]}>
+            <Text style={styles.offlineStatusIcon}>📡</Text>
+            <Text style={[styles.offlineStatusText, !isDarkMode && styles.offlineStatusTextLight]}>Offline Mode</Text>
+          </View>
+        </View>
+
+        {/* Driver Status Panel (styled like Route Instructions) */}
         <DriverTopCard
           fusedSpeedKmh={liveSpeed}
           isStationary={isStationary}
@@ -856,92 +784,67 @@ function AppContent() {
           uncertaintyM={uncertaintyM}
           onToggleDiagnostics={toggleDiagnostics}
           showDiagnostics={showDiagnostics}
+          onOpenLanguage={() => setShowLanguageModal(true)}
+          currentLangCode={language}
           t={t}
           cardinalDirection={cardinalDirection}
+          isDarkMode={isDarkMode}
         />
-
-        {/* Manual Location Mode Prompt */}
-        {isManualLocationMode && (
-          <View style={styles.noGpsPromptContainer}>
-            <View style={styles.noGpsPromptCard}>
-              <Text style={styles.noGpsPromptTitle}>Tap Map to Set Location</Text>
-              <Text style={styles.noGpsPromptBody}>
-                Tap anywhere on the map to manually set your starting position for Dead Reckoning.
-              </Text>
-              <TouchableOpacity
-                style={[styles.exitRouteButton, { marginTop: 12 }]}
-                onPress={() => setIsManualLocationMode(false)}
-              >
-                <Text style={styles.exitRouteButtonText}>Cancel</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
+        {showDiagnostics && (
+          <SensorHud
+            accel={state.accel}
+            gyro={state.gyro}
+            mag={state.mag}
+            gps={state.gps}
+            gpsStatus={state.gpsStatus}
+            fused={state.fused}
+            headingDeg={state.headingDeg}
+            rawHeadingDeg={state.rawHeadingDeg}
+            uncertaintyM={state.uncertaintyM}
+            modelStatus={state.modelStatus}
+            modelVelocityKmh={state.modelVelocityKmh}
+            t={t}
+          />
         )}
-
-        {/* Active Route Summary Card */}
-        {activeRoute && (
-          <View style={styles.activeRouteCard}>
-            <View style={styles.activeRouteInfoCol}>
-              <View style={styles.activeRouteHeaderRow}>
-                <Text style={styles.activeRouteTag}>🏁 {t.routeOverview || 'Active Route'}</Text>
-                {isInertialOnly && (
-                  <View style={styles.inertialRouteBadge}>
-                    <Text style={styles.inertialRouteBadgeText}>DR MODE</Text>
-                  </View>
-                )}
-              </View>
-              <Text style={styles.activeRouteDestName} numberOfLines={1}>
-                {activeRoute.destination.name}
-              </Text>
-              <Text style={styles.activeRouteMetrics}>
-                {activeRoute.durationMin} min · {activeRoute.distanceKm} km
-              </Text>
-            </View>
-            <TouchableOpacity
-              style={styles.exitRouteButton}
-              onPress={handleExitRoute}
-              activeOpacity={0.8}
-            >
-              <Text style={styles.exitRouteButtonText}>✕ {t.exitRoute || 'Exit'}</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Collapsible Telemetry Diagnostics */}
-        {showDiagnostics && <SensorHud {...state} t={t} />}
       </View>
 
-      {/* Bottom Floating Bar */}
-      <View style={[styles.bottomContainer, { bottom: insets.bottom + 16 }]}>
-        <View style={styles.bottomBarRow}>
-          <View style={styles.bottomBarButtonSlot}>
-            <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} t={t} />
-          </View>
-          <TouchableOpacity
-            style={[styles.recenterFab, isFollowingUser && styles.recenterFabActive]}
-            onPress={handleRecenter}
-            activeOpacity={0.8}
-          >
-            <Text style={[styles.recenterIcon, isFollowingUser && styles.recenterIconActive]}>⌖</Text>
-          </TouchableOpacity>
-        </View>
+      {/* Right Map Controls (Vertical) */}
+      <View style={[styles.rightControls, { bottom: insets.bottom + 140 }]} pointerEvents="box-none">
+        <TouchableOpacity
+          style={[styles.mapControlBtn, !isDarkMode && styles.mapControlBtnLight, isFollowingUser && styles.mapControlActive]}
+          onPress={handleRecenter}
+        >
+           <Text style={[styles.mapControlIcon, !isDarkMode && styles.mapControlIconLight, isFollowingUser && styles.mapControlIconActive]}>⌖</Text>
+        </TouchableOpacity>
       </View>
+
+      {activeRoute && (
+        <BottomSheet
+          destinationName={activeRoute.destination.name}
+          etaStr={`${activeRoute.durationMin} min`}
+          distanceStr={`${activeRoute.distanceKm} km`}
+          currentInstruction="Proceed to route"
+          onExit={handleExitRoute}
+          exitLabel={t.exitRoute || 'Exit'}
+        />
+      )}
 
       <LanguageSelectorModal
         visible={showLanguageModal}
         onClose={() => setShowLanguageModal(false)}
       />
 
-      <SideMenu
-        isOpen={isMenuOpen}
-        onClose={() => setIsMenuOpen(false)}
-        onOpenLanguage={() => setShowLanguageModal(true)}
-        currentLangCode={language}
-        gpsAvailable={!!gps}
-        onSetLocationManual={() => {
-          setIsManualLocationMode(true);
-          setIsMenuOpen(false);
+      <Sidebar 
+        isVisible={isSidebarVisible}
+        onClose={() => setIsSidebarVisible(false)}
+        isDarkMode={isDarkMode}
+        onToggleDarkMode={() => setIsDarkMode(!isDarkMode)}
+        onOpenLanguage={() => {
+          setIsSidebarVisible(false);
+          setShowLanguageModal(true);
         }}
+        currentLangCode={language}
+        t={t}
       />
     </View>
   );
@@ -952,16 +855,117 @@ function App() {
     <SafeAreaProvider>
       <StatusBar barStyle="dark-content" />
       <LanguageProvider>
-        <ThemeProvider>
-          <AppContent />
-        </ThemeProvider>
+        <AppContent />
       </LanguageProvider>
     </SafeAreaProvider>
   );
 }
 
-const createStyles = (colors: ThemeColors) => StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.canvas },
+const styles = StyleSheet.create({
+  darkOverlay: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(2, 6, 23, 0.75)',
+    zIndex: 1, // Above map but below controls
+  },
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    marginBottom: 16,
+    zIndex: 10,
+  },
+  hamburgerBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: RADIUS.full,
+    backgroundColor: 'rgba(11, 18, 32, 0.75)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 217, 255, 0.3)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hamburgerIcon: {
+    color: '#F5FAFF',
+    fontSize: 20,
+  },
+  locationBadge: {
+    flex: 1,
+    marginHorizontal: 12,
+    borderRadius: RADIUS.pill,
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+  },
+  locationBadgeInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  locationBadgeIcon: {
+    fontSize: 16,
+    marginRight: 8,
+  },
+  locationBadgeTitle: {
+    fontSize: 10,
+    color: '#94A3B8',
+  },
+  locationBadgeSubtitle: {
+    fontSize: 13,
+    color: '#F5FAFF',
+    fontWeight: '600',
+  },
+  offlineStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(11, 18, 32, 0.75)',
+    borderWidth: 1,
+    borderColor: 'rgba(0, 217, 255, 0.3)',
+    borderRadius: RADIUS.pill,
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+  },
+  offlineStatusIcon: {
+    fontSize: 12,
+    marginRight: 6,
+  },
+  offlineStatusText: {
+    fontSize: 11,
+    color: COLORS.brandCyan,
+    fontWeight: '700',
+  },
+  rightControls: {
+    position: 'absolute',
+    right: 16,
+    zIndex: 10,
+    alignItems: 'center',
+  },
+  mapControlBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: RADIUS.pill,
+    backgroundColor: 'rgba(11, 18, 32, 0.75)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 12,
+  },
+  mapControlActive: {
+    borderColor: COLORS.brandCyan,
+    backgroundColor: 'rgba(0, 217, 255, 0.15)',
+  },
+  mapControlIcon: {
+    color: '#CBD5E1',
+    fontSize: 20,
+  },
+  mapControlText: {
+    color: '#CBD5E1',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  mapControlIconActive: {
+    color: COLORS.brandCyan,
+  },
+  container: { flex: 1, backgroundColor: COLORS.canvas },
   map: { flex: 1 },
 
   /* Google Maps style navigation marker */
@@ -994,15 +998,15 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: colors.accent,
+    backgroundColor: COLORS.accent,
   },
   positionBadge: {
     width: 24,
     height: 24,
     borderRadius: 12,
-    backgroundColor: colors.surface,
+    backgroundColor: COLORS.surface,
     borderWidth: 2,
-    borderColor: colors.accent,
+    borderColor: COLORS.accent,
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#000',
@@ -1025,7 +1029,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderBottomWidth: 10,
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
-    borderBottomColor: colors.accent,
+    borderBottomColor: COLORS.accent,
     marginTop: -2,
   },
 
@@ -1035,8 +1039,72 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     left: 12,
     right: 12,
   },
+  statusBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+  },
+  statusBrandText: {
+    color: COLORS.ink,
+    fontSize: 16,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+  },
+  statusIconsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  offlineBadge: {
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+    borderRadius: RADIUS.pill,
+    backgroundColor: COLORS.warn,
+  },
+  offlineBadgeText: {
+    color: COLORS.canvas,
+    fontSize: 9,
+    fontWeight: '800',
+  },
+  statusGpsText: {
+    color: COLORS.slate,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  floatingControls: {
+    position: 'absolute',
+    right: 16,
+    alignItems: 'center',
+  },
+  offlineControlSpacer: {
+    marginTop: 16,
+  },
+  glassFab: {
+    width: 48,
+    height: 48,
+    borderRadius: RADIUS.pill,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.borderDefault,
+    elevation: 6,
+  },
+  glassFabActive: {
+    backgroundColor: COLORS.accentSoft,
+    borderColor: COLORS.accent,
+  },
+  glassFabIcon: {
+    color: COLORS.slate,
+    fontSize: 24,
+  },
+  glassFabIconActive: {
+    color: COLORS.accentDeep,
+  },
   driverCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: COLORS.surface,
     borderRadius: RADIUS.lg,
     padding: 14,
     shadowColor: '#0B1220',
@@ -1051,7 +1119,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     justifyContent: 'space-between',
   },
   speedBox: {
-    backgroundColor: colors.inkSoft,
+    backgroundColor: COLORS.inkSoft,
     borderRadius: RADIUS.md,
     paddingVertical: 8,
     paddingHorizontal: 14,
@@ -1060,14 +1128,14 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     minWidth: 74,
   },
   speedNumber: {
-    color: colors.surface,
+    color: COLORS.surface,
     fontSize: 26,
     fontWeight: '800',
     lineHeight: 30,
     letterSpacing: -0.5,
   },
   speedUnit: {
-    color: colors.slateFaint,
+    color: COLORS.slateFaint,
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.6,
@@ -1092,28 +1160,28 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   statusBadgeText: {
     fontSize: 15,
     fontWeight: '700',
-    color: colors.ink,
+    color: COLORS.ink,
     letterSpacing: -0.2,
   },
   headingText: {
     fontSize: 12.5,
     fontWeight: '600',
-    color: colors.slate,
+    color: COLORS.slate,
     marginBottom: 2,
   },
   calibratedTag: {
     fontSize: 11,
     fontWeight: '700',
-    color: colors.accent,
+    color: COLORS.accent,
   },
   gpsAccuracyText: {
     fontSize: 11,
-    color: colors.slateSoft,
+    color: COLORS.slateSoft,
     fontWeight: '500',
   },
   inertialOnlyText: {
     fontSize: 11,
-    color: colors.warn,
+    color: COLORS.warn,
     fontWeight: '800',
     letterSpacing: 0.3,
   },
@@ -1143,40 +1211,40 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingVertical: 7,
     paddingHorizontal: 10,
     borderRadius: RADIUS.sm,
-    backgroundColor: colors.surfaceMuted,
+    backgroundColor: COLORS.surfaceMuted,
     alignItems: 'center',
     justifyContent: 'center',
     minWidth: 54,
   },
   diagToggleBtnActive: {
-    backgroundColor: colors.accentSoft,
+    backgroundColor: COLORS.accentSoft,
   },
   diagToggleIcon: {
     fontSize: 17,
-    color: colors.slate,
+    color: COLORS.slate,
   },
   diagToggleIconActive: {
-    color: colors.accentDeep,
+    color: COLORS.accentDeep,
   },
   diagToggleText: {
     fontSize: 10,
     fontWeight: '700',
-    color: colors.slate,
+    color: COLORS.slate,
     marginTop: 1,
   },
   diagToggleTextActive: {
-    color: colors.accentDeep,
+    color: COLORS.accentDeep,
   },
 
   /* Collapsible telemetry HUD */
   hud: {
     marginTop: 10,
-    backgroundColor: colors.hudBg,
+    backgroundColor: COLORS.hudBg,
     borderRadius: RADIUS.md,
     padding: 14,
   },
   hudTitle: {
-    color: colors.surface,
+    color: COLORS.surface,
     fontWeight: '700',
     marginBottom: 8,
     fontSize: 11,
@@ -1210,14 +1278,14 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.12)',
   },
   hudBtnAccent: {
-    backgroundColor: colors.accent,
-    borderColor: colors.accent,
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
   },
   hudBtnMuted: {
     backgroundColor: 'rgba(255,255,255,0.04)',
   },
   hudBtnText: {
-    color: colors.surface,
+    color: COLORS.surface,
     fontSize: 11,
     fontWeight: '700',
   },
@@ -1236,49 +1304,50 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     flex: 1,
     marginRight: 10,
   },
+  
   offlineButton: {
-    backgroundColor: colors.accent,
-    borderRadius: RADIUS.lg,
-    paddingVertical: 14,
-    paddingHorizontal: 18,
+    backgroundColor: 'rgba(17, 24, 39, 0.85)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+    borderRadius: 24,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     alignItems: 'center',
     overflow: 'hidden',
-    shadowColor: '#0B1220',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.18,
-    shadowRadius: 10,
-    elevation: 6,
   },
   offlineButtonComplete: {
-    backgroundColor: colors.success,
+    borderColor: '#34D399',
+    backgroundColor: 'rgba(52, 211, 153, 0.1)',
   },
   offlineButtonError: {
-    backgroundColor: colors.danger,
+    borderColor: '#F87171',
+    backgroundColor: 'rgba(248, 113, 113, 0.1)',
   },
   offlineButtonText: {
-    color: colors.surface,
+    color: '#F5FAFF',
     fontWeight: '700',
-    fontSize: 14,
+    fontSize: 12,
     textAlign: 'center',
+    letterSpacing: 1,
   },
   offlineProgressTrack: {
     marginTop: 8,
     width: '100%',
     height: 4,
     borderRadius: 2,
-    backgroundColor: 'rgba(255,255,255,0.28)',
+    backgroundColor: 'rgba(255,255,255,0.1)',
     overflow: 'hidden',
   },
   offlineProgressFill: {
     height: '100%',
-    borderRadius: 2,
-    backgroundColor: colors.surface,
+    backgroundColor: '#00D9FF',
   },
+
   recenterFab: {
     width: 54,
     height: 54,
     borderRadius: RADIUS.pill,
-    backgroundColor: colors.surface,
+    backgroundColor: COLORS.surface,
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#0B1220',
@@ -1287,19 +1356,19 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     shadowRadius: 10,
     elevation: 7,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: COLORS.borderDefault,
   },
   recenterFabActive: {
-    backgroundColor: colors.accentSoft,
-    borderColor: colors.accent,
+    backgroundColor: COLORS.accentSoft,
+    borderColor: COLORS.accent,
   },
   recenterIcon: {
     fontSize: 24,
-    color: colors.slate,
+    color: COLORS.slate,
     fontWeight: '600',
   },
   recenterIconActive: {
-    color: colors.accentDeep,
+    color: COLORS.accentDeep,
   },
 
   /* Active navigation route card */
@@ -1311,13 +1380,13 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     alignItems: 'center',
   },
   noGpsPromptCard: {
-    backgroundColor: colors.surface,
+    backgroundColor: COLORS.surface,
     borderRadius: RADIUS.lg,
     paddingVertical: 16,
     paddingHorizontal: 20,
     alignItems: 'center',
     borderWidth: 1.5,
-    borderColor: colors.warn,
+    borderColor: COLORS.warn,
     shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.2,
@@ -1327,17 +1396,17 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   noGpsPromptTitle: {
     fontSize: 15,
     fontWeight: '700',
-    color: colors.warn,
+    color: COLORS.warn,
     marginBottom: 4,
   },
   noGpsPromptBody: {
     fontSize: 13,
-    color: colors.slate,
+    color: COLORS.slate,
     textAlign: 'center',
   },
   activeRouteCard: {
     marginTop: 8,
-    backgroundColor: colors.surface,
+    backgroundColor: COLORS.surface,
     borderRadius: RADIUS.lg,
     paddingVertical: 10,
     paddingHorizontal: 14,
@@ -1365,7 +1434,7 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   activeRouteTag: {
     fontSize: 10,
     fontWeight: '700',
-    color: colors.accentDeep,
+    color: COLORS.accentDeep,
     letterSpacing: 0.4,
     textTransform: 'uppercase',
   },
@@ -1385,12 +1454,12 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
   activeRouteDestName: {
     fontSize: 14,
     fontWeight: '700',
-    color: colors.ink,
+    color: COLORS.ink,
   },
   activeRouteMetrics: {
     fontSize: 12,
     fontWeight: '600',
-    color: colors.success,
+    color: COLORS.success,
     marginTop: 1,
   },
   exitRouteButton: {
@@ -1446,6 +1515,51 @@ const createStyles = (colors: ThemeColors) => StyleSheet.create({
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
     borderTopColor: '#EA4335',
+  },
+
+  /* ============ LIGHT MODE OVERRIDES ============ */
+  hamburgerBtnLight: {
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    borderColor: '#E2E8F0',
+  },
+  hamburgerIconLight: {
+    color: '#1E293B',
+  },
+  offlineStatusPillLight: {
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    borderColor: '#E2E8F0',
+  },
+  offlineStatusTextLight: {
+    color: '#0F172A',
+  },
+  driverCardLight: {
+    backgroundColor: '#FFFFFF',
+    shadowColor: '#000000',
+    shadowOpacity: 0.08,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  speedBoxLight: {
+    backgroundColor: '#0F172A',
+  },
+  speedNumberLight: {
+    color: '#FFFFFF',
+  },
+  statusBadgeTextLight: {
+    color: '#0F172A',
+  },
+  headingTextLight: {
+    color: '#475569',
+  },
+  gpsAccuracyTextLight: {
+    color: '#64748B',
+  },
+  mapControlBtnLight: {
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
+    borderColor: '#E2E8F0',
+  },
+  mapControlIconLight: {
+    color: '#334155',
   },
 });
 
