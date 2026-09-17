@@ -66,7 +66,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }),
       ]).start();
     }
-  }, [isVisible]);
+  }, [isVisible, slideAnim, fadeAnim]);
 
   if (!isVisible && (slideAnim as any)._value === -SIDEBAR_WIDTH) {
     return null; // completely unmounted when hidden

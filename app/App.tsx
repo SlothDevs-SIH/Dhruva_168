@@ -818,7 +818,7 @@ function AppContent() {
         </TouchableOpacity>
       </View>
 
-      {activeRoute && (
+      {activeRoute ? (
         <BottomSheet
           destinationName={activeRoute.destination.name}
           etaStr={`${activeRoute.durationMin} min`}
@@ -827,6 +827,14 @@ function AppContent() {
           onExit={handleExitRoute}
           exitLabel={t.exitRoute || 'Exit'}
         />
+      ) : (
+        <View style={[styles.bottomContainer, { bottom: insets.bottom + 16 }]}>
+          <View style={styles.bottomBarRow}>
+            <View style={styles.bottomBarButtonSlot}>
+              <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} t={t} />
+            </View>
+          </View>
+        </View>
       )}
 
       <LanguageSelectorModal
