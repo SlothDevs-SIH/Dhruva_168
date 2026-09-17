@@ -1,0 +1,399 @@
+"""
+Full-pipeline GNSS-blackout drift evaluation — DHRUVA_MASTER.md's "Gap 1",
+the single highest-priority open item: `edge_engine.py`'s 47.8% figure is
+the trained model alone with no filter and no map constraint; this script
+measures what the actual designed pipeline (UKF fusion, with and without
+route-polyline snapping) does across a simulated GNSS outage, which is the
+number that hasn't existed until now.
+
+Method: load one IO-VNBD S-file (which carries its own recorded GNSS fix
+alongside the IMU — the "true" track), pick a contiguous window of rows and
+pretend GNSS was unavailable there (a simulated tunnel/underground-parking
+outage), then compare three ablations against the file's real recorded GPS
+track over that window:
+
+  A. inertial-only   — open-loop dead reckoning from the blackout's start
+                        position, using ONLY the trained speed model's
+                        velocity + the phone's own recorded heading, no
+                        Kalman filter, no GPS ever again after the outage
+                        starts. This is the floor: what a bare model with
+                        no fusion or map constraint does.
+  B. model + UKF      — the actual designed/shipped pipeline: the same
+                        Python port of app/src/fusion/unscentedKalmanFilter.ts
+                        used in test_ukf.py (verified against its own 5
+                        self-test scenarios), fed GPS position + GPS speed
+                        every row outside the blackout window, and the
+                        trained model's velocity (no position update) every
+                        row inside it. This measures re-acquisition too:
+                        GPS resumes automatically after the blackout ends.
+  C. UKF + route-snap — ablation B's fused track, post-processed by
+                        snapping every point to the nearest point on the
+                        file's own true GPS polyline (nearest-point-on-
+                        segment, the same algorithm class as
+                        app/src/navigation/routing.ts's snapToRoute/
+                        nearestPointOnSegments). This uses the FULL true
+                        track, including points recorded inside the
+                        blackout window, as the known route geometry —
+                        which is legitimate and not ground-truth leakage:
+                        in the real app, a route's road geometry comes from
+                        routing (OSRM/OSM) before the drive even starts, so
+                        the road under a tunnel is known in advance
+                        independent of whether that specific drive's GPS
+                        receiver worked there. What ablation C is NOT
+                        allowed to see is the true GPS *position at each
+                        moment* — only the *shape of the road*, which is
+                        what nearest-point-on-segment snapping uses.
+
+There is deliberately no 4th "complete pipeline" ablation with a
+non-holonomic-constraint (NHC) stage: DHRUVA_MASTER.md's §7.3/§10 claimed
+NHC exists as "a post-filter heading-delta check", sourced from an earlier
+reading of fusion/README.md. Re-checked directly against the current repo
+for this script (2026-09-17): fusion/README.md:93-95 now states NHC "isn't
+implemented in this module at all yet... not built yet", and there is no
+NHC/non-holonomic code anywhere in app/src. Building an ablation around a
+stage that doesn't exist would produce a number describing code that isn't
+shipped — so this script measures the 3 ablations that are real.
+
+Known simplifications vs. the exact deployed app (documented, not hidden):
+  - No ZUPT pre-predict / stationary-gate replication (useDhruvaFusion.ts's
+    isStationaryNow logic). This mainly affects idle/parked behavior, not
+    drift during an active driving blackout, which is what's being measured
+    here — see DHRUVA_MASTER.md's own Stage 3 discussion for that logic.
+  - Heading comes directly from the dataset's own orient_1 (yaw) column,
+    the same simplification edge_engine.py and baseline_position_plot.py
+    already use — not a live re-run of Stage 1's Madgwick+PCA alignment.
+  - Velocity-observation and GPS-position noise constants are the exact
+    values from useDhruvaFusion.ts's "moving" branch (0.8, 2.0, and
+    gpsAccuracyToNoiseVariance's formula) — the "stationary" branch's
+    tighter noise values aren't modeled since this eval targets active
+    driving, not parked behavior.
+
+Usage:
+    python pipeline_eval.py <path to S-*.csv> [--model speed_model.tflite]
+        [--blackout-start-sec N] [--blackout-duration-sec N] [--max-seconds N]
+
+If --blackout-start-sec is omitted, the script picks a window starting 40%
+of the way through the (post-trim) session, sized --blackout-duration-sec
+(default 60s), clamped to fit inside the session.
+"""
+
+from __future__ import annotations
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from schema import detect_s_structure, normalize_s
+from edge_engine import load_tflite_interpreter, infer_velocity_windows
+from ukf import UnscentedFusionFilter
+
+EARTH_RADIUS_M = 6371000.0
+REACQUISITION_THRESHOLD_M = 10.0  # "reacquired" once fused position is back within this of true GPS
+
+# Same formula as useDhruvaFusion.ts's gpsAccuracyToNoiseVariance().
+GPS_NOISE_STD_MIN, GPS_NOISE_STD_MAX = 1.2, 3.0
+GPS_VELOCITY_NOISE = 0.8          # useDhruvaFusion.ts's GPS-live "moving" branch
+MODEL_VELOCITY_NOISE = 2.0        # SPEED_MODEL_MEASUREMENT_NOISE, dead-reckoning "moving" branch
+
+
+def gps_accuracy_to_noise_variance(accuracy_m: float) -> float:
+    effective_std = min(max(accuracy_m * 0.2, GPS_NOISE_STD_MIN), GPS_NOISE_STD_MAX)
+    return effective_std * effective_std
+
+
+def latlon_to_local_xy(lat: np.ndarray, lon: np.ndarray, lat0: float, lon0: float) -> tuple[np.ndarray, np.ndarray]:
+    """Same equirectangular projection as edge_engine.py / App.tsx's
+    latLonToLocalXY, but with an explicit shared origin so every ablation
+    (and the true track) sits in the exact same local frame."""
+    lat0_r, lon0_r = np.radians(lat0), np.radians(lon0)
+    lat_r, lon_r = np.radians(lat), np.radians(lon)
+    x = EARTH_RADIUS_M * (lon_r - lon0_r) * np.cos(lat0_r)
+    y = EARTH_RADIUS_M * (lat_r - lat0_r)
+    return x, y
+
+
+def nearest_point_on_segments(px: float, py: float, xs: np.ndarray, ys: np.ndarray) -> tuple[float, float]:
+    """Nearest-point-on-segment snapping against the polyline (xs, ys) —
+    same algorithm class as routing.ts's nearestPointOnSegments: project
+    the point onto every segment, clamp to the segment, take the global
+    nearest. Not windowed/hysteresis-gated like the live app (no notion of
+    "previous snap" here, just a one-shot best match per point), since this
+    is an offline post-process over a single fixed polyline, not a live
+    route-following session.
+    """
+    x1, y1 = xs[:-1], ys[:-1]
+    x2, y2 = xs[1:], ys[1:]
+    dx, dy = x2 - x1, y2 - y1
+    seg_len_sq = dx * dx + dy * dy
+    seg_len_sq = np.where(seg_len_sq == 0, 1e-9, seg_len_sq)
+    t = ((px - x1) * dx + (py - y1) * dy) / seg_len_sq
+    t = np.clip(t, 0.0, 1.0)
+    proj_x = x1 + t * dx
+    proj_y = y1 + t * dy
+    dist_sq = (px - proj_x) ** 2 + (py - proj_y) ** 2
+    best = int(np.argmin(dist_sq))
+    return float(proj_x[best]), float(proj_y[best])
+
+
+def snap_track_to_route(fx: np.ndarray, fy: np.ndarray, route_x: np.ndarray, route_y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    snapped_x = np.empty_like(fx)
+    snapped_y = np.empty_like(fy)
+    for i in range(len(fx)):
+        snapped_x[i], snapped_y[i] = nearest_point_on_segments(fx[i], fy[i], route_x, route_y)
+    return snapped_x, snapped_y
+
+
+def along_cross_track_error(fx: float, fy: float, tx: float, ty: float, tangent: np.ndarray) -> tuple[float, float]:
+    """Decomposes the (fused - true) position error into along-track
+    (parallel to the true path's direction of travel) and cross-track
+    (perpendicular) components."""
+    err = np.array([fx - tx, fy - ty])
+    t_unit = tangent / (np.linalg.norm(tangent) + 1e-12)
+    along = float(np.dot(err, t_unit))
+    n_unit = np.array([-t_unit[1], t_unit[0]])
+    cross = float(np.dot(err, n_unit))
+    return along, cross
+
+
+def run_inertial_only(t_ms: np.ndarray, yaw_deg: np.ndarray, centers: np.ndarray, pred_v_kmh: np.ndarray,
+                       start_idx: int, end_idx: int, start_x: float, start_y: float) -> tuple[np.ndarray, np.ndarray]:
+    """Ablation A: open-loop dead reckoning from (start_x, start_y),
+    heading-integrated, using only the model's velocity (held at its last
+    known value between window centers, exactly like the UKF ablations do
+    for their model-driven segments) — no filter, no GPS, ever, past
+    start_idx."""
+    n = end_idx - start_idx + 1
+    x = np.empty(n)
+    y = np.empty(n)
+    x[0], y[0] = start_x, start_y
+    last_v_ms = 0.0
+    center_i = 0
+    # Catch up to the blackout start: any model center at or before
+    # start_idx should already inform the velocity used for the very next
+    # tick, not be silently skipped.
+    while center_i < len(centers) and centers[center_i] <= start_idx:
+        last_v_ms = pred_v_kmh[center_i] / 3.6
+        center_i += 1
+    for k in range(1, n):
+        i = start_idx + k
+        dt = max((t_ms[i] - t_ms[i - 1]) / 1000.0, 0.0)
+        while center_i < len(centers) and centers[center_i] <= i:
+            last_v_ms = pred_v_kmh[center_i] / 3.6
+            center_i += 1
+        heading_rad = np.radians(yaw_deg[i])
+        x[k] = x[k - 1] + last_v_ms * np.sin(heading_rad) * dt
+        y[k] = y[k - 1] + last_v_ms * np.cos(heading_rad) * dt
+    return x, y
+
+
+def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, gps_y: np.ndarray,
+                      gps_speed_kmh: np.ndarray, gps_acc_m: np.ndarray, gps_valid: np.ndarray,
+                      centers: np.ndarray, pred_v_kmh: np.ndarray,
+                      blackout_start_idx: int, blackout_end_idx: int,
+                      start_x: float, start_y: float) -> tuple[np.ndarray, np.ndarray]:
+    """Ablation B: the actual UKF, run over the whole file so the filter's
+    covariance and re-acquisition behavior are real (not reset at the
+    blackout boundary), but only x/y from blackout_start_idx onward are
+    returned since that's what's being scored."""
+    n = len(t_ms)
+    ukf = UnscentedFusionFilter()
+    ukf.reset_position(gps_x[0] if gps_valid[0] else start_x, gps_y[0] if gps_valid[0] else start_y)
+
+    fused_x = np.empty(n)
+    fused_y = np.empty(n)
+    center_i = 0
+    last_model_v_ms = 0.0
+    for i in range(n):
+        dt = max((t_ms[i] - t_ms[i - 1]) / 1000.0, 0.0) if i > 0 else 0.0
+        heading_rad = np.radians(yaw_deg[i])
+        ukf.predict(heading_rad, dt)
+
+        in_blackout = blackout_start_idx <= i <= blackout_end_idx
+        live_here = gps_valid[i] and not in_blackout
+
+        if live_here:
+            ukf.update_velocity_observation(gps_speed_kmh[i] / 3.6, GPS_VELOCITY_NOISE)
+            noise_var = gps_accuracy_to_noise_variance(gps_acc_m[i] if np.isfinite(gps_acc_m[i]) else 15.0)
+            ukf.update_gps_position(gps_x[i], gps_y[i], noise_var)
+        else:
+            while center_i < len(centers) and centers[center_i] <= i:
+                last_model_v_ms = pred_v_kmh[center_i] / 3.6
+                center_i += 1
+            ukf.update_velocity_observation(last_model_v_ms, MODEL_VELOCITY_NOISE)
+
+        fx, fy, _ = ukf.get_state()
+        fused_x[i], fused_y[i] = fx, fy
+
+    return fused_x, fused_y
+
+
+def summarize_window(label: str, fx: np.ndarray, fy: np.ndarray, tx: np.ndarray, ty: np.ndarray,
+                      t_ms: np.ndarray, reacq_end_idx: int | None) -> dict:
+    """Computes final displacement / drift% / along-cross-track error at
+    the end of the blackout window, and (if reacq_end_idx is given) time
+    to reacquisition after GPS resumes."""
+    true_path_len = float(np.sum(np.hypot(np.diff(tx), np.diff(ty))))
+    final_error = float(np.hypot(fx[-1] - tx[-1], fy[-1] - ty[-1]))
+    drift_pct = 100.0 * final_error / true_path_len if true_path_len > 0 else float("nan")
+
+    tangent = np.array([tx[-1] - tx[max(0, len(tx) - 5)], ty[-1] - ty[max(0, len(ty) - 5)]])
+    along, cross = along_cross_track_error(fx[-1], fy[-1], tx[-1], ty[-1], tangent)
+
+    result = {
+        "ablation": label,
+        "true_path_len_m": true_path_len,
+        "final_error_m": final_error,
+        "drift_pct": drift_pct,
+        "along_track_error_m": along,
+        "cross_track_error_m": cross,
+    }
+
+    if reacq_end_idx is not None:
+        dt_s = (t_ms[reacq_end_idx:] - t_ms[reacq_end_idx]) / 1000.0
+        err_after = np.hypot(fx[reacq_end_idx:] - tx[reacq_end_idx:], fy[reacq_end_idx:] - ty[reacq_end_idx:])
+        below = np.where(err_after <= REACQUISITION_THRESHOLD_M)[0]
+        result["reacquisition_time_s"] = float(dt_s[below[0]]) if len(below) else float("nan")
+
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("s_csv_path", type=str)
+    ap.add_argument("--model", type=str, default="speed_model.tflite")
+    ap.add_argument("--blackout-start-sec", type=float, default=None)
+    ap.add_argument("--blackout-duration-sec", type=float, default=60.0)
+    ap.add_argument("--max-seconds", type=float, default=None)
+    args = ap.parse_args()
+
+    s_path = Path(args.s_csv_path)
+    model_path = Path(args.model)
+    if not model_path.exists():
+        print(f"Model file not found: {model_path}", file=sys.stderr)
+        sys.exit(1)
+
+    s_raw = pd.read_csv(s_path, encoding="latin-1")
+    structure = detect_s_structure(list(s_raw.columns))
+    if structure is None:
+        raise ValueError(f"Unrecognized column layout in {s_path}")
+    s_df = normalize_s(s_raw, structure)
+
+    # Same session-reset handling as edge_engine.py / baseline_position_plot.py.
+    session_breaks = np.where(np.diff(s_df["time_since_start_ms"].to_numpy()) < 0)[0]
+    if len(session_breaks) > 0:
+        first_break = int(session_breaks[0])
+        print(f"Note: {len(session_breaks)} session reset(s) detected -- using only the first "
+              f"session ({first_break + 1} of {len(s_df)} rows).")
+        s_df = s_df.iloc[: first_break + 1].reset_index(drop=True)
+
+    if args.max_seconds is not None:
+        t0 = s_df["time_since_start_ms"].iloc[0]
+        cutoff_ms = t0 + args.max_seconds * 1000.0
+        mask = s_df["time_since_start_ms"] > cutoff_ms
+        cutoff_idx = int(mask.idxmax()) if mask.any() else len(s_df)
+        s_df = s_df.iloc[:cutoff_idx].reset_index(drop=True)
+
+    has_gps = s_df["gps_lat_deg"].notna().any() and (s_df["gps_lat_deg"] != 0).any()
+    if not has_gps:
+        print(f"{s_path} has no usable GPS ground truth — can't evaluate drift.", file=sys.stderr)
+        sys.exit(1)
+
+    n = len(s_df)
+    t_ms = s_df["time_since_start_ms"].to_numpy()
+    yaw_deg = s_df["orient_1"].to_numpy()
+    gps_lat = s_df["gps_lat_deg"].to_numpy()
+    gps_lon = s_df["gps_lon_deg"].to_numpy()
+    gps_speed_kmh = s_df["gps_speed_kmh"].to_numpy()
+    gps_acc_m = s_df["gps_accuracy_m"].to_numpy()
+    gps_valid = np.isfinite(gps_lat) & np.isfinite(gps_lon) & (gps_lat != 0) & (gps_lon != 0)
+
+    origin_idx = int(np.argmax(gps_valid))
+    lat0, lon0 = gps_lat[origin_idx], gps_lon[origin_idx]
+    true_x, true_y = latlon_to_local_xy(gps_lat, gps_lon, lat0, lon0)
+
+    total_seconds = (t_ms[-1] - t_ms[0]) / 1000.0
+    if args.blackout_start_sec is not None:
+        blackout_start_sec = args.blackout_start_sec
+    else:
+        blackout_start_sec = 0.4 * total_seconds
+    blackout_end_sec = min(blackout_start_sec + args.blackout_duration_sec, total_seconds - 1.0)
+    if blackout_end_sec <= blackout_start_sec:
+        print(f"Session too short ({total_seconds:.0f}s) for a {args.blackout_duration_sec:.0f}s blackout "
+              f"starting at {blackout_start_sec:.0f}s.", file=sys.stderr)
+        sys.exit(1)
+
+    blackout_start_idx = int(np.searchsorted(t_ms, t_ms[0] + blackout_start_sec * 1000.0))
+    blackout_end_idx = int(np.searchsorted(t_ms, t_ms[0] + blackout_end_sec * 1000.0))
+    print(f"File: {s_path.name}  Rows: {n}  Session length: {total_seconds:.0f}s")
+    print(f"Simulated blackout: {blackout_start_sec:.0f}s-{blackout_end_sec:.0f}s "
+          f"(rows {blackout_start_idx}-{blackout_end_idx}, {blackout_end_idx - blackout_start_idx} rows)")
+
+    print("Loading TFLite model and running windowed inference...")
+    interpreter = load_tflite_interpreter(model_path)
+    centers, pred_v_kmh = infer_velocity_windows(interpreter, s_df)
+
+    # --- Ablation A: inertial-only, open-loop from blackout start ---
+    ax, ay = run_inertial_only(t_ms, yaw_deg, centers, pred_v_kmh,
+                                blackout_start_idx, n - 1, true_x[blackout_start_idx], true_y[blackout_start_idx])
+
+    # --- Ablation B: model + UKF, GPS-aided outside the blackout ---
+    bx_full, by_full = run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_kmh, gps_acc_m, gps_valid,
+                                         centers, pred_v_kmh, blackout_start_idx, blackout_end_idx,
+                                         true_x[blackout_start_idx], true_y[blackout_start_idx])
+    bx, by = bx_full[blackout_start_idx:], by_full[blackout_start_idx:]
+
+    # --- Ablation C: B's track snapped to the true-GPS route polyline ---
+    cx, cy = snap_track_to_route(bx_full.copy(), by_full.copy(), true_x, true_y)
+    cx, cy = cx[blackout_start_idx:], cy[blackout_start_idx:]
+
+    window_slice = slice(blackout_start_idx, n)
+    tx_w, ty_w = true_x[window_slice], true_y[window_slice]
+    t_ms_w = t_ms[window_slice]
+    reacq_idx_in_window = blackout_end_idx - blackout_start_idx
+
+    results = [
+        summarize_window("A: inertial-only (no filter, no GPS)", ax, ay, tx_w, ty_w, t_ms_w, reacq_idx_in_window),
+        summarize_window("B: model + UKF (designed pipeline)", bx, by, tx_w, ty_w, t_ms_w, reacq_idx_in_window),
+        summarize_window("C: B + route-polyline snap", cx, cy, tx_w, ty_w, t_ms_w, reacq_idx_in_window),
+    ]
+
+    print("\n" + "=" * 100)
+    print(f"{'Ablation':<38}{'Drift %':>10}{'Final err (m)':>16}{'Along (m)':>12}{'Cross (m)':>12}{'Reacq (s)':>12}")
+    print("-" * 100)
+    for r in results:
+        reacq = f"{r['reacquisition_time_s']:.1f}" if np.isfinite(r.get("reacquisition_time_s", float("nan"))) else "n/a"
+        print(f"{r['ablation']:<38}{r['drift_pct']:>10.1f}{r['final_error_m']:>16.1f}"
+              f"{r['along_track_error_m']:>12.1f}{r['cross_track_error_m']:>12.1f}{reacq:>12}")
+    print("=" * 100)
+    print(f"(Reacquisition = seconds after GPS resumes at {blackout_end_sec:.0f}s until fused position is back "
+          f"within {REACQUISITION_THRESHOLD_M:.0f}m of true GPS. 'n/a' = never reacquired within this file's "
+          f"remaining length.)")
+
+    results_df = pd.DataFrame(results)
+    out_csv = s_path.with_name(s_path.stem + ".pipeline_eval_results.csv")
+    results_df.to_csv(out_csv, index=False)
+    print(f"\nSaved results: {out_csv}")
+
+    fig, ax_plot = plt.subplots(figsize=(9, 8))
+    ax_plot.plot(true_x, true_y, label="True GPS track", linewidth=2, color="black")
+    ax_plot.plot(true_x[blackout_start_idx:blackout_end_idx + 1], true_y[blackout_start_idx:blackout_end_idx + 1],
+                 linewidth=4, color="black", alpha=0.15, label="Blackout window")
+    ax_plot.plot(ax, ay, "--", label=f"A: inertial-only ({results[0]['drift_pct']:.0f}% drift)", linewidth=1.3)
+    ax_plot.plot(bx, by, "--", label=f"B: model + UKF ({results[1]['drift_pct']:.0f}% drift)", linewidth=1.3)
+    ax_plot.plot(cx, cy, "--", label=f"C: UKF + route-snap ({results[2]['drift_pct']:.0f}% drift)", linewidth=1.3)
+    ax_plot.set_xlabel("Local X (m)")
+    ax_plot.set_ylabel("Local Y (m)")
+    ax_plot.set_title(f"DHRUVA full-pipeline blackout eval — {s_path.name}\n"
+                       f"{args.blackout_duration_sec:.0f}s simulated GNSS outage")
+    ax_plot.legend()
+    ax_plot.set_aspect("equal")
+    out_plot = s_path.with_name(s_path.stem + ".pipeline_eval_plot.png")
+    fig.savefig(out_plot, dpi=150, bbox_inches="tight")
+    print(f"Saved plot: {out_plot}")
+
+
+if __name__ == "__main__":
+    main()
