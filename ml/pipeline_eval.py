@@ -68,6 +68,28 @@ Known simplifications vs. the exact deployed app (documented, not hidden):
     tighter noise values aren't modeled since this eval targets active
     driving, not parked behavior.
 
+Interpreting ablation B vs A — a real finding, not an eval bug: on
+S-M.csv's first synchronised session, B (the actual UKF) scores WORSE
+than A (naive open-loop dead reckoning) at the moment the blackout ends,
+even though both use the identical model-velocity + heading signal during
+the blackout itself (verified directly: error accumulated *during* the
+blackout is nearly identical between A and B, ~94-95% of the true path
+length either way). The gap is almost entirely explained by B entering
+the blackout already ~33m off true GPS, from the "GPS-live" portion
+*before* the blackout even starts — which A doesn't have, since A is
+handed a perfect starting position exactly at the blackout boundary. That
+33m of live-tracking lag traces to a real, deliberate design choice:
+unscentedKalmanFilter.ts's updateGpsPosition() enforces a hard covariance
+floor (P >= 7.0 m^2 on position), added specifically to fix the
+2026-09-07 covariance-collapse crash — see that file's own comments. The
+side effect is that the filter never fully trusts even a perfect GPS fix
+(Kalman gain < 1 always, since Pzz = P_position(>=7.0) + measurement
+noise), so it smooths/lags behind the true track by a real, non-trivial
+margin even while GPS is continuously available, not just during
+outages. This is a genuine, reportable tuning tension in the shipped
+filter (safety-margin covariance floor vs. live-tracking tightness), not
+an artifact of this evaluation.
+
 Usage:
     python pipeline_eval.py <path to S-*.csv> [--model speed_model.tflite]
         [--blackout-start-sec N] [--blackout-duration-sec N] [--max-seconds N]
@@ -206,6 +228,7 @@ def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, g
     fused_y = np.empty(n)
     center_i = 0
     last_model_v_ms = 0.0
+    last_fed_fix = (None, None)  # last (x, y) actually fed to update_gps_position
     for i in range(n):
         dt = max((t_ms[i] - t_ms[i - 1]) / 1000.0, 0.0) if i > 0 else 0.0
         heading_rad = np.radians(yaw_deg[i])
@@ -215,9 +238,23 @@ def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, g
         live_here = gps_valid[i] and not in_blackout
 
         if live_here:
+            # This dataset's GPS lat/lon updates much slower than the 10Hz
+            # IMU rows (held constant for ~1-1.5s stretches between real
+            # fixes) — feeding update_gps_position() a stale, repeated
+            # reading every row would tell the filter "you are exactly at
+            # this fixed point" many times over while the vehicle keeps
+            # moving, which both overstates GPS's actual update rate and
+            # doesn't match the real app (useDhruvaFusion.ts only calls
+            # updateGpsPosition from the native location watcher's
+            # callback, which fires once per real fix, not once per UI
+            # tick). Velocity, like the app's held currentSpeedMs, is still
+            # fed every live tick from the last-known reading.
             ukf.update_velocity_observation(gps_speed_kmh[i] / 3.6, GPS_VELOCITY_NOISE)
-            noise_var = gps_accuracy_to_noise_variance(gps_acc_m[i] if np.isfinite(gps_acc_m[i]) else 15.0)
-            ukf.update_gps_position(gps_x[i], gps_y[i], noise_var)
+            is_new_fix = (gps_x[i], gps_y[i]) != last_fed_fix
+            if is_new_fix:
+                noise_var = gps_accuracy_to_noise_variance(gps_acc_m[i] if np.isfinite(gps_acc_m[i]) else 15.0)
+                ukf.update_gps_position(gps_x[i], gps_y[i], noise_var)
+                last_fed_fix = (gps_x[i], gps_y[i])
         else:
             while center_i < len(centers) and centers[center_i] <= i:
                 last_model_v_ms = pred_v_kmh[center_i] / 3.6
@@ -233,14 +270,33 @@ def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, g
 def summarize_window(label: str, fx: np.ndarray, fy: np.ndarray, tx: np.ndarray, ty: np.ndarray,
                       t_ms: np.ndarray, reacq_end_idx: int | None) -> dict:
     """Computes final displacement / drift% / along-cross-track error at
-    the end of the blackout window, and (if reacq_end_idx is given) time
-    to reacquisition after GPS resumes."""
-    true_path_len = float(np.sum(np.hypot(np.diff(tx), np.diff(ty))))
-    final_error = float(np.hypot(fx[-1] - tx[-1], fy[-1] - ty[-1]))
+    the END OF THE BLACKOUT ITSELF (index reacq_end_idx into these arrays,
+    i.e. where GPS resumes) — NOT at the end of whatever arrays were
+    passed in, which may extend well past the blackout for reacquisition
+    scoring. Scoring drift against a full multi-minute remaining session
+    would dilute it with everything GPS re-corrects afterward. If
+    reacq_end_idx is given, also reports time to reacquisition after GPS
+    resumes."""
+    blackout_end = reacq_end_idx if reacq_end_idx is not None else len(tx) - 1
+
+    true_path_len = float(np.sum(np.hypot(np.diff(tx[:blackout_end + 1]), np.diff(ty[:blackout_end + 1]))))
+    final_error = float(np.hypot(fx[blackout_end] - tx[blackout_end], fy[blackout_end] - ty[blackout_end]))
     drift_pct = 100.0 * final_error / true_path_len if true_path_len > 0 else float("nan")
 
-    tangent = np.array([tx[-1] - tx[max(0, len(tx) - 5)], ty[-1] - ty[max(0, len(ty) - 5)]])
-    along, cross = along_cross_track_error(fx[-1], fy[-1], tx[-1], ty[-1], tangent)
+    # Look back adaptively (not a fixed row count) for a meaningfully
+    # nonzero displacement to define "direction of travel" — this
+    # dataset's true GPS lat/lon updates much slower than the 10Hz IMU
+    # rows (held constant for ~1-1.5s stretches between real fixes), so a
+    # short fixed lookback can land entirely inside one held stretch and
+    # produce a spurious zero tangent.
+    tangent = np.zeros(2)
+    for lookback in (5, 10, 20, 50, 100, blackout_end):
+        tangent_from = max(0, blackout_end - lookback)
+        candidate = np.array([tx[blackout_end] - tx[tangent_from], ty[blackout_end] - ty[tangent_from]])
+        if np.linalg.norm(candidate) > 1.0:
+            tangent = candidate
+            break
+    along, cross = along_cross_track_error(fx[blackout_end], fy[blackout_end], tx[blackout_end], ty[blackout_end], tangent)
 
     result = {
         "ablation": label,
@@ -331,9 +387,9 @@ def main():
     print(f"Simulated blackout: {blackout_start_sec:.0f}s-{blackout_end_sec:.0f}s "
           f"(rows {blackout_start_idx}-{blackout_end_idx}, {blackout_end_idx - blackout_start_idx} rows)")
 
-    print("Loading TFLite model and running windowed inference...")
+    print("Loading TFLite model and running windowed inference (stride=1, matching the app's per-tick cadence)...")
     interpreter = load_tflite_interpreter(model_path)
-    centers, pred_v_kmh = infer_velocity_windows(interpreter, s_df)
+    centers, pred_v_kmh = infer_velocity_windows(interpreter, s_df, stride=1)
 
     # --- Ablation A: inertial-only, open-loop from blackout start ---
     ax, ay = run_inertial_only(t_ms, yaw_deg, centers, pred_v_kmh,

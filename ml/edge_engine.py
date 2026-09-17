@@ -68,11 +68,21 @@ def load_tflite_interpreter(model_path: Path):
         ) from e
 
 
-def infer_velocity_windows(interpreter, s_df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+def infer_velocity_windows(interpreter, s_df: pd.DataFrame, stride: int = STRIDE) -> tuple[np.ndarray, np.ndarray]:
     """Run the trained model over sliding windows of the input file.
     Returns (center_row_indices, predicted_velocity_kmh) — one prediction
     per window, indexed at the window's center row so it can be aligned
     back against the original per-row timeline for plotting.
+
+    `stride` defaults to this module's STRIDE=10 (dense enough for a
+    smooth offline plot without the cost of a prediction every row). Pass
+    stride=1 to match the real app's actual per-tick cadence — see
+    speedModel.ts's predictVelocityMs(), called fresh every 10Hz tick from
+    a sliding window, not held/repeated between coarser steps. Something
+    that reuses this for a real filter (not just visualization) should use
+    stride=1 — feeding the same held prediction as a "new" observation on
+    every intermediate tick over-counts it, the same class of bug as
+    useDhruvaFusion.ts's fixed double zero-velocity-update issue.
     """
     interpreter.allocate_tensors()
     input_details = interpreter.get_input_details()
@@ -83,7 +93,7 @@ def infer_velocity_windows(interpreter, s_df: pd.DataFrame) -> tuple[np.ndarray,
 
     centers = []
     preds = []
-    for start in range(0, n - WINDOW_SIZE + 1, STRIDE):
+    for start in range(0, n - WINDOW_SIZE + 1, stride):
         window = x[start:start + WINDOW_SIZE][np.newaxis, :, :]  # (1, 100, 9)
         interpreter.set_tensor(input_details[0]["index"], window)
         interpreter.invoke()
