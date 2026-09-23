@@ -479,7 +479,7 @@ SIH does not score primarily on accuracy numbers. The rubric weights the followi
 
 4. **No CI.** `selfTest.ts` and `speedModelGateSelfTest.ts` catch real regressions but run manually only. Lightest-weight fix: lint + jest + tsc in a GitHub Actions workflow.
 5. **Gyro-less fallback absent from code.** Either build the Tier 3 fallback (accel-only, route-constrained) or drop it from the pitch entirely. It is a design paragraph only.
-6. **NHC in wrong place.** Currently post-filter heading-delta check. Correct placement is as a UKF pseudo-measurement. This is a known, documented gap.
+6. **NHC not implemented at all.** Not a placement issue — it doesn't exist anywhere in the app (see the corrected Discrepancy Log entry). Correct placement, once built, is as a UKF pseudo-measurement.
 7. **UKF has no IMU bias states.** State is `[x, y, v]`. Adding bias states is the single largest accuracy lever remaining. Acknowledged in code line 27.
 8. **Speed model 5–12× behind field.** 3.75 m/s MAE vs. 0.72 m/s (CarSpeedNet). Window length (10 s) is 2.5–10× longer than field standard (1–4 s).
 
@@ -568,21 +568,26 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 
 | File | Purpose / Status |
 |---|---|
-| `DHRUVA_PROJECT_CONTEXT.md` | Original architecture decision log — **partially stale** (written before prototype sprint; "no code written" header is outdated) |
-| `DHRUVA_ROADMAP.md` | Research roadmap — **most recent and code-verified** (2026-09-09) |
-| `DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md` | Literature map — verified 2026-09-09; extended by Perplexity research pass 2026-09-11 |
-| `PROTOTYPE_PLAN.md` | 3-day sprint plan (Sept 4–7) — **historical, superseded by actual implementation** |
+| `DHRUVA_MASTER.md` | This document — the canonical single source of truth |
+| `DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md` | Full literature map backing §7 — verified 2026-09-09; extended by Perplexity research pass 2026-09-11 |
+| `DHRUVA_PERPLEXITY_MASTER_PROMPT.md` | The reusable research prompt used to generate the prior-art analysis |
 | `README.md` (ml/) | ML pipeline documentation — **accurate and current** |
-| `TEST_COVERAGE_REPORT.md` | Claims ~215 tests / ~98% coverage — **disputed by roadmap's code audit** |
+| `TEST_COVERAGE_REPORT.md` | Claims ~215 tests / ~98% coverage — **disputed**, see Discrepancy Log |
 | `dhruva_ppt_final.pptx` | Presentation deck — slide 3 has known inaccuracies (see §2 above) |
-| `dhruva_explained.html` | Plain-language project explainer |
+| `dhruva_explained (1).html` | Plain-language project explainer |
 | `dhruva_code_ownership_guide.html` | Code ownership reference |
-| `edge_engine.py` | Standalone edge-deployable engine — built and validated |
-| `data_loader.py` | IO-VNBD streaming loader — built |
-| `baseline_position_plot.py` | Naive baseline position plotter — built |
+| `dhruva_master.html` | HTML render of this document, with clickable DOI/arXiv/GitHub citation links |
+| `ml/edge_engine.py` | Standalone edge-deployable engine — built and validated |
+| `ml/ukf.py` | **New (2026-09-17).** Python port of the deployed UKF, used by `pipeline_eval.py` — verified against all 5 of `unscentedKalmanFilter.ts`'s own self-test scenarios (`ml/test_ukf.py`) |
+| `ml/pipeline_eval.py` | **New (2026-09-17).** Full-pipeline GNSS-blackout drift evaluation harness — produced the §4.1 numbers |
+| `ml/pipeline_eval_results/` | Committed output artifacts (results CSV + plot) from the §4.1 run |
+| `ml/data_loader.py` | IO-VNBD streaming loader — built |
+| `ml/baseline_position_plot.py` | Naive baseline position plotter — built |
 | `app/src/fusion/unscentedKalmanFilter.ts` | UKF — 425 lines, state `[x, y, v]` only |
 | `app/src/fusion/stationaryGate.ts` | Stationary gate — built |
 | `app/src/navigation/routing.ts` | Routing + road snapping — makes live network calls to Overpass/Nominatim/OSRM |
+| `app/src/network/useNetworkStatus.ts` | **New.** Online/offline connectivity hook gating satellite/terrain/live-traffic features |
+| `app/src/config/apiKeys.ts` | **New.** TomTom Traffic Flow API key (online-mode live traffic) |
 
 ---
 
