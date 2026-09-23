@@ -8,6 +8,7 @@ import {
   fetchRoute,
   snapToRoute,
   snapToNearestRoad,
+  routeHeadingNear,
 } from './routing';
 import type { Destination } from './routing';
 
@@ -315,6 +316,61 @@ describe('snapToRoute', () => {
     // Point sits exactly on the vertex shared by segments 19 and 20; the
     // scan picks the first strictly-closer match, i.e. segment 19.
     expect(result!.segmentIndex).toBe(19);
+  });
+});
+
+describe('routeHeadingNear', () => {
+  test('returns null with fewer than 2 route coordinates', () => {
+    expect(routeHeadingNear({ lat: BASE_LAT, lon: BASE_LON }, [])).toBeNull();
+  });
+
+  test('a due-east segment reports a 90 degree compass bearing', () => {
+    const route: [number, number][] = [
+      [73.0, 19.0],
+      [73.001, 19.0], // same latitude, increasing longitude = due east
+    ];
+    const result = routeHeadingNear({ lat: 19.0, lon: 73.0005 }, route);
+    expect(result).not.toBeNull();
+    expect(result!.headingDeg).toBeCloseTo(90, 0);
+  });
+
+  test('a due-north segment reports a 0 degree compass bearing', () => {
+    const route: [number, number][] = [
+      [73.0, 19.0],
+      [73.0, 19.001], // same longitude, increasing latitude = due north
+    ];
+    const result = routeHeadingNear({ lat: 19.0005, lon: 73.0 }, route);
+    expect(result).not.toBeNull();
+    expect(result!.headingDeg).toBeCloseTo(0, 0);
+  });
+
+  test('a due-south segment reports a 180 degree compass bearing', () => {
+    const route: [number, number][] = [
+      [73.0, 19.001],
+      [73.0, 19.0], // decreasing latitude = due south
+    ];
+    const result = routeHeadingNear({ lat: 19.0005, lon: 73.0 }, route);
+    expect(result).not.toBeNull();
+    expect(result!.headingDeg).toBeCloseTo(180, 0);
+  });
+
+  test('returns null when farther than maxSnapDistanceM from every segment', () => {
+    const route: [number, number][] = [
+      [73.0, 19.0],
+      [73.001, 19.0],
+    ];
+    expect(routeHeadingNear({ lat: 25.0, lon: 80.0 }, route, 35)).toBeNull();
+  });
+
+  test('uses a stale hint window then falls back to a full-route search', () => {
+    const route: [number, number][] = [];
+    for (let i = 0; i < 40; i++) {
+      route.push([73.0 + i * 0.0001, 19.0]);
+    }
+    const result = routeHeadingNear({ lat: 19.0, lon: 73.0035 }, route, 35, 0);
+    expect(result).not.toBeNull();
+    expect(result!.segmentIndex).toBeGreaterThan(12);
+    expect(result!.headingDeg).toBeCloseTo(90, 0); // still heading east
   });
 });
 

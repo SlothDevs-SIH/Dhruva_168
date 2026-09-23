@@ -309,6 +309,8 @@ const DriverTopCard = React.memo(function DriverTopCardView({
   isInertialOnly,
   gnssAgeSec,
   uncertaintyM,
+  hasGyroscope,
+  hasActiveRoute,
   onToggleDiagnostics,
   showDiagnostics,
   onOpenLanguage,
@@ -325,6 +327,8 @@ const DriverTopCard = React.memo(function DriverTopCardView({
   isInertialOnly: boolean;
   gnssAgeSec: number | null;
   uncertaintyM: number | null;
+  hasGyroscope: boolean | null;
+  hasActiveRoute: boolean;
   onToggleDiagnostics: () => void;
   showDiagnostics: boolean;
   onOpenLanguage: () => void;
@@ -367,6 +371,9 @@ const DriverTopCard = React.memo(function DriverTopCardView({
             <Text style={styles.inertialOnlyText}>
               DR MODE · {t.gnssLostInertial}{gnssAgeSec != null ? ` · ${Math.round(gnssAgeSec)}s` : ''}
               {uncertaintyM != null ? ` · ±${Math.round(uncertaintyM)}m` : ''}
+              {hasGyroscope === false
+                ? (hasActiveRoute ? ' · NO GYRO · road-constrained heading' : ' · NO GYRO · heading may be stale')
+                : ''}
             </Text>
           ) : (
             <Text style={[styles.gpsAccuracyText, !isDarkMode && styles.gpsAccuracyTextLight]}>
@@ -426,7 +433,14 @@ function AppContent() {
     }
   }, [isOnline]);
 
-  const state = useDhruvaFusion();
+  // Tier 3 gyro-less fallback (DHRUVA_MASTER.md §10) needs the active
+  // route's polyline, but that state doesn't exist until further down
+  // this component — a ref sidesteps the ordering problem (hooks must be
+  // called unconditionally in the same order every render, but a ref's
+  // *contents* can be updated any time). Kept in sync by the effect right
+  // after activeRoute is declared below.
+  const activeRoutePolylineRef = React.useRef<[number, number][] | null>(null);
+  const state = useDhruvaFusion(activeRoutePolylineRef);
   // isInertialOnly is derived in the hook rather than here — it has to
   // cover both "a fix went stale" and "no fix ever arrived because
   // location was already off at launch", and the second case needs the
@@ -488,6 +502,9 @@ function AppContent() {
   // Active Navigation Route state (persists across GPS loss in dead-reckoning)
   const [activeRoute, setActiveRoute] = React.useState<RouteData | null>(null);
   const [, setIsCalculatingRoute] = React.useState(false);
+  React.useEffect(() => {
+    activeRoutePolylineRef.current = activeRoute?.coordinates ?? null;
+  }, [activeRoute]);
 
   // Route-snapping continuity: which route segment we last matched, and
   // whether we're currently snapped. Reset whenever the active route itself
@@ -853,6 +870,8 @@ function AppContent() {
           isInertialOnly={isInertialOnly}
           gnssAgeSec={gnssAgeSec}
           uncertaintyM={uncertaintyM}
+          hasGyroscope={state.hasGyroscope}
+          hasActiveRoute={activeRoute != null}
           onToggleDiagnostics={toggleDiagnostics}
           showDiagnostics={showDiagnostics}
           onOpenLanguage={() => setShowLanguageModal(true)}

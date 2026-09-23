@@ -32,14 +32,28 @@ jest.mock('react-native-sensors', () => {
     magnetometer: null,
     gravity: null,
   };
+  const errorHandlers: Record<string, ((e: any) => void) | null> = {
+    accelerometer: null,
+    gyroscope: null,
+    magnetometer: null,
+    gravity: null,
+  };
   const makeSensor = (name: string) => ({
-    subscribe: (cb: (v: any) => void) => {
-      listeners[name] = cb;
-      return { unsubscribe: () => { listeners[name] = null; } };
+    // Accepts both RxJS subscribe forms — a plain next callback (accel/mag/
+    // gravity) and the {next, error} observer object (gyroscope, for its
+    // availability-detection error channel) — normalized to a plain
+    // function either way so emitVector() below doesn't need to know which
+    // sensor it's driving.
+    subscribe: (observerOrNext: any) => {
+      const next = typeof observerOrNext === 'function' ? observerOrNext : observerOrNext.next;
+      listeners[name] = next;
+      errorHandlers[name] = typeof observerOrNext === 'object' ? observerOrNext.error ?? null : null;
+      return { unsubscribe: () => { listeners[name] = null; errorHandlers[name] = null; } };
     },
   });
   return {
     __listeners: listeners,
+    __errorHandlers: errorHandlers,
     accelerometer: makeSensor('accelerometer'),
     gyroscope: makeSensor('gyroscope'),
     magnetometer: makeSensor('magnetometer'),
@@ -131,11 +145,11 @@ function makeGeoPosition(lat: number, lon: number, opts: Partial<{ accuracy: num
   };
 }
 
-function renderFusionHook() {
+function renderFusionHook(activeRoutePolylineRef?: React.RefObject<readonly [number, number][] | null>) {
   let latest!: DhruvaFusionState;
   let renderer!: ReactTestRenderer.ReactTestRenderer;
   function Harness() {
-    latest = useDhruvaFusion();
+    latest = useDhruvaFusion(activeRoutePolylineRef);
     return null;
   }
   act(() => {
@@ -152,6 +166,15 @@ function emitVector(name: 'accelerometer' | 'gyroscope' | 'magnetometer' | 'grav
   if (cb) {
     act(() => {
       cb(v);
+    });
+  }
+}
+
+function emitError(name: 'accelerometer' | 'gyroscope' | 'magnetometer' | 'gravity', err: any) {
+  const handler = Sensors.__errorHandlers[name];
+  if (handler) {
+    act(() => {
+      handler(err);
     });
   }
 }
@@ -368,7 +391,7 @@ describe('GPS fix handling', () => {
 // -------------------- sensor tick / fusion loop --------------------
 
 describe('fusion tick loop', () => {
-  test('does nothing until both accel and gyro have arrived', async () => {
+  test('does nothing until accel has arrived', async () => {
     const { getState, unmount } = renderFusionHook();
     await act(async () => {
       await Promise.resolve();
@@ -378,6 +401,25 @@ describe('fusion tick loop', () => {
       jest.advanceTimersByTime(UPDATE_INTERVAL_MS * 3);
     });
     expect(getState().headingDeg).toBeNull();
+    unmount();
+  });
+
+  test('advances once accel arrives even with no gyroscope reading ever (Tier 3 device)', async () => {
+    // Regression test: the tick loop used to also gate on a gyro reading
+    // having arrived, which meant it never ran at all on a device with no
+    // gyroscope — no reading ever satisfies that condition. Caught while
+    // building the Tier 3 fallback below.
+    const { getState, unmount } = renderFusionHook();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    emitVector('accelerometer', { x: 0.1, y: 0.2, z: 9.8 });
+    emitVector('gravity', { x: 0, y: 0, z: 9.8 });
+    act(() => {
+      jest.advanceTimersByTime(UPDATE_INTERVAL_MS * 3);
+    });
+    expect(getState().headingDeg).not.toBeNull();
     unmount();
   });
 
@@ -701,6 +743,135 @@ describe('fusion tick loop', () => {
       await Promise.resolve();
     });
     expect(getState().modelStatus).toMatch(/load failed/);
+    unmount();
+  });
+});
+
+// -------------------- Tier 3 gyro-less fallback (DHRUVA_MASTER.md §10) --------------------
+
+describe('Tier 3 gyro-less fallback', () => {
+  test('hasGyroscope starts null, then settles true once a real reading arrives', async () => {
+    const { getState, unmount } = renderFusionHook();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getState().hasGyroscope).toBeNull();
+    emitVector('gyroscope', { x: 0, y: 0, z: 0.1 });
+    expect(getState().hasGyroscope).toBe(true);
+    unmount();
+  });
+
+  test('an RxJS error on the gyroscope subscription marks it unavailable immediately', async () => {
+    const { getState, unmount } = renderFusionHook();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    emitError('gyroscope', new Error('sensor not present'));
+    expect(getState().hasGyroscope).toBe(false);
+    unmount();
+  });
+
+  test('no gyroscope reading within 3s is treated as absent even without an explicit error', async () => {
+    const { getState, unmount } = renderFusionHook();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getState().hasGyroscope).toBeNull();
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(getState().hasGyroscope).toBe(false);
+    unmount();
+  });
+
+  test('a later reading after the timeout still flips it back to true (hardware exists, just slow to report)', async () => {
+    const { getState, unmount } = renderFusionHook();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      jest.advanceTimersByTime(3000);
+    });
+    expect(getState().hasGyroscope).toBe(false);
+    emitVector('gyroscope', { x: 0, y: 0, z: 0.1 });
+    expect(getState().hasGyroscope).toBe(true);
+    unmount();
+  });
+
+  test('dead reckoning with no gyroscope and an active route substitutes the road bearing for heading', async () => {
+    // A due-east route (matching routing.test.ts's routeHeadingNear
+    // bearing-math tests) passing right through the GPS origin (10, 20).
+    const routeRef: React.RefObject<readonly [number, number][] | null> = { current: [
+      [20, 10],
+      [20.01, 10],
+    ] };
+    const { getState, unmount } = renderFusionHook(routeRef);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // No gyroscope at all this session.
+    emitError('gyroscope', new Error('sensor not present'));
+    expect(getState().hasGyroscope).toBe(false);
+
+    // GNSS goes stale — further fixes fail like a real outage.
+    Geo.__state.getCurrentPositionImpl = (_success: any, error: any) => {
+      error({ message: 'no signal' });
+    };
+    Nitro.__state.modelOutputKmh = 40;
+    emitVector('accelerometer', { x: 2.5, y: 0, z: 9.8 });
+    emitVector('gravity', { x: 0, y: 0, z: 9.8 });
+    act(() => {
+      jest.advanceTimersByTime(15000);
+    });
+    for (let i = 0; i < 250; i++) {
+      emitVector('accelerometer', { x: 2.5 + (i % 2 === 0 ? 0.6 : -0.6), y: 0, z: 9.8 });
+      act(() => {
+        jest.advanceTimersByTime(UPDATE_INTERVAL_MS);
+      });
+    }
+    const s = getState();
+    expect(s.isInertialOnly).toBe(true);
+    // Heading should track the route's due-east bearing (~90deg), not
+    // whatever the gyro-integration path would have frozen at — with no
+    // gyro readings ever received, latestGyro.current.z stays 0, so
+    // without this fallback heading would just be whatever GPS course
+    // last set (untested here) rather than a value provably sourced from
+    // the route.
+    expect(s.headingDeg).not.toBeNull();
+    // Wrapped angular difference from 90deg (due east) — should be small.
+    const angularDiffFrom90 = Math.abs(((s.headingDeg! - 90 + 540) % 360) - 180);
+    expect(angularDiffFrom90).toBeLessThan(10);
+    unmount();
+  });
+
+  test('dead reckoning with no gyroscope and no active route holds the last heading rather than hallucinating one', async () => {
+    const { getState, unmount } = renderFusionHook(); // no route ref at all
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    emitError('gyroscope', new Error('sensor not present'));
+    Geo.__state.getCurrentPositionImpl = (_success: any, error: any) => {
+      error({ message: 'no signal' });
+    };
+    emitVector('accelerometer', { x: 0, y: 0, z: 9.8 });
+    emitVector('gravity', { x: 0, y: 0, z: 9.8 });
+    act(() => {
+      jest.advanceTimersByTime(15000);
+    });
+    const before = getState().headingDeg;
+    act(() => {
+      jest.advanceTimersByTime(UPDATE_INTERVAL_MS * 10);
+    });
+    // No route to fall back to — heading should be stable (not thrashing
+    // from a fallback with nothing real to compute from), whatever value
+    // it happens to hold.
+    expect(getState().headingDeg).toBe(before);
     unmount();
   });
 });

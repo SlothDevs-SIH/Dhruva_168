@@ -457,6 +457,57 @@ export function snapToRoute(
 }
 
 /**
+ * Compass bearing (degrees, 0=North clockwise) of the route segment
+ * nearest `point` — "heading inherited from the road," the Tier 3
+ * gyro-less fallback design in DHRUVA_MASTER.md §10: on a device with no
+ * gyroscope, OrientationFilter can't integrate yaw, so during a GNSS
+ * blackout with an active route selected, this substitutes the road's own
+ * direction of travel for the missing gyro-derived heading. Reuses the
+ * same windowed nearest-segment search as snapToRoute (same hintIndex
+ * stability reasoning) rather than duplicating it.
+ *
+ * Returns null under the same conditions snapToRoute does (too far from
+ * every segment) — the caller has no honest heading to fall back to in
+ * that case either.
+ */
+export function routeHeadingNear(
+  point: { lat: number; lon: number },
+  routeCoordinates: readonly [number, number][], // [lon, lat][]
+  maxSnapDistanceM = 35,
+  hintIndex?: number,
+): { headingDeg: number; segmentIndex: number } | null {
+  if (routeCoordinates.length < 2) {
+    return null;
+  }
+  const origin = point;
+  const p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon);
+  const lastSegmentIndex = routeCoordinates.length - 2;
+
+  let result;
+  if (hintIndex != null) {
+    const lo = Math.max(0, hintIndex - SNAP_SEARCH_WINDOW);
+    const hi = Math.min(lastSegmentIndex, hintIndex + SNAP_SEARCH_WINDOW);
+    result = nearestPointOnSegments(p, routeCoordinates, origin, lo, hi);
+  }
+  if (!result || Math.sqrt(result.bestDistSq) > maxSnapDistanceM) {
+    result = nearestPointOnSegments(p, routeCoordinates, origin, 0, lastSegmentIndex);
+  }
+  if (Math.sqrt(result.bestDistSq) > maxSnapDistanceM) {
+    return null;
+  }
+
+  const [lon1, lat1] = routeCoordinates[result.bestIndex];
+  const [lon2, lat2] = routeCoordinates[result.bestIndex + 1];
+  const a = toLocalXY(lat1, lon1, origin.lat, origin.lon);
+  const b = toLocalXY(lat2, lon2, origin.lat, origin.lon);
+  // Compass bearing: atan2(east component, north component), not the
+  // math-angle atan2(y, x) convention — matches this file's/App.tsx's
+  // other heading math (0deg = North, clockwise).
+  const headingDeg = (Math.atan2(b.x - a.x, b.y - a.y) * 180) / Math.PI;
+  return { headingDeg: (headingDeg + 360) % 360, segmentIndex: result.bestIndex };
+}
+
+/**
  * Snaps a raw fused position onto the nearest of a set of arbitrary road
  * lines — for the general "always show me on the road" case, with no
  * destination selected and therefore no single route polyline to anchor
