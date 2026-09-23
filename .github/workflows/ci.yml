@@ -1,0 +1,72 @@
+name: CI
+
+# Lightest-weight CI that actually protects against regressions, per
+# DHRUVA_MASTER.md's own known-gaps list: selfTest.ts, speedModelGateSelfTest.ts,
+# and the Jest/pytest suites already catch real bugs (the 2026-09-07
+# covariance-collapse crash, the 2026-09-23 UKF bias-state work, etc.) but
+# were only ever run manually before this. This just runs what already
+# exists, on every push/PR — no new tests invented here.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  app:
+    name: App (lint, typecheck, jest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npx tsc --noEmit -p .
+      - run: npm test -- --ci
+
+  app-fusion-self-tests:
+    name: App (standalone fusion self-tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - name: unscentedKalmanFilter self-test
+        run: |
+          npx tsc src/fusion/selfTest.ts src/fusion/unscentedKalmanFilter.ts --outDir .ci_selftest --module commonjs --target es2019 --skipLibCheck --ignoreConfig
+          node .ci_selftest/selfTest.js
+      - name: speed-model gate self-test
+        run: |
+          npx tsc src/fusion/speedModelGateSelfTest.ts src/fusion/stationaryGate.ts --outDir .ci_gate_selftest --module commonjs --target es2019 --skipLibCheck --ignoreConfig
+          node .ci_gate_selftest/speedModelGateSelfTest.js
+
+  ml:
+    name: ML (pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ml/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: pytest -v
