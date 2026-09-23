@@ -1,6 +1,10 @@
 /**
- * Offline map tile download — the mechanism behind the "zero network calls
- * during navigation" claim in DHRUVA_PROJECT_CONTEXT.md, without needing a
+ * Offline map tile download — the mechanism behind the "map rendering keeps
+ * working with zero network" claim. Scoped precisely: this covers map
+ * *tiles* only, not search or routing (routing.ts still calls Overpass/
+ * Nominatim/OSRM live — see DHRUVA_MASTER.md's Discrepancy Log and §12
+ * Communication Rules for the corrected, scoped claim: "zero network calls
+ * during positioning," not "during navigation"). Built without needing a
  * custom OSM-to-MBTiles pipeline or an on-device tile server.
  *
  * @maplibre/maplibre-react-native ships a built-in OfflineManager: it

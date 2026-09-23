@@ -254,6 +254,14 @@ def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, g
         in_blackout = blackout_start_idx <= i <= blackout_end_idx
         live_here = gps_valid[i] and not in_blackout
 
+        # Model prediction is tracked every tick regardless of GPS state —
+        # needed both for blackout dead reckoning AND for bias calibration
+        # while GPS is live (see update_model_velocity_observation's
+        # docstring in ukf.py).
+        while center_i < len(centers) and centers[center_i] <= i:
+            last_model_v_ms = pred_v_kmh[center_i] / 3.6
+            center_i += 1
+
         if live_here:
             # This dataset's GPS lat/lon updates much slower than the 10Hz
             # IMU rows (held constant for ~1-1.5s stretches between real
@@ -267,18 +275,23 @@ def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, g
             # tick). Velocity, like the app's held currentSpeedMs, is still
             # fed every live tick from the last-known reading.
             ukf.update_velocity_observation(gps_speed_kmh[i] / 3.6, GPS_VELOCITY_NOISE)
+            # Bias calibration: with the unbiased GPS speed above already
+            # pinning v tightly, feeding the model's own (biased) reading
+            # here attributes most of the residual to the bias state, not
+            # to v — see ukf.py's module docstring for the full mechanism.
+            ukf.update_model_velocity_observation(last_model_v_ms, MODEL_VELOCITY_NOISE)
             is_new_fix = (gps_x[i], gps_y[i]) != last_fed_fix
             if is_new_fix:
                 noise_var = gps_accuracy_to_noise_variance(gps_acc_m[i] if np.isfinite(gps_acc_m[i]) else 15.0)
                 ukf.update_gps_position(gps_x[i], gps_y[i], noise_var)
                 last_fed_fix = (gps_x[i], gps_y[i])
         else:
-            while center_i < len(centers) and centers[center_i] <= i:
-                last_model_v_ms = pred_v_kmh[center_i] / 3.6
-                center_i += 1
-            ukf.update_velocity_observation(last_model_v_ms, MODEL_VELOCITY_NOISE)
+            # No GPS reference here — the (by now, hopefully calibrated)
+            # bias state de-biases this reading before it drives dead
+            # reckoning, instead of feeding it in raw.
+            ukf.update_model_velocity_observation(last_model_v_ms, MODEL_VELOCITY_NOISE)
 
-        fx, fy, _ = ukf.get_state()
+        fx, fy, _, _ = ukf.get_state()
         fused_x[i], fused_y[i] = fx, fy
 
     return fused_x, fused_y

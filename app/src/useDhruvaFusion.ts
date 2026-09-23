@@ -526,7 +526,8 @@ export function useDhruvaFusion(): DhruvaFusionState {
         // GPS speed itself isn't yet trustworthy, instead of assuming
         // motion by default.
         const isStationary = isStationaryNow;
-        const modelFallbackMs = model ? (model.predictVelocityMs() ?? 0) : 0;
+        const modelPredictionMs = model ? model.predictVelocityMs() : null;
+        const modelFallbackMs = modelPredictionMs ?? 0;
         const effectiveSpeedMs = isStationary
           ? 0
           : (gpsSpeedIsTrustworthy ? currentSpeedMs : Math.max(currentSpeedMs, modelFallbackMs));
@@ -535,7 +536,20 @@ export function useDhruvaFusion(): DhruvaFusionState {
         // The zero-velocity case was already applied above, before predict() —
         // only the non-stationary observation still needs to happen here.
         if (!isStationary) {
+          // Unbiased GPS speed pins v directly.
           fusionFilterRef.current!.updateVelocityObservation(effectiveSpeedMs, 0.8);
+          // Bias calibration (added 2026-09-23): with v now tightly pinned
+          // by the line above, feeding the model's own raw reading here
+          // attributes most of the residual to the bias state instead of
+          // v — see unscentedKalmanFilter.ts's updateModelVelocityObservation()
+          // doc comment for the full mechanism. This is what lets a
+          // subsequent GNSS blackout de-bias the model's readings instead
+          // of trusting them raw. Measured on real IO-VNBD data via
+          // ml/pipeline_eval.py: full-pipeline blackout drift dropped from
+          // 105.3% to 60.9%, reacquisition time from 77.9s to ~1s.
+          if (modelPredictionMs != null && modelPredictionMs > 0) {
+            fusionFilterRef.current!.updateModelVelocityObservation(modelPredictionMs, SPEED_MODEL_MEASUREMENT_NOISE);
+          }
         }
       } else {
         // Dead Reckoning Mode (GPS is OFF)
@@ -593,9 +607,12 @@ export function useDhruvaFusion(): DhruvaFusionState {
           setModelVelocityKmh(effectiveSpeedMs * 3.6);
           // Stationary case already applied above, before predict() (same
           // isStationaryNow value, same 1.0 noise) — only the moving case
-          // still needs to happen here.
+          // still needs to happen here. Routed through the bias-aware
+          // update (added 2026-09-23) so a bias calibrated during earlier
+          // GPS-available driving de-biases this reading before it drives
+          // dead reckoning, instead of trusting the model's raw output.
           if (!isStationary) {
-            fusionFilterRef.current!.updateVelocityObservation(effectiveSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE);
+            fusionFilterRef.current!.updateModelVelocityObservation(effectiveSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE);
           }
         }
         // No model at all: modelIndicatesStationary defaults to true above,
