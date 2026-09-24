@@ -1,0 +1,536 @@
+package com.dhruvaapp.kt.navigation
+
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Kotlin port of app/src/navigation/routing.ts — destination search
+ * (Nominatim + Overpass nearby-places fallback), route fetch (OSRM, with
+ * a sine-curve/haversine fallback if unreachable), and route/road snapping
+ * math (windowed nearest-segment search, used both for display snapping
+ * and, via routeHeadingNear, for Track A's Tier-3 gyro-less fallback).
+ * Uses org.json (built into Android) for these external APIs' loosely
+ * typed/optional-field JSON shapes rather than strict serializable data
+ * classes — simpler for irregular, uncontrolled response shapes.
+ */
+
+private const val TAG = "Routing"
+private const val EARTH_RADIUS_M = 6371000.0
+
+private fun toLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
+    val lat0 = originLat * PI / 180
+    val lon0 = originLon * PI / 180
+    val latR = lat * PI / 180
+    val lonR = lon * PI / 180
+    val x = EARTH_RADIUS_M * (lonR - lon0) * cos(lat0)
+    val y = EARTH_RADIUS_M * (latR - lat0)
+    return x to y
+}
+
+private fun toLatLon(x: Double, y: Double, originLat: Double, originLon: Double): LatLon {
+    val lat0 = originLat * PI / 180
+    val lat = originLat + (y / EARTH_RADIUS_M) * (180 / PI)
+    val lon = originLon + (x / (EARTH_RADIUS_M * cos(lat0))) * (180 / PI)
+    return LatLon(lat, lon)
+}
+
+private fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val dLat = (lat2 - lat1) * PI / 180
+    val dLon = (lon2 - lon1) * PI / 180
+    val a = sin(dLat / 2).let { it * it } +
+        cos(lat1 * PI / 180) * cos(lat2 * PI / 180) * sin(dLon / 2).let { it * it }
+    return EARTH_RADIUS_M * 2 * atan2(sqrt(a), sqrt(1 - a))
+}
+
+private data class BBox(val south: Double, val north: Double, val west: Double, val east: Double) {
+    override fun toString() = "$south,$west,$north,$east"
+}
+
+private fun bboxAround(lat: Double, lon: Double, radiusM: Double): BBox {
+    val dLat = radiusM / 111320
+    val dLon = radiusM / (111320 * cos(lat * PI / 180))
+    return BBox(south = lat - dLat, north = lat + dLat, west = lon - dLon, east = lon + dLon)
+}
+
+data class LatLon(val lat: Double, val lon: Double)
+
+data class Destination(val id: String, val name: String, val address: String, val lat: Double, val lon: Double)
+
+data class RouteData(
+    val destination: Destination,
+    val distanceKm: Double,
+    val durationMin: Int,
+    val coordinates: List<Pair<Double, Double>>, // (lon, lat)
+)
+
+data class SnapResult(val lat: Double, val lon: Double, val segmentIndex: Int)
+data class HeadingResult(val headingDeg: Double, val segmentIndex: Int)
+
+private val httpClient = OkHttpClient.Builder()
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .readTimeout(10, TimeUnit.SECONDS)
+    .build()
+
+private suspend fun Call.await(): okhttp3.Response = suspendCancellableCoroutine { cont ->
+    enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) {
+            if (!cont.isCancelled) cont.resumeWithException(e)
+        }
+
+        override fun onResponse(call: Call, response: okhttp3.Response) {
+            cont.resume(response)
+        }
+    })
+    cont.invokeOnCancellation { cancel() }
+}
+
+private const val OVERPASS_URL = "https://overpass.kumi.systems/api/interpreter"
+
+/**
+ * One single-category Overpass query with its own timeout, returning an
+ * empty list on any failure rather than throwing — a caller combining
+ * several of these must not let one slow/failing category take the rest
+ * down with it.
+ */
+private suspend fun fetchOverpassCategory(query: String, timeoutMs: Long): List<JSONObject> {
+    return try {
+        withContext(Dispatchers.IO) {
+            val body = "data=${URLEncoder.encode(query, "UTF-8")}".toRequestBody()
+            val request = Request.Builder()
+                .url(OVERPASS_URL)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                // Real root cause (2026-09-08, ported from the RN app's
+                // fix): every request here came back HTTP 429 "Please
+                // include a meaningful User-Agent" instantly, not from
+                // real server load — this mirror requires one.
+                .header("User-Agent", "DhruvaNavigation/1.0")
+                .post(body)
+                .build()
+            val call = httpClient.newCall(request)
+            val response = withTimeoutMs(timeoutMs) { call.await() }
+            response.use { r ->
+                if (!r.isSuccessful) return@withContext emptyList()
+                val json = JSONObject(r.body?.string() ?: return@withContext emptyList())
+                val elements = json.optJSONArray("elements") ?: return@withContext emptyList()
+                (0 until elements.length()).map { elements.getJSONObject(it) }
+            }
+        }
+    } catch (e: Exception) {
+        Log.i(TAG, "Overpass category query failed: ${e.message}")
+        emptyList()
+    }
+}
+
+private suspend fun <T> withTimeoutMs(timeoutMs: Long, block: suspend () -> T): T =
+    kotlinx.coroutines.withTimeout(timeoutMs) { block() }
+
+/**
+ * Real, location-aware nearby-places lookup — real named railway
+ * stations, airports, hospitals, colleges/universities and tourist
+ * attractions from OpenStreetMap, centred on the user's live position,
+ * sorted by distance, diversity-capped per fine-grained type so one
+ * OSM-mapped campus (many nodes per building) can't flood the list.
+ * Deliberately returns an empty list on failure rather than a fixed
+ * list — see routing.ts's doc comment for the bug this replaces (a
+ * hardcoded Delhi-area list shown to every user everywhere).
+ */
+suspend fun fetchNearbyPlaces(lat: Double, lon: Double): List<Destination> {
+    val city = bboxAround(lat, lon, 20000.0)
+    val wide = bboxAround(lat, lon, 60000.0) // airports are sparse; 20km often has none
+    val requestTimeoutMs = 10_000L
+
+    val (transitEls, civicEls, tourismEls) = withContext(Dispatchers.IO) {
+        val transit = async {
+            fetchOverpassCategory(
+                "[out:json][timeout:10];(node[\"railway\"=\"station\"][\"name\"]($city);" +
+                    "node[\"aeroway\"=\"aerodrome\"][\"name\"]($wide););out body 30;",
+                requestTimeoutMs,
+            )
+        }
+        val civic = async {
+            fetchOverpassCategory(
+                "[out:json][timeout:10];node[\"amenity\"~\"^(hospital|college|university)$\"][\"name\"]($city);out body 40;",
+                requestTimeoutMs,
+            )
+        }
+        val tourism = async {
+            fetchOverpassCategory(
+                "[out:json][timeout:10];node[\"tourism\"=\"attraction\"][\"name\"]($city);out body 20;",
+                requestTimeoutMs,
+            )
+        }
+        listOf(transit, civic, tourism).awaitAll()
+    }
+
+    data class Classified(val type: String, val label: String)
+
+    fun classify(tags: JSONObject): Classified? {
+        val railway = tags.optString("railway")
+        val aeroway = tags.optString("aeroway")
+        val amenity = tags.optString("amenity")
+        val tourism = tags.optString("tourism")
+        return when {
+            railway == "station" -> if (tags.optString("station") == "subway") {
+                Classified("metro", "Metro Station")
+            } else {
+                Classified("railway", "Railway Station")
+            }
+            aeroway == "aerodrome" -> Classified("airport", "Airport")
+            amenity == "hospital" -> Classified("hospital", "Hospital")
+            amenity == "college" -> Classified("college", "College")
+            amenity == "university" -> Classified("university", "University")
+            tourism == "attraction" -> Classified("tourism", "Tourist Attraction")
+            else -> null
+        }
+    }
+
+    val typeCaps = mapOf(
+        "railway" to 3, "metro" to 3, "airport" to 2, "hospital" to 3,
+        "college" to 3, "university" to 3, "tourism" to 2,
+    )
+
+    return try {
+        data class Scored(val dest: Destination, val distanceM: Double)
+
+        val byType = LinkedHashMap<String, MutableList<Scored>>()
+        val globalSeen = HashSet<String>()
+
+        for (el in transitEls + civicEls + tourismEls) {
+            val tags = el.optJSONObject("tags") ?: continue
+            val name = tags.optString("name").takeIf { it.isNotEmpty() } ?: continue
+            if (!el.has("lat") || !el.has("lon")) continue
+            val classified = classify(tags) ?: continue
+            val key = name.lowercase()
+            if (!globalSeen.add(key)) continue
+
+            val addressCity = tags.optString("addr:city").takeIf { it.isNotEmpty() }
+            val address = if (addressCity != null) "${classified.label} · $addressCity" else classified.label
+            val elLat = el.getDouble("lat")
+            val elLon = el.getDouble("lon")
+            val list = byType.getOrPut(classified.type) { mutableListOf() }
+            list.add(
+                Scored(
+                    dest = Destination(id = "osm-${el.optLong("id")}", name = name, address = address, lat = elLat, lon = elLon),
+                    distanceM = haversineM(lat, lon, elLat, elLon),
+                ),
+            )
+        }
+
+        val merged = mutableListOf<Scored>()
+        for ((type, list) in byType) {
+            list.sortBy { it.distanceM }
+            merged.addAll(list.take(typeCaps[type] ?: 2))
+        }
+        merged.sortBy { it.distanceM }
+        merged.take(10).map { it.dest }
+    } catch (e: Exception) {
+        Log.i(TAG, "fetchNearbyPlaces failed: ${e.message}")
+        emptyList()
+    }
+}
+
+/**
+ * Search destinations via Nominatim when online. With no query typed, or
+ * when Nominatim finds nothing, falls back to fetchNearbyPlaces.
+ */
+suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?): List<Destination> {
+    val trimmed = query.trim().lowercase()
+    if (trimmed.isEmpty()) {
+        return if (userLat != null && userLon != null) fetchNearbyPlaces(userLat, userLon) else emptyList()
+    }
+
+    try {
+        val viewboxParam = if (userLat != null && userLon != null) {
+            "&viewbox=${userLon - 0.5},${userLat + 0.5},${userLon + 0.5},${userLat - 0.5}&bounded=0"
+        } else {
+            ""
+        }
+        val url = "https://nominatim.openstreetmap.org/search?format=json&q=" +
+            URLEncoder.encode(trimmed, "UTF-8") + "&limit=5&addressdetails=1$viewboxParam"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "DhruvaNavigation/1.0")
+            .header("Accept-Language", "en")
+            .build()
+
+        val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
+        response.use { r ->
+            if (r.isSuccessful) {
+                val bodyStr = r.body?.string()
+                if (bodyStr != null) {
+                    val data = JSONArray(bodyStr)
+                    if (data.length() > 0) {
+                        return (0 until data.length()).map { i ->
+                            val item = data.getJSONObject(i)
+                            val displayName = item.optString("display_name")
+                            Destination(
+                                id = item.opt("place_id")?.toString() ?: Math.random().toString(),
+                                name = item.optString("name").takeIf { it.isNotEmpty() }
+                                    ?: displayName.substringBefore(','),
+                                address = displayName,
+                                lat = item.getString("lat").toDouble(),
+                                lon = item.getString("lon").toDouble(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    } catch (e: Exception) {
+        Log.i(TAG, "Nominatim search failed: ${e.message}")
+    }
+
+    if (userLat != null && userLon != null) {
+        val nearby = fetchNearbyPlaces(userLat, userLon)
+        return nearby.filter {
+            it.name.lowercase().contains(trimmed) || it.address.lowercase().contains(trimmed)
+        }
+    }
+    return emptyList()
+}
+
+/**
+ * Fetch driving route from user coordinates to destination using public
+ * OSRM. If unreachable, generates a smooth interpolated waypoint
+ * trajectory instead (a sine-curve nudge to loosely simulate a road,
+ * haversine distance, duration estimated at 35km/h average city speed).
+ */
+suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): RouteData {
+    try {
+        val osrmUrl = "https://router.project-osrm.org/route/v1/driving/" +
+            "$startLon,$startLat;${dest.lon},${dest.lat}?overview=full&geometries=geojson"
+        val request = Request.Builder().url(osrmUrl).build()
+        val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
+        response.use { r ->
+            if (r.isSuccessful) {
+                val bodyStr = r.body?.string()
+                if (bodyStr != null) {
+                    val json = JSONObject(bodyStr)
+                    val routes = json.optJSONArray("routes")
+                    if (routes != null && routes.length() > 0) {
+                        val route = routes.getJSONObject(0)
+                        val coordsJson = route.getJSONObject("geometry").getJSONArray("coordinates")
+                        val coordinates = (0 until coordsJson.length()).map { i ->
+                            val pair = coordsJson.getJSONArray(i)
+                            pair.getDouble(0) to pair.getDouble(1) // (lon, lat)
+                        }
+                        return RouteData(
+                            destination = dest,
+                            distanceKm = round(route.getDouble("distance") / 100) / 10,
+                            durationMin = max(1, round(route.getDouble("duration") / 60).toInt()),
+                            coordinates = coordinates,
+                        )
+                    }
+                }
+            }
+        }
+    } catch (e: Exception) {
+        Log.i(TAG, "OSRM route fetch failed, using direct waypoint route: ${e.message}")
+    }
+
+    // Fallback: interpolated waypoints connecting start and destination.
+    val steps = 15
+    val coordinates = (0..steps).map { i ->
+        val t = i.toDouble() / steps
+        val curvature = sin(t * PI) * 0.003
+        val lat = startLat + (dest.lat - startLat) * t + curvature
+        val lon = startLon + (dest.lon - startLon) * t
+        lon to lat
+    }
+
+    val dLat = (dest.lat - startLat) * (PI / 180)
+    val dLon = (dest.lon - startLon) * (PI / 180)
+    val a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(startLat * (PI / 180)) * cos(dest.lat * (PI / 180)) * sin(dLon / 2) * sin(dLon / 2)
+    val distKm = round(6371 * 2 * atan2(sqrt(a), sqrt(1 - a)) * 10) / 10
+
+    return RouteData(
+        destination = dest,
+        distanceKm = distKm,
+        durationMin = max(1, round((distKm / 35) * 60).toInt()),
+        coordinates = coordinates,
+    )
+}
+
+private data class SegmentSearchResult(val bestDistSq: Double, val bestX: Double, val bestY: Double, val bestIndex: Int)
+
+private fun nearestPointOnSegments(
+    p: Pair<Double, Double>,
+    routeCoordinates: List<Pair<Double, Double>>, // (lon, lat)
+    origin: LatLon,
+    lo: Int,
+    hi: Int,
+): SegmentSearchResult {
+    var bestDistSq = Double.POSITIVE_INFINITY
+    var bestX = 0.0
+    var bestY = 0.0
+    var bestIndex = -1
+
+    for (i in lo..hi) {
+        val (lon1, lat1) = routeCoordinates[i]
+        val (lon2, lat2) = routeCoordinates[i + 1]
+        val (ax, ay) = toLocalXY(lat1, lon1, origin.lat, origin.lon)
+        val (bx, by) = toLocalXY(lat2, lon2, origin.lat, origin.lon)
+
+        val abx = bx - ax
+        val aby = by - ay
+        val lenSq = abx * abx + aby * aby
+        var t = if (lenSq > 1e-9) ((p.first - ax) * abx + (p.second - ay) * aby) / lenSq else 0.0
+        t = max(0.0, min(1.0, t))
+
+        val projX = ax + t * abx
+        val projY = ay + t * aby
+        val dx = p.first - projX
+        val dy = p.second - projY
+        val distSq = dx * dx + dy * dy
+
+        if (distSq < bestDistSq) {
+            bestDistSq = distSq
+            bestX = projX
+            bestY = projY
+            bestIndex = i
+        }
+    }
+
+    return SegmentSearchResult(bestDistSq, bestX, bestY, bestIndex)
+}
+
+// How many segments on either side of the last match to search first —
+// see routing.ts's comment: comfortably covers a GPS-tick's worth of
+// travel even at highway speed, without re-scanning the whole route.
+private const val SNAP_SEARCH_WINDOW = 12
+
+/**
+ * Snaps a raw fused position onto the nearest point of the active route's
+ * polyline — display only, never mutates the actual fusion filter state.
+ * `hintIndex` anchors the search to a window around the last match so a
+ * route passing close to itself (parallel service road, flyover, loop)
+ * doesn't let ordinary position noise jump the match to an unrelated
+ * part of the route. Falls back to a full-route search if no hint, or if
+ * the windowed search misses. Returns null past maxSnapDistanceM (a
+ * genuine detour isn't forced back).
+ */
+fun snapToRoute(
+    point: LatLon,
+    routeCoordinates: List<Pair<Double, Double>>,
+    maxSnapDistanceM: Double = 35.0,
+    hintIndex: Int? = null,
+): SnapResult? {
+    if (routeCoordinates.size < 2) return null
+    val origin = point
+    val p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon)
+    val lastSegmentIndex = routeCoordinates.size - 2
+
+    var result: SegmentSearchResult? = null
+    if (hintIndex != null) {
+        val lo = max(0, hintIndex - SNAP_SEARCH_WINDOW)
+        val hi = min(lastSegmentIndex, hintIndex + SNAP_SEARCH_WINDOW)
+        result = nearestPointOnSegments(p, routeCoordinates, origin, lo, hi)
+    }
+    if (result == null || sqrt(result.bestDistSq) > maxSnapDistanceM) {
+        result = nearestPointOnSegments(p, routeCoordinates, origin, 0, lastSegmentIndex)
+    }
+    if (sqrt(result.bestDistSq) > maxSnapDistanceM) return null
+
+    val snapped = toLatLon(result.bestX, result.bestY, origin.lat, origin.lon)
+    return SnapResult(snapped.lat, snapped.lon, result.bestIndex)
+}
+
+/**
+ * Compass bearing (0=North clockwise) of the route segment nearest
+ * `point` — "heading inherited from the road": on a gyro-less device
+ * during a GNSS blackout with an active route, this substitutes the
+ * road's own direction of travel for the missing gyro-derived heading
+ * (Track A's Tier-3 fallback). Reuses the same windowed search as
+ * snapToRoute for the same temporal-stability reason.
+ */
+fun routeHeadingNear(
+    point: LatLon,
+    routeCoordinates: List<Pair<Double, Double>>,
+    maxSnapDistanceM: Double = 35.0,
+    hintIndex: Int? = null,
+): HeadingResult? {
+    if (routeCoordinates.size < 2) return null
+    val origin = point
+    val p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon)
+    val lastSegmentIndex = routeCoordinates.size - 2
+
+    var result: SegmentSearchResult? = null
+    if (hintIndex != null) {
+        val lo = max(0, hintIndex - SNAP_SEARCH_WINDOW)
+        val hi = min(lastSegmentIndex, hintIndex + SNAP_SEARCH_WINDOW)
+        result = nearestPointOnSegments(p, routeCoordinates, origin, lo, hi)
+    }
+    if (result == null || sqrt(result.bestDistSq) > maxSnapDistanceM) {
+        result = nearestPointOnSegments(p, routeCoordinates, origin, 0, lastSegmentIndex)
+    }
+    if (sqrt(result.bestDistSq) > maxSnapDistanceM) return null
+
+    val (lon1, lat1) = routeCoordinates[result.bestIndex]
+    val (lon2, lat2) = routeCoordinates[result.bestIndex + 1]
+    val (ax, ay) = toLocalXY(lat1, lon1, origin.lat, origin.lon)
+    val (bx, by) = toLocalXY(lat2, lon2, origin.lat, origin.lon)
+    // Compass bearing: atan2(east, north), not the math-angle atan2(y, x)
+    // convention — matches UnscentedFusionFilter/OrientationFilter's
+    // heading convention (0=North, clockwise).
+    val headingDeg = atan2(bx - ax, by - ay) * 180 / PI
+    return HeadingResult((headingDeg + 360) % 360, result.bestIndex)
+}
+
+/**
+ * Snaps onto the nearest of a set of arbitrary road lines — the
+ * no-active-route "always show me on the road" case. No hint/hysteresis
+ * (the candidate set is re-queried from the map periodically, so indices
+ * aren't stable across calls); the candidate set is small (roads on
+ * screen), so a full scan per call is cheap.
+ */
+fun snapToNearestRoad(
+    point: LatLon,
+    roadLines: List<List<Pair<Double, Double>>>,
+    maxSnapDistanceM: Double = 25.0,
+): LatLon? {
+    if (roadLines.isEmpty()) return null
+    val origin = point
+    val p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon)
+
+    var bestDistSq = Double.POSITIVE_INFINITY
+    var bestX = 0.0
+    var bestY = 0.0
+
+    for (line in roadLines) {
+        if (line.size < 2) continue
+        val result = nearestPointOnSegments(p, line, origin, 0, line.size - 2)
+        if (result.bestDistSq < bestDistSq) {
+            bestDistSq = result.bestDistSq
+            bestX = result.bestX
+            bestY = result.bestY
+        }
+    }
+
+    if (!bestDistSq.isFinite() || sqrt(bestDistSq) > maxSnapDistanceM) return null
+    return toLatLon(bestX, bestY, origin.lat, origin.lon)
+}
