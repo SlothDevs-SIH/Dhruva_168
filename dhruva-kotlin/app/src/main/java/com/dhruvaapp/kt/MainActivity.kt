@@ -1,9 +1,13 @@
 package com.dhruvaapp.kt
 
+import android.animation.ValueAnimator
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -35,15 +39,19 @@ import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.TrackingService
 import com.dhruvaapp.kt.ui.SearchResultsAdapter
 import com.google.android.material.bottomsheet.BottomSheetBehavior
+import com.google.gson.JsonObject
 import kotlinx.coroutines.launch
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
@@ -53,10 +61,14 @@ import org.maplibre.geojson.Point
 
 private const val MAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
 private const val POSITION_SOURCE_ID = "dhruva-position-source"
+private const val POSITION_PULSE_LAYER_ID = "dhruva-position-pulse-layer"
 private const val POSITION_LAYER_ID = "dhruva-position-layer"
+private const val POSITION_ARROW_LAYER_ID = "dhruva-position-arrow-layer"
+private const val DIRECTION_ARROW_IMAGE_ID = "dhruva-direction-arrow"
 private const val ROUTE_SOURCE_ID = "dhruva-route-source"
 private const val ROUTE_LAYER_ID = "dhruva-route-layer"
 private const val SEARCH_DEBOUNCE_MS = 300L
+private const val POSITION_DOT_RADIUS = 8f
 
 // Free, no-API-key raster tile sources — same Esri public endpoints the
 // RN app used (App.tsx), online-only (gated behind isOnline).
@@ -90,6 +102,7 @@ class MainActivity : AppCompatActivity() {
     private val searchDebounceHandler = Handler(Looper.getMainLooper())
     private var searchDebounceRunnable: Runnable? = null
     private var activeRoute: RouteData? = null
+    private var pulseAnimator: ValueAnimator? = null
     private lateinit var routeSheetBehavior: BottomSheetBehavior<*>
     private val offlinePackRepository by lazy { OfflineMapPackRepository(applicationContext, MAP_STYLE_URL) }
 
@@ -291,6 +304,15 @@ class MainActivity : AppCompatActivity() {
                 )
                 drawer.trafficStatus.text = getString(if (state.showTraffic) R.string.on else R.string.off)
                 drawer.languageValue.text = state.languageCode.uppercase()
+                // Keep the theme toggle group in sync with the persisted
+                // preference on cold start too, not just interactive taps —
+                // same class of gap as the mapModeToggleGroup sync below,
+                // caught by PersistenceTest's cold-restart (not recreate())
+                // simulation.
+                val expectedThemeButtonId = if (state.isDarkMode) drawer.themeDarkButton.id else drawer.themeLightButton.id
+                if (drawer.themeToggleGroup.checkedButtonId != expectedThemeButtonId) {
+                    drawer.themeToggleGroup.check(expectedThemeButtonId)
+                }
                 drawer.mapModeToggleGroup.isEnabled = state.isOnline
                 for (i in 0 until drawer.mapModeToggleGroup.childCount) {
                     drawer.mapModeToggleGroup.getChildAt(i).isEnabled = state.isOnline
@@ -447,14 +469,74 @@ class MainActivity : AppCompatActivity() {
         )
 
         style.addSource(GeoJsonSource(POSITION_SOURCE_ID))
+        // Pulse ring first (renders underneath), then the solid dot, then
+        // the heading arrow on top — port of DhruvaMarker.tsx's layered
+        // pulseRing/markerCenter/arrow View stack. The pulse ring's
+        // radius/opacity are animated in code (startPulsingPositionRing())
+        // since MapLibre style layers have no built-in looping-animation
+        // primitive the way Animated.loop does.
+        style.addLayer(
+            CircleLayer(POSITION_PULSE_LAYER_ID, POSITION_SOURCE_ID).withProperties(
+                PropertyFactory.circleRadius(POSITION_DOT_RADIUS),
+                PropertyFactory.circleColor("#00D9FF"), // COLORS.brandCyan
+                PropertyFactory.circleOpacity(0f),
+            ),
+        )
         style.addLayer(
             CircleLayer(POSITION_LAYER_ID, POSITION_SOURCE_ID).withProperties(
-                PropertyFactory.circleRadius(8f),
+                PropertyFactory.circleRadius(POSITION_DOT_RADIUS),
                 PropertyFactory.circleColor("#1565C0"),
                 PropertyFactory.circleStrokeWidth(2f),
                 PropertyFactory.circleStrokeColor("#FFFFFF"),
             ),
         )
+        style.addImage(DIRECTION_ARROW_IMAGE_ID, drawableToBitmap(ContextCompat.getDrawable(this, R.drawable.ic_direction_arrow)!!))
+        style.addLayer(
+            SymbolLayer(POSITION_ARROW_LAYER_ID, POSITION_SOURCE_ID).withProperties(
+                PropertyFactory.iconImage(DIRECTION_ARROW_IMAGE_ID),
+                // "map" alignment means icon-rotate is a compass bearing
+                // that the map itself keeps oriented correctly as the
+                // camera rotates -- equivalent to (but simpler than)
+                // DhruvaMarker.tsx's manual `headingDeg - mapBearing`.
+                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+                PropertyFactory.iconRotate(Expression.get("heading")),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.iconSize(0.7f),
+            ),
+        )
+        startPulsingPositionRing(style)
+    }
+
+    private fun drawableToBitmap(drawable: Drawable): Bitmap {
+        val bitmap = Bitmap.createBitmap(drawable.intrinsicWidth, drawable.intrinsicHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        return bitmap
+    }
+
+    /** Port of DhruvaMarker.tsx's 2s Animated.loop: scale 1->2.5, opacity
+     * 0.6->0.1->0 (keyframes at t=0/0.7/1). */
+    private fun startPulsingPositionRing(style: Style) {
+        pulseAnimator?.cancel()
+        pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2000
+            repeatCount = ValueAnimator.INFINITE
+            addUpdateListener { animator ->
+                val t = animator.animatedValue as Float
+                val radius = POSITION_DOT_RADIUS * (1f + t * 1.5f) // scale 1 -> 2.5
+                val opacity = if (t <= 0.7f) {
+                    0.6f - (0.6f - 0.1f) * (t / 0.7f)
+                } else {
+                    0.1f - 0.1f * ((t - 0.7f) / 0.3f)
+                }
+                style.getLayerAs<CircleLayer>(POSITION_PULSE_LAYER_ID)?.setProperties(
+                    PropertyFactory.circleRadius(radius),
+                    PropertyFactory.circleOpacity(opacity.coerceIn(0f, 1f)),
+                )
+            }
+            start()
+        }
     }
 
     private fun requestLocationPermissionsAndStart() {
@@ -512,7 +594,8 @@ class MainActivity : AppCompatActivity() {
         val style = map.style ?: return
 
         val source = style.getSourceAs<GeoJsonSource>(POSITION_SOURCE_ID)
-        source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(latLon.lon, latLon.lat)))
+        val properties = JsonObject().apply { addProperty("heading", s.headingDeg ?: 0.0) }
+        source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(latLon.lon, latLon.lat), properties))
 
         if (!hasCenteredCamera) {
             hasCenteredCamera = true
@@ -572,6 +655,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        pulseAnimator?.cancel()
         binding.mapView.onDestroy()
         if (bound) {
             unbindService(connection)

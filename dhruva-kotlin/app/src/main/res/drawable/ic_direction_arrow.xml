@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Heading-direction arrow for the live-position marker, matching
+     DhruvaMarker.tsx's triangular arrow (points up = 0deg heading; the
+     map layer rotates it via icon-rotate). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#F5FAFF"
+        android:pathData="M12,3 L18,16 L12,13 L6,16 Z" />
+</vector>

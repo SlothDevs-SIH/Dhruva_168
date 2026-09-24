@@ -14,3 +14,6 @@ app/build/
 keystore.properties
 *.keystore
 *.jks
+
+# Local emulator run logs.
+emulator.log
