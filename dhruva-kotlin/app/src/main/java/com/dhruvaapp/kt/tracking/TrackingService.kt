@@ -198,9 +198,25 @@ class TrackingService : Service(), SensorEventListener {
         _state.value = _state.value.copy(modelStatus = "loaded, filling window…")
     }
 
+    @Volatile
+    private var trackingStarted = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startForeground(NOTIFICATION_ID, buildNotification())
-        startTracking()
+        // Real bug caught live (2026-09-24): a Service is a per-app
+        // singleton — calling startForegroundService() again on an
+        // already-running instance (e.g. every time the Activity is
+        // relaunched) re-invokes onStartCommand() on the SAME instance.
+        // Unconditionally calling startTracking() here launched a second
+        // concurrent tick-loop coroutine + sensor registration + GPS
+        // watch racing the first one on the same mutable `rows` buffer in
+        // SpeedModel, producing a genuine data race (a null-array read
+        // crash in SpeedModelGate.computeIsStationary from a torn read).
+        // Idempotency guard: only actually start once per process.
+        if (!trackingStarted) {
+            trackingStarted = true
+            startTracking()
+        }
         return START_STICKY
     }
 

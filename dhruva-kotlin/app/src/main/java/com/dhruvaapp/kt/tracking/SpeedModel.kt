@@ -105,6 +105,13 @@ class SpeedModel(context: Context) {
     private val rows = ArrayDeque<DoubleArray>()
     private var lastGoodVelocityMs = 0.0
 
+    // rows (a plain ArrayDeque) is not thread-safe by itself — @Synchronized
+    // on every accessor is cheap defense-in-depth against ever calling this
+    // from more than one coroutine again (see the onStartCommand
+    // idempotency-guard fix in TrackingService for the real bug this
+    // class of issue already caused once: a torn read producing a
+    // null-array crash in computeIsStationary).
+    @Synchronized
     fun pushSample(sample: SpeedModelSample) {
         if (!isFiniteSample(sample)) {
             return // drop a corrupted sensor read rather than poison the window
@@ -121,9 +128,11 @@ class SpeedModel(context: Context) {
         }
     }
 
+    @Synchronized
     fun isReady(): Boolean = rows.size >= SPEED_MODEL_WINDOW_SIZE
 
     /** Zero-velocity update gate — see SpeedModelGate.kt for why this exists. */
+    @Synchronized
     fun isLikelyStationary(): Boolean = computeIsStationary(rows.toList())
 
     /**
@@ -132,6 +141,7 @@ class SpeedModel(context: Context) {
      * or null if the window isn't full yet. Falls back to the last known
      * good value if the model ever produces a non-finite output.
      */
+    @Synchronized
     fun predictVelocityMs(): Double? {
         if (!isReady()) {
             return null

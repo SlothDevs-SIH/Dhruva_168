@@ -75,8 +75,8 @@ dependencies {
     // namespace conflict between tensorflow-lite-support and
     // tensorflow-lite-support-api under this AGP version, and we only need
     // raw Interpreter float-array I/O, not its image-preprocessing utils.)
-    implementation("org.tensorflow:tensorflow-lite:2.16.1")
-    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite:2.17.0")
+    implementation("org.tensorflow:tensorflow-lite-gpu:2.17.0")
 
     // Location — replaces @react-native-community/geolocation
     implementation("com.google.android.gms:play-services-location:21.3.0")
