@@ -40,8 +40,10 @@ import matplotlib.pyplot as plt
 
 from schema import detect_s_structure, normalize_s, SPEED_MODEL_INPUT_COLUMNS
 
-WINDOW_SIZE = 100
-STRIDE = 10  # denser than training's stride=50 — for inference we want a
+WINDOW_SIZE = 20  # matches the deployed model's --window-size (see train_speed_model.py);
+                   # infer_velocity_windows() reads the real value from the model file itself,
+                   # this constant is only used for the length guard in main() below.
+STRIDE = 10  # denser than training's stride=50/10 — for inference we want a
              # velocity estimate roughly every sample, not every half-window
 EARTH_RADIUS_M = 6371000.0
 
@@ -87,19 +89,25 @@ def infer_velocity_windows(interpreter, s_df: pd.DataFrame, stride: int = STRIDE
     interpreter.allocate_tensors()
     input_details = interpreter.get_input_details()
     output_details = interpreter.get_output_details()
+    # Read the window size from the model itself rather than trusting the
+    # module-level WINDOW_SIZE constant — lets --model point at a model
+    # trained with a different window size (e.g. an experimental
+    # speed_model_w20.tflite) without silently feeding it wrongly-shaped
+    # windows.
+    window_size = int(input_details[0]["shape"][1])
 
     x = s_df[SPEED_MODEL_INPUT_COLUMNS].to_numpy(dtype=np.float32)
     n = len(x)
 
     centers = []
     preds = []
-    for start in range(0, n - WINDOW_SIZE + 1, stride):
-        window = x[start:start + WINDOW_SIZE][np.newaxis, :, :]  # (1, 100, 9)
+    for start in range(0, n - window_size + 1, stride):
+        window = x[start:start + window_size][np.newaxis, :, :]
         interpreter.set_tensor(input_details[0]["index"], window)
         interpreter.invoke()
         pred = interpreter.get_tensor(output_details[0]["index"])
         preds.append(float(pred.flatten()[0]))
-        centers.append(start + WINDOW_SIZE // 2)
+        centers.append(start + window_size // 2)
 
     return np.array(centers), np.array(preds, dtype=np.float32)
 

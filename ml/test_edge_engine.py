@@ -173,7 +173,7 @@ class TestMain:
             edge_engine.main()
 
     def test_too_short_after_trimming_exits(self, tmp_path, monkeypatch, capsys):
-        csv_path = _write_s_csv(tmp_path, 50)
+        csv_path = _write_s_csv(tmp_path, edge_engine.WINDOW_SIZE - 1)
         monkeypatch.setattr(sys, "argv", ["edge_engine.py", str(csv_path), "--model", str(MODEL_PATH)])
         with pytest.raises(SystemExit) as exc:
             edge_engine.main()

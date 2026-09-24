@@ -74,7 +74,7 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-export const SPEED_MODEL_WINDOW_SIZE = 100; // matches WINDOW_SIZE in ml/train_speed_model.py
+export const SPEED_MODEL_WINDOW_SIZE = 20; // matches --window-size in ml/train_speed_model.py (2s@10Hz — shortened from the original 10s per prior-art window-size research, validated via ml/pipeline_eval.py: drift 60.9%->49.8%)
 const N_CHANNELS = 9;
 
 export type SpeedModelSample = {
