@@ -1,17 +1,626 @@
 package com.dhruvaapp.kt.tracking
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Binder
+import android.os.Build
 import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.dhruvaapp.kt.fusion.EulerAngles
+import com.dhruvaapp.kt.fusion.FusionState
+import com.dhruvaapp.kt.fusion.OrientationFilter
+import com.dhruvaapp.kt.fusion.UnscentedFusionFilter
+import com.dhruvaapp.kt.fusion.Vector3
+import com.dhruvaapp.kt.navigation.LatLon
+import com.dhruvaapp.kt.navigation.routeHeadingNear
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+// TARGET_UPDATE_HZ matches the problem statement's 10Hz mobile update
+// rate — same as TARGET_UPDATE_HZ in useDhruvaFusion.ts.
+const val TARGET_UPDATE_HZ = 10
+const val UPDATE_INTERVAL_MS = 1000L / TARGET_UPDATE_HZ
+
+/** Measurement noise (variance, (m/s)^2) for the speed model's velocity
+ * observation — same value and history as SPEED_MODEL_MEASUREMENT_NOISE
+ * in useDhruvaFusion.ts (retuned 2026-09-07 from a flat 4.0). */
+private const val SPEED_MODEL_MEASUREMENT_NOISE = 2.0
+
+private const val EARTH_RADIUS_M = 6371000.0
+
+private fun latLonToLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
+    val lat0 = originLat * PI / 180
+    val lon0 = originLon * PI / 180
+    val latR = lat * PI / 180
+    val lonR = lon * PI / 180
+    return (EARTH_RADIUS_M * (lonR - lon0) * cos(lat0)) to (EARTH_RADIUS_M * (latR - lat0))
+}
+
+fun localXYToLatLon(x: Double, y: Double, originLat: Double, originLon: Double): LatLon {
+    val lat0 = originLat * PI / 180
+    val lat = originLat + (y / EARTH_RADIUS_M) * (180 / PI)
+    val lon = originLon + (x / (EARTH_RADIUS_M * cos(lat0))) * (180 / PI)
+    return LatLon(lat, lon)
+}
+
+fun haversineDistanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val dLat = (lat2 - lat1) * PI / 180
+    val dLon = (lon2 - lon1) * PI / 180
+    val a = sin(dLat / 2) * sin(dLat / 2) +
+        cos(lat1 * PI / 180) * cos(lat2 * PI / 180) * sin(dLon / 2) * sin(dLon / 2)
+    return EARTH_RADIUS_M * 2 * atan2(sqrt(a), sqrt(1 - a))
+}
+
+fun calculateBearing(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val y = sin((lon2 - lon1) * PI / 180) * cos(lat2 * PI / 180)
+    val x = cos(lat1 * PI / 180) * sin(lat2 * PI / 180) -
+        sin(lat1 * PI / 180) * cos(lat2 * PI / 180) * cos((lon2 - lon1) * PI / 180)
+    val bearingRad = atan2(y, x)
+    return (bearingRad * 180 / PI + 360) % 360
+}
+
+fun angleDiffDeg(target: Double, current: Double): Double {
+    var diff = (target - current) % 360
+    if (diff > 180) diff -= 360
+    if (diff < -180) diff += 360
+    return diff
+}
+
+/** Clamped so the Kalman gain stays responsive (K~0.8), tracking real
+ * movement with near-zero latency rather than lagging behind it — same
+ * values as gpsAccuracyToNoiseVariance in useDhruvaFusion.ts. */
+private fun gpsAccuracyToNoiseVariance(accuracyMetres: Double): Double {
+    val effectiveStd = min(max(accuracyMetres * 0.2, 1.2), 3.0)
+    return effectiveStd * effectiveStd
+}
+
+data class DhruvaFusionState(
+    val fused: FusionState? = null,
+    val headingDeg: Double? = null,
+    val uncertaintyM: Double? = null,
+    val gnssAgeSec: Double? = null,
+    val isInertialOnly: Boolean = false,
+    val modelStatus: String = "loading…",
+    val modelVelocityKmh: Double? = null,
+    val fusedLatLon: LatLon? = null,
+    val gpsNeverFixedTimeout: Boolean = false,
+    val hasGyroscope: Boolean? = null,
+    val gpsStatus: String = "requesting permission…",
+)
 
 /**
- * Day 1 skeleton only. Real implementation lands Day 2-3 per the migration
- * plan: foreground Service owning UnscentedKalmanFilter + OrientationFilter
- * + SpeedModel, running the 10Hz tick loop, exposing fused state via
- * StateFlow<FusionState>. This is "real advantage #1" from the RN-vs-Kotlin
- * decision (background-tracking robustness) — implementing it as a Service
- * rather than Activity-scoped listeners is the whole point, not incidental.
+ * Kotlin port of useDhruvaFusion.ts's tick loop, as a foreground Service
+ * (not Activity-scoped listeners) — this is "real advantage #1" from the
+ * RN-vs-Kotlin decision: continuous sensor+GPS tracking that survives
+ * backgrounding, which the RN app's manifest never had permissions or
+ * infrastructure for at all.
+ *
+ * Preserves the TS source's exact tick ordering, including the
+ * fidelity-critical details: the pre-predict single zero-velocity update
+ * (isStationaryNow) shared by all downstream branches rather than each
+ * recomputing/reapplying it, the Tier-3 gyro-less route-heading override,
+ * the GPS-speed-trustworthy gate, and the dead-reckoning trust-decay
+ * curve. See each section's comment for the specific bug history behind
+ * why it's shaped this way — those comments are carried over from the
+ * TS source, not invented here.
  */
-class TrackingService : Service() {
-    override fun onBind(intent: Intent?): IBinder? = null
+class TrackingService : Service(), SensorEventListener {
+
+    inner class LocalBinder : Binder() {
+        fun getService(): TrackingService = this@TrackingService
+    }
+
+    private val binder = LocalBinder()
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var tickJob: Job? = null
+
+    private val _state = MutableStateFlow(DhruvaFusionState())
+    val state: StateFlow<DhruvaFusionState> = _state.asStateFlow()
+
+    /** Set by the UI layer (mirrors activeRoutePolylineRef) — read fresh
+     * every tick for the Tier-3 fallback. (lon, lat) pairs, matching
+     * Routing.kt's coordinate convention. */
+    @Volatile
+    var activeRoutePolyline: List<Pair<Double, Double>>? = null
+
+    // --- Sensors ---
+    private lateinit var sensorManager: SensorManager
+    private var latestAccel: Vector3? = null
+    // Defaults to zero, not null — see orientation.ts/useDhruvaFusion.ts's
+    // header: gating the tick loop on "a gyro reading arrived" means the
+    // loop never runs on gyro-less hardware. Zero is the mathematically
+    // correct "no rotation info this tick" input either way.
+    private var latestGyro = Vector3(0.0, 0.0, 0.0)
+    private var latestMag: Vector3? = null
+    private var latestGrav: Vector3? = null
+
+    private var gyroEverSeen = false
+    private var hasGyroscope: Boolean? = null
+    private var gyroAvailabilityTimeoutJob: Job? = null
+
+    // --- Fusion ---
+    private val orientationFilter = OrientationFilter(TARGET_UPDATE_HZ.toDouble())
+    private val fusionFilter = UnscentedFusionFilter()
+    private var speedModel: SpeedModel? = null
+
+    // --- GPS-derived state (mirrors the TS refs) ---
+    private lateinit var locationRepository: LocationRepository
+    private var latestGpsHeadingDeg: Double? = null
+    private var prevGpsFix: Triple<Double, Double, Long>? = null // lat, lon, timeMs
+    private var latestGpsSpeedMs: Double? = null
+    private var lastGpsFixTimeMs = 0L
+    private var hasSeenRealGpsSpeed = false
+
+    // --- Position/heading state ---
+    private var compassOffsetDeg = 2.0 // calibrated: brings raw heading directly to true North
+    private var fusedHeadingDeg: Double? = null
+    private var originLatLon: LatLon? = null
+    private var targetLatLon: LatLon? = null
+    private var smoothLatLon: LatLon? = null
+    private var wasInertial = false
+    private var lastTickMs: Long? = null
+    private var deadReckoningMovingSinceMs: Long? = null
+    private var routeHeadingSegmentHint: Int? = null
+    private val mountedAtMs = System.currentTimeMillis()
+    private var gpsNeverFixedTimeoutJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        locationRepository = LocationRepository(applicationContext)
+        speedModel = SpeedModel(applicationContext)
+        _state.value = _state.value.copy(modelStatus = "loaded, filling window…")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(NOTIFICATION_ID, buildNotification())
+        startTracking()
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder = binder
+
+    override fun onDestroy() {
+        super.onDestroy()
+        stopTracking()
+    }
+
+    fun setManualOrigin(lat: Double, lon: Double) {
+        originLatLon = LatLon(lat, lon)
+        fusionFilter.resetPosition(0.0, 0.0)
+        targetLatLon = LatLon(lat, lon)
+        smoothLatLon = LatLon(lat, lon)
+        _state.value = _state.value.copy(
+            uncertaintyM = 50.0, // honest "this is a guess" uncertainty, not GPS-grade precision
+            fusedLatLon = LatLon(lat, lon),
+            gpsNeverFixedTimeout = false,
+        )
+    }
+
+    private fun startTracking() {
+        registerSensors()
+
+        gyroAvailabilityTimeoutJob = serviceScope.launch {
+            delay(3000)
+            if (!gyroEverSeen) {
+                hasGyroscope = false
+                _state.value = _state.value.copy(hasGyroscope = false)
+            }
+        }
+
+        // Dead reckoning has no starting point of its own without at
+        // least one GPS fix ever landing — see useDhruvaFusion.ts's
+        // comment. 15s comfortably clears both nested fresh-fix timeouts.
+        gpsNeverFixedTimeoutJob = serviceScope.launch {
+            delay(15000)
+            if (originLatLon == null) {
+                _state.value = _state.value.copy(gpsNeverFixedTimeout = true)
+            }
+        }
+
+        locationRepository.start(serviceScope) { fix -> handleGpsFix(fix) }
+        _state.value = _state.value.copy(gpsStatus = "waiting for fix…")
+
+        tickJob = serviceScope.launch {
+            while (isActive) {
+                tick()
+                delay(UPDATE_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun stopTracking() {
+        tickJob?.cancel()
+        gyroAvailabilityTimeoutJob?.cancel()
+        gpsNeverFixedTimeoutJob?.cancel()
+        sensorManager.unregisterListener(this)
+        locationRepository.stop()
+        speedModel?.close()
+    }
+
+    // --- Sensors ---
+
+    private fun registerSensors() {
+        val types = listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_GRAVITY)
+        val samplingPeriodUs = (UPDATE_INTERVAL_MS * 1000).toInt()
+        var anyRegistered = false
+        for (type in types) {
+            val sensor = sensorManager.getDefaultSensor(type)
+            if (sensor != null) {
+                sensorManager.registerListener(this, sensor, samplingPeriodUs)
+                anyRegistered = true
+            } else if (type == Sensor.TYPE_GYROSCOPE) {
+                // No gyroscope hardware at all — same signal as the TS
+                // source's RxJS error channel for a rejected subscription.
+                hasGyroscope = false
+                _state.value = _state.value.copy(hasGyroscope = false)
+            }
+        }
+        if (!anyRegistered) {
+            android.util.Log.w("TrackingService", "no motion sensors available on this device")
+        }
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val v = Vector3(event.values[0].toDouble(), event.values[1].toDouble(), event.values[2].toDouble())
+        when (event.sensor.type) {
+            Sensor.TYPE_ACCELEROMETER -> latestAccel = v
+            Sensor.TYPE_GYROSCOPE -> {
+                latestGyro = v
+                if (!gyroEverSeen) {
+                    gyroEverSeen = true
+                    hasGyroscope = true
+                    _state.value = _state.value.copy(hasGyroscope = true)
+                }
+            }
+            Sensor.TYPE_MAGNETIC_FIELD -> latestMag = v
+            Sensor.TYPE_GRAVITY -> latestGrav = v
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    // --- GPS ---
+
+    private fun handleGpsFix(fix: GpsFix) {
+        lastGpsFixTimeMs = fix.timeMs
+
+        var effectiveGpsSpeed = fix.speedMs
+        val prev = prevGpsFix
+        if (prev != null) {
+            val (prevLat, prevLon, prevTimeMs) = prev
+            val dtSec = (fix.timeMs - prevTimeMs) / 1000.0
+            if (dtSec > 0.2 && dtSec < 6.0) {
+                val distM = haversineDistanceM(prevLat, prevLon, fix.lat, fix.lon)
+                val dispSpeed = distM / dtSec
+                if (dispSpeed >= 0.25) {
+                    effectiveGpsSpeed = max(dispSpeed, effectiveGpsSpeed ?: 0.0)
+                }
+                if (distM > 0.8) {
+                    latestGpsHeadingDeg = calculateBearing(prevLat, prevLon, fix.lat, fix.lon)
+                }
+            }
+        }
+        prevGpsFix = Triple(fix.lat, fix.lon, fix.timeMs)
+
+        // Fallback to device-provided heading if displacement didn't update it.
+        fix.headingDeg?.let { heading ->
+            if (heading.isFinite() && heading >= 0) {
+                if (latestGpsHeadingDeg == null || ((effectiveGpsSpeed ?: 0.0) > 0.8)) {
+                    latestGpsHeadingDeg = heading
+                }
+            }
+        }
+
+        latestGpsSpeedMs = effectiveGpsSpeed
+
+        _state.value = _state.value.copy(gpsStatus = "live")
+
+        // Live GPS position — moves immediately with every fix, zero lag.
+        targetLatLon = LatLon(fix.lat, fix.lon)
+        smoothLatLon = LatLon(fix.lat, fix.lon)
+        _state.value = _state.value.copy(fusedLatLon = LatLon(fix.lat, fix.lon))
+
+        if (originLatLon == null) {
+            originLatLon = LatLon(fix.lat, fix.lon)
+            fusionFilter.resetPosition(0.0, 0.0)
+            _state.value = _state.value.copy(uncertaintyM = max(fix.accuracy, 3.0))
+            return
+        }
+
+        val (x, y) = latLonToLocalXY(fix.lat, fix.lon, originLatLon!!.lat, originLatLon!!.lon)
+        fusionFilter.updateGpsPosition(x, y, gpsAccuracyToNoiseVariance(fix.accuracy))
+    }
+
+    // --- The fusion tick loop ---
+
+    private fun tick() {
+        val now = System.currentTimeMillis()
+        // Clamped: if the coroutine scheduler stalls, an unclamped dt
+        // would integrate one huge position jump. Under-integrating a
+        // stalled interval beats teleporting.
+        val rawDt = lastTickMs?.let { (now - it) / 1000.0 } ?: (UPDATE_INTERVAL_MS / 1000.0)
+        val dt = min(rawDt, 0.5)
+        lastTickMs = now
+
+        val accel = latestAccel ?: return // no sensor data yet
+
+        // GNSS freshness with debounced hysteresis — 14s threshold
+        // prevents flapping between "GPS on"/"GPS off" across ordinary
+        // 4-8s satellite-geometry/scheduling pauses.
+        val hasEverHadFix = lastGpsFixTimeMs != 0L
+        val gnssAge = if (hasEverHadFix) (now - lastGpsFixTimeMs) / 1000.0 else null
+        val gnssIsLive = gnssAge != null && gnssAge < 14
+
+        val euler: EulerAngles = orientationFilter.update(latestGyro, accel, latestMag, dt)
+        val rawHeading = euler.headingDeg
+        val rawCompassHeading = (rawHeading - compassOffsetDeg + 360.0) % 360.0
+
+        // Continuously integrate gyro Z into fused heading.
+        val fusedHeading = fusedHeadingDeg
+        if (fusedHeading == null) {
+            fusedHeadingDeg = rawCompassHeading
+        } else {
+            val gyroYawDeltaDeg = latestGyro.z * dt * 180.0 / PI
+            fusedHeadingDeg = (fusedHeading - gyroYawDeltaDeg + 360.0) % 360.0
+        }
+
+        val currentSpeedMs = latestGpsSpeedMs ?: 0.0
+        val hasGpsMotion = gnssIsLive && currentSpeedMs > 0.6 // > 2.1 km/h
+
+        // Android's Location speed is 0.0 when there's NO estimate, not
+        // necessarily "stopped" — only trust a zero once this session has
+        // seen a genuine nonzero speed reported.
+        if (currentSpeedMs > 0.6) {
+            hasSeenRealGpsSpeed = true
+        }
+        val gpsSpeedIsTrustworthy = hasSeenRealGpsSpeed
+
+        val gpsHeading = latestGpsHeadingDeg
+        if (hasGpsMotion && gpsHeading != null) {
+            val diff = angleDiffDeg(gpsHeading, fusedHeadingDeg!!)
+            fusedHeadingDeg = (fusedHeadingDeg!! + 0.35 * diff + 360.0) % 360.0
+        } else if (!hasGpsMotion && gnssIsLive && currentSpeedMs < 0.25) {
+            val diff = angleDiffDeg(rawCompassHeading, fusedHeadingDeg!!)
+            if (abs(diff) > 2) {
+                fusedHeadingDeg = (fusedHeadingDeg!! + 0.08 * diff + 360.0) % 360.0
+            }
+        }
+        // GPS off: fusedHeadingDeg continues integrating gyro Z as-is.
+
+        var currentHeadingDeg = fusedHeadingDeg!!
+
+        val origin = originLatLon
+        if (origin == null) {
+            // Waiting for first GPS fix — hold clean initial uncertainty
+            // rather than dead-reckon into an imaginary frame.
+            _state.value = _state.value.copy(headingDeg = currentHeadingDeg, uncertaintyM = 5.0)
+            return
+        }
+
+        // Tier 3 gyro-less fallback: with no gyroscope, fusedHeadingDeg
+        // above never actually integrated yaw (gyroYawDeltaDeg is always
+        // 0 from an all-zero reading) — silently frozen at whatever GPS
+        // course-over-ground last set it. Substitute the active route's
+        // own bearing during a blackout instead of dead-reckoning on a
+        // stale heading; hold frozen (never hallucinate) with no route.
+        val route = activeRoutePolyline
+        if (hasGyroscope == false && !gnssIsLive && route != null) {
+            val priorState = fusionFilter.getState()
+            val priorLatLon = localXYToLatLon(priorState.x, priorState.y, origin.lat, origin.lon)
+            val routeHeading = routeHeadingNear(priorLatLon, route, 35.0, routeHeadingSegmentHint)
+            if (routeHeading != null) {
+                routeHeadingSegmentHint = routeHeading.segmentIndex
+                currentHeadingDeg = routeHeading.headingDeg
+                fusedHeadingDeg = routeHeading.headingDeg
+            }
+        }
+        val headingRad = currentHeadingDeg * PI / 180.0
+
+        // Push a sample into the speed model's rolling window.
+        val model = speedModel
+        val grav = latestGrav
+        if (model != null && grav != null) {
+            model.pushSample(
+                SpeedModelSample(
+                    accelX = accel.x, accelY = accel.y, accelZ = accel.z,
+                    gravX = grav.x, gravY = grav.y, gravZ = grav.z,
+                    gyroX = latestGyro.x, gyroY = latestGyro.y, gyroZ = latestGyro.z,
+                ),
+            )
+        }
+
+        // Single unified stationary determination, applied once before
+        // predict() — downstream branches reuse this same flag rather
+        // than recomputing/reapplying their own zero-velocity update,
+        // which would double-count the same observation and over-shrink
+        // covariance (the 2026-09-07 crash's failure class).
+        val modelIndicatesStationary = model?.isLikelyStationary() ?: true
+        val isStationaryNow = if (gnssIsLive) {
+            if (gpsSpeedIsTrustworthy) currentSpeedMs < 0.25 else modelIndicatesStationary
+        } else {
+            modelIndicatesStationary
+        }
+        if (isStationaryNow) {
+            fusionFilter.updateVelocityObservation(0.0, if (gnssIsLive) 0.3 else 1.0)
+        }
+        fusionFilter.predict(headingRad, dt)
+
+        if (gnssIsLive) {
+            val isStationary = isStationaryNow
+            val modelPredictionMs = model?.predictVelocityMs()
+            val modelFallbackMs = modelPredictionMs ?: 0.0
+            val effectiveSpeedMs = if (isStationary) {
+                0.0
+            } else if (gpsSpeedIsTrustworthy) {
+                currentSpeedMs
+            } else {
+                max(currentSpeedMs, modelFallbackMs)
+            }
+            val statusText = if (isStationary) "stationary (0 km/h)" else "GPS live (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h)"
+            _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
+
+            if (!isStationary) {
+                fusionFilter.updateVelocityObservation(effectiveSpeedMs, 0.8)
+                // Bias calibration (see UnscentedFusionFilter's doc
+                // comment): with v now pinned above, this attributes most
+                // of the residual to the bias state instead.
+                if (modelPredictionMs != null && modelPredictionMs > 0) {
+                    fusionFilter.updateModelVelocityObservation(modelPredictionMs, SPEED_MODEL_MEASUREMENT_NOISE)
+                }
+            }
+        } else {
+            // Dead reckoning (GPS off).
+            if (model != null) {
+                val predictedMs = model.predictVelocityMs()
+                val isStationary = model.isLikelyStationary()
+
+                if (isStationary) {
+                    deadReckoningMovingSinceMs = null
+                } else if (deadReckoningMovingSinceMs == null) {
+                    deadReckoningMovingSinceMs = now
+                }
+
+                // Trust the model at face value once motion has been
+                // sustained for a confirmation window (avoids briefly
+                // believing an accelerometer blip); past ~6s without GPS
+                // to confirm, decay exponentially toward the ZUPT gate's
+                // own belief (0) rather than trust a stale reading forever.
+                val motionConfirmMs = 1200
+                val movingDurationMs = deadReckoningMovingSinceMs?.let { now - it } ?: 0L
+                val trustDecay = if (movingDurationMs < motionConfirmMs) {
+                    0.0
+                } else {
+                    max(0.0, 1.0 - max(0.0, (movingDurationMs - 6000).toDouble()) / 15000.0)
+                }
+                val effectiveSpeedMs = if (isStationary) 0.0 else (predictedMs ?: 0.0) * trustDecay
+
+                val statusText = if (isStationary) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h)"
+                _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
+
+                if (!isStationary) {
+                    // Bias-aware update: a bias calibrated during earlier
+                    // GPS-available driving de-biases this reading.
+                    fusionFilter.updateModelVelocityObservation(effectiveSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE)
+                }
+            }
+            // No model at all: modelIndicatesStationary defaulted to
+            // true above, so the pre-predict zero-velocity update already
+            // covers this case.
+        }
+
+        val fusionState = fusionFilter.getState()
+
+        val stableRadius: Double = if (gnssIsLive) {
+            5.0 // GPS on: rock-solid calm confidence radius
+        } else {
+            // GPS off >14s: +30m over 10 minutes (0.05 m/s), stepping in 0.1m increments.
+            val lostSec = gnssAge?.let { max(it - 12, 0.0) } ?: 0.0
+            val deadReckonGrowth = 30.0 * (lostSec / 600.0)
+            val rawRadius = 5.0 + deadReckonGrowth
+            (rawRadius * 10).roundToInt() / 10.0
+        }
+
+        val uptimeSec = (now - mountedAtMs) / 1000.0
+        val inertialOnly = gnssAge?.let { it > 14 } ?: (uptimeSec > 12)
+
+        _state.value = _state.value.copy(
+            headingDeg = currentHeadingDeg,
+            fused = fusionState,
+            uncertaintyM = stableRadius,
+            gnssAgeSec = gnssAge,
+            isInertialOnly = inertialOnly,
+        )
+
+        // GPS-live <-> dead-reckoning transition handling.
+        if (!gnssIsLive && !wasInertial) {
+            // Outage just started: re-anchor origin to current position, reset filter to (0,0).
+            smoothLatLon?.let { current ->
+                originLatLon = LatLon(current.lat, current.lon)
+                fusionFilter.resetPosition(0.0, 0.0)
+            }
+            wasInertial = true
+        } else if (gnssIsLive && wasInertial) {
+            wasInertial = false
+        }
+
+        val anchoredOrigin = originLatLon ?: return
+        if (gnssIsLive && targetLatLon != null) {
+            // GPS live: direct 1:1 sync with the fix, zero lag.
+            smoothLatLon = targetLatLon
+            _state.value = _state.value.copy(fusedLatLon = targetLatLon)
+        } else {
+            // GPS off: suppress drift while stationary during the outage.
+            val isStationaryDeadReckon = fusionState.v < 0.25
+            if (isStationaryDeadReckon && smoothLatLon != null) {
+                _state.value = _state.value.copy(fusedLatLon = smoothLatLon)
+                return
+            }
+
+            val projected = localXYToLatLon(fusionState.x, fusionState.y, anchoredOrigin.lat, anchoredOrigin.lon)
+            val valid = projected.lat.isFinite() && projected.lon.isFinite() &&
+                abs(projected.lat) <= 90 && abs(projected.lon) <= 180
+            if (valid) {
+                val currentSmooth = smoothLatLon
+                smoothLatLon = if (currentSmooth == null) {
+                    projected
+                } else {
+                    val alpha = 0.80
+                    LatLon(
+                        lat = currentSmooth.lat + alpha * (projected.lat - currentSmooth.lat),
+                        lon = currentSmooth.lon + alpha * (projected.lon - currentSmooth.lon),
+                    )
+                }
+                _state.value = _state.value.copy(fusedLatLon = smoothLatLon)
+            } else if (smoothLatLon != null) {
+                // Defense in depth: never let the marker disappear if
+                // projected coordinates ever drift out of [-90,90]/[-180,180].
+                _state.value = _state.value.copy(fusedLatLon = smoothLatLon)
+            }
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(CHANNEL_ID, "DHRUVA tracking", NotificationManager.IMPORTANCE_LOW)
+            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
+        }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("DHRUVA")
+            .setContentText("Tracking position")
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setOngoing(true)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "dhruva_tracking"
+        private const val NOTIFICATION_ID = 1
+    }
 }
