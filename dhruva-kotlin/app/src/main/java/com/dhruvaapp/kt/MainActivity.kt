@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.view.GravityCompat
+import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.lifecycleScope
 import androidx.core.os.LocaleListCompat
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -36,7 +37,6 @@ import com.dhruvaapp.kt.ui.SearchResultsAdapter
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import kotlinx.coroutines.launch
 import org.maplibre.android.camera.CameraPosition
-import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applyStatusBarInsets()
 
         binding.mapView.onCreate(savedInstanceState)
         binding.mapView.getMapAsync { map ->
@@ -256,6 +257,7 @@ class MainActivity : AppCompatActivity() {
         val drawer = binding.navDrawerContent
 
         binding.menuButton.setOnClickListener {
+            android.util.Log.i("MenuButton", "clicked")
             binding.drawerLayout.openDrawer(GravityCompat.START)
         }
 
@@ -346,6 +348,29 @@ class MainActivity : AppCompatActivity() {
                 if (state.isOnline && state.showTraffic && TOMTOM_API_KEY.isNotEmpty()) "visible" else "none",
             ),
         )
+    }
+
+    /** Real bug found during live testing (2026-09-24): the app renders
+     * edge-to-edge (map extends full screen, which is what we want), but
+     * the menu FAB and search bar's fixed 16dp top margin put their
+     * clickable bounds partly inside the status bar's reserved touch
+     * region on this device -- confirmed by instrumenting
+     * dispatchTouchEvent: it never fired at all for taps in that top
+     * strip (a full-width, OS-owned dead zone, not app-specific), while
+     * taps elsewhere on screen worked immediately. Pads the top overlay
+     * row by the actual status bar inset instead of a fixed guess, so
+     * this can't regress on a different status bar height/device. */
+    private fun applyStatusBarInsets() {
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.drawerLayout) { _, insets ->
+            val statusBarHeight = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top
+            binding.menuButton.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
+                topMargin = statusBarHeight + resources.getDimensionPixelSize(R.dimen.top_overlay_margin)
+            }
+            binding.topBarContainer.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
+                topMargin = statusBarHeight + resources.getDimensionPixelSize(R.dimen.top_overlay_margin)
+            }
+            insets
+        }
     }
 
     /** Native language picker — Android's own per-app locale mechanism
@@ -496,7 +521,22 @@ class MainActivity : AppCompatActivity() {
                 .zoom(16.0)
                 .build()
         } else {
-            map.easeCamera(CameraUpdateFactory.newLatLng(LatLng(latLon.lat, latLon.lon)), 300)
+            // Real bug found live (2026-09-24): easeCamera(..., 300) was
+            // called on every state emission from a 10Hz tick loop -- a
+            // new 300ms animation started every 100ms, so the camera was
+            // perpetually mid-animation and MapLibre's gesture detector
+            // never got a settled moment to recognize taps/swipes at all
+            // (confirmed: even the hamburger menu button and a plain map
+            // swipe stopped responding entirely). A direct, non-animated
+            // position set has no such "always animating" state and
+            // still looks smooth at 10Hz since the position deltas
+            // between ticks are small.
+            map.cameraPosition = CameraPosition.Builder()
+                .target(LatLng(latLon.lat, latLon.lon))
+                .zoom(map.cameraPosition.zoom)
+                .bearing(map.cameraPosition.bearing)
+                .tilt(map.cameraPosition.tilt)
+                .build()
         }
     }
 

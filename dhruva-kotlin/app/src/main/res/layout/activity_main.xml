@@ -26,6 +26,7 @@
 
         <!-- Search bar + results dropdown, top area (offset past the menu FAB). -->
         <LinearLayout
+            android:id="@+id/topBarContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="top"
