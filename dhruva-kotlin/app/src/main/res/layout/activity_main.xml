@@ -122,6 +122,16 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- Offline map pack button — hidden while a route is active,
+             matching App.tsx's OfflinePackButton placement. -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/offlinePackButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="72dp"
+            android:text="@string/download_offline_map" />
+
         <!-- Debug overlay (Day 2-3) — shows raw fused state. -->
         <TextView
             android:id="@+id/statusText"

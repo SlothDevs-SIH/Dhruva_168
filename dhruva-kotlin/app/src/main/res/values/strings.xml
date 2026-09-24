@@ -24,4 +24,11 @@
     <string name="exit_navigation">Exit navigation</string>
     <string name="route_summary_format">%1$.1f km · %2$d min</string>
     <string name="proceed_to_route">Proceed to route</string>
+    <string name="download_offline_map">Download offline map</string>
+    <string name="downloading">Downloading…</string>
+    <string name="offline_ready">Offline map ready</string>
+    <string name="download_failed">Download failed</string>
+    <string name="tap_to_retry">tap to retry</string>
+    <string name="tap_to_redownload">tap to re-download</string>
+    <string name="tiles">tiles</string>
 </resources>

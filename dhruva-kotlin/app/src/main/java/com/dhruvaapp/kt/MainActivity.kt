@@ -22,6 +22,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.core.os.LocaleListCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.dhruvaapp.kt.config.TOMTOM_API_KEY
+import com.dhruvaapp.kt.data.OfflineMapPackRepository
+import com.dhruvaapp.kt.data.OfflinePackUiState
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
 import com.dhruvaapp.kt.navigation.Destination
 import com.dhruvaapp.kt.navigation.LatLon
@@ -89,6 +91,7 @@ class MainActivity : AppCompatActivity() {
     private var searchDebounceRunnable: Runnable? = null
     private var activeRoute: RouteData? = null
     private lateinit var routeSheetBehavior: BottomSheetBehavior<*>
+    private val offlinePackRepository by lazy { OfflineMapPackRepository(applicationContext, MAP_STYLE_URL) }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -131,7 +134,36 @@ class MainActivity : AppCompatActivity() {
         setUpDrawer()
         setUpSearch()
         setUpRouteSheet()
+        setUpOfflinePackButton()
         requestLocationPermissionsAndStart()
+    }
+
+    /** Port of App.tsx's OfflinePackButton — downloads map tiles for the
+     * area around the current fused position via
+     * OfflineMapPackRepository, hidden while a route is active (same as
+     * the RN source). */
+    private fun setUpOfflinePackButton() {
+        binding.offlinePackButton.setOnClickListener {
+            val center = trackingService?.state?.value?.fusedLatLon
+            android.util.Log.i("OfflinePackButton", "clicked, center=$center")
+            if (center != null) {
+                offlinePackRepository.download(center)
+            }
+        }
+        lifecycleScope.launch {
+            offlinePackRepository.state.collect { packState ->
+                binding.offlinePackButton.text = when (packState) {
+                    is OfflinePackUiState.Idle -> getString(R.string.download_offline_map)
+                    is OfflinePackUiState.Downloading -> getString(
+                        R.string.downloading,
+                    ) + " ${packState.percentage.toInt()}% (${packState.tileCount} ${getString(R.string.tiles)})"
+                    is OfflinePackUiState.Complete -> getString(
+                        R.string.offline_ready,
+                    ) + " (${packState.tileCount} ${getString(R.string.tiles)}) — ${getString(R.string.tap_to_redownload)}"
+                    is OfflinePackUiState.Error -> "${getString(R.string.download_failed)} — ${getString(R.string.tap_to_retry)}"
+                }
+            }
+        }
     }
 
     /** Port of SearchBar.tsx: debounced destination search wired to
@@ -197,6 +229,7 @@ class MainActivity : AppCompatActivity() {
         binding.routeDestinationName.text = route.destination.name
         binding.routeSummary.text = getString(R.string.route_summary_format, route.distanceKm, route.durationMin)
         routeSheetBehavior.state = BottomSheetBehavior.STATE_COLLAPSED
+        binding.offlinePackButton.visibility = android.view.View.GONE
     }
 
     private fun setUpRouteSheet() {
@@ -206,6 +239,7 @@ class MainActivity : AppCompatActivity() {
             activeRoute = null
             trackingService?.activeRoutePolyline = null
             binding.routeSheet.visibility = android.view.View.GONE
+            binding.offlinePackButton.visibility = android.view.View.VISIBLE
             maplibreMap?.style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
                 ?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(emptyList())))
         }
