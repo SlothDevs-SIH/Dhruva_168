@@ -1,0 +1,91 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.serialization")
+}
+
+android {
+    namespace = "com.dhruvaapp.kt"
+    // compileSdk/targetSdk/minSdk/ndkVersion match app/android/build.gradle exactly —
+    // this is what's already validated on the team's test device.
+    compileSdk = 35
+    ndkVersion = "27.1.12297006"
+
+    defaultConfig {
+        // Distinct from the RN app's com.dhruvaapp on purpose — lets both
+        // builds live side-by-side on the same test device for the whole
+        // 6-day migration instead of uninstall/reinstall each time. See
+        // the plan's "Project layout" section for why not `.native`
+        // (reserved keyword, would not compile).
+        applicationId = "com.dhruvaapp.kt"
+        minSdk = 24
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        viewBinding = true
+    }
+
+    packaging {
+        resources.excludes.add("META-INF/*")
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-service:2.8.6")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // MapLibre — same native SDK version (13.2.0) that
+    // @maplibre/maplibre-react-native pins under the RN app today
+    // (app/node_modules/@maplibre/maplibre-react-native/android/gradle.properties),
+    // so map behavior is a known quantity, not a new variable.
+    implementation("org.maplibre.gl:android-sdk:13.2.0")
+
+    // TFLite — official native API, direct replacement for
+    // react-native-fast-tflite. GPU/NNAPI delegates included so
+    // SpeedModel.kt can actually attempt hardware acceleration per the plan.
+    // (tensorflow-lite-support is deliberately NOT included: its AAR has a
+    // namespace conflict between tensorflow-lite-support and
+    // tensorflow-lite-support-api under this AGP version, and we only need
+    // raw Interpreter float-array I/O, not its image-preprocessing utils.)
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("org.tensorflow:tensorflow-lite-gpu:2.16.1")
+
+    // Location — replaces @react-native-community/geolocation
+    implementation("com.google.android.gms:play-services-location:21.3.0")
+
+    // Networking — replaces the fetch()-based calls in routing.ts
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    // Persistence — new (RN app has none today, see plan's scope-cut table)
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
+}
