@@ -1,27 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="16dp">
+    android:layout_height="match_parent">
 
-    <!-- Minimal debug view for verifying TrackingService live on-device —
-         the plan's Day 2-3 gate. Replaced by the real MapLibre UI once
-         Track B's map/marker/sidebar work lands. -->
-    <TextView
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:text="DHRUVA (Kotlin) — debug view"
-        android:textSize="18sp"
-        android:textStyle="bold" />
+    <org.maplibre.android.maps.MapView
+        android:id="@+id/mapView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
 
+    <!-- Debug overlay (Day 2-3) — shows raw fused state while the real
+         UI (search bar, sidebar, bottom sheet) is still being built. -->
     <TextView
         android:id="@+id/statusText"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
+        android:layout_gravity="top"
+        android:background="#AA000000"
         android:fontFamily="monospace"
+        android:padding="8dp"
         android:text="starting…"
-        android:textSize="14sp" />
+        android:textColor="#FFFFFF"
+        android:textSize="12sp" />
 
-</LinearLayout>
+</FrameLayout>

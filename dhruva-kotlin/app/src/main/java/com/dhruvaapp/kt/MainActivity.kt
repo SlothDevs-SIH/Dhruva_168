@@ -12,19 +12,38 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
+import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.TrackingService
 import kotlinx.coroutines.launch
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.Point
+
+private const val MAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
+private const val POSITION_SOURCE_ID = "dhruva-position-source"
+private const val POSITION_LAYER_ID = "dhruva-position-layer"
 
 /**
- * Day 2-3: minimal debug host for TrackingService — requests permissions,
- * starts + binds the foreground service, and renders its fused state as
- * plain text. This is what verifies the tick loop actually runs on real
- * sensors/GPS, before investing in the real MapLibre UI (Track B).
+ * Day 2-3: MapLibre map (plain View, not Compose — per the migration
+ * plan) with a live position marker driven by TrackingService's
+ * StateFlow, plus a debug text overlay of the raw fused state. Search
+ * bar / sidebar / bottom sheet land later (Track B, Day 3-4) — this is
+ * the vertical slice that proves live tracking end-to-end first.
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private var trackingService: TrackingService? = null
     private var bound = false
+    private var maplibreMap: MapLibreMap? = null
+    private var styleReady = false
+    private var hasCenteredCamera = false
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -54,7 +73,29 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        binding.mapView.onCreate(savedInstanceState)
+        binding.mapView.getMapAsync { map ->
+            maplibreMap = map
+            map.setStyle(Style.Builder().fromUri(MAP_STYLE_URL)) { style ->
+                setUpPositionLayer(style)
+                styleReady = true
+            }
+        }
+
         requestLocationPermissionsAndStart()
+    }
+
+    private fun setUpPositionLayer(style: Style) {
+        style.addSource(GeoJsonSource(POSITION_SOURCE_ID))
+        style.addLayer(
+            CircleLayer(POSITION_LAYER_ID, POSITION_SOURCE_ID).withProperties(
+                PropertyFactory.circleRadius(8f),
+                PropertyFactory.circleColor("#1565C0"),
+                PropertyFactory.circleStrokeWidth(2f),
+                PropertyFactory.circleStrokeColor("#FFFFFF"),
+            ),
+        )
     }
 
     private fun requestLocationPermissionsAndStart() {
@@ -83,25 +124,81 @@ class MainActivity : AppCompatActivity() {
     private fun observeState() {
         lifecycleScope.launch {
             trackingService?.state?.collect { s ->
-                val fused = s.fused
-                binding.statusText.text = buildString {
-                    appendLine("gpsStatus: ${s.gpsStatus}")
-                    appendLine("hasGyroscope: ${s.hasGyroscope}")
-                    appendLine("headingDeg: ${s.headingDeg?.let { "%.1f".format(it) }}")
-                    appendLine("uncertaintyM: ${s.uncertaintyM?.let { "%.1f".format(it) }}")
-                    appendLine("gnssAgeSec: ${s.gnssAgeSec?.let { "%.1f".format(it) }}")
-                    appendLine("isInertialOnly: ${s.isInertialOnly}")
-                    appendLine("modelStatus: ${s.modelStatus}")
-                    appendLine("modelVelocityKmh: ${s.modelVelocityKmh?.let { "%.1f".format(it) }}")
-                    appendLine("fusedLatLon: ${s.fusedLatLon?.let { "%.6f, %.6f".format(it.lat, it.lon) }}")
-                    appendLine("fused(x,y,v,b): ${fused?.let { "%.1f, %.1f, %.1f, %.1f".format(it.x, it.y, it.v, it.b) }}")
-                }
+                renderDebugText(s)
+                renderMapPosition(s)
             }
         }
     }
 
+    private fun renderDebugText(s: DhruvaFusionState) {
+        val fused = s.fused
+        binding.statusText.text = buildString {
+            appendLine("gpsStatus: ${s.gpsStatus}")
+            appendLine("hasGyroscope: ${s.hasGyroscope}")
+            appendLine("headingDeg: ${s.headingDeg?.let { "%.1f".format(it) }}")
+            appendLine("uncertaintyM: ${s.uncertaintyM?.let { "%.1f".format(it) }}")
+            appendLine("gnssAgeSec: ${s.gnssAgeSec?.let { "%.1f".format(it) }}")
+            appendLine("isInertialOnly: ${s.isInertialOnly}")
+            appendLine("modelStatus: ${s.modelStatus}")
+            appendLine("modelVelocityKmh: ${s.modelVelocityKmh?.let { "%.1f".format(it) }}")
+            appendLine("fusedLatLon: ${s.fusedLatLon?.let { "%.6f, %.6f".format(it.lat, it.lon) }}")
+            appendLine("fused(x,y,v,b): ${fused?.let { "%.1f, %.1f, %.1f, %.1f".format(it.x, it.y, it.v, it.b) }}")
+        }
+    }
+
+    private fun renderMapPosition(s: DhruvaFusionState) {
+        val map = maplibreMap ?: return
+        if (!styleReady) return
+        val latLon = s.fusedLatLon ?: return
+        val style = map.style ?: return
+
+        val source = style.getSourceAs<GeoJsonSource>(POSITION_SOURCE_ID)
+        source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(latLon.lon, latLon.lat)))
+
+        if (!hasCenteredCamera) {
+            hasCenteredCamera = true
+            map.cameraPosition = CameraPosition.Builder()
+                .target(LatLng(latLon.lat, latLon.lon))
+                .zoom(16.0)
+                .build()
+        } else {
+            map.easeCamera(CameraUpdateFactory.newLatLng(LatLng(latLon.lat, latLon.lon)), 300)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        binding.mapView.onStart()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        binding.mapView.onResume()
+    }
+
+    override fun onPause() {
+        binding.mapView.onPause()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        binding.mapView.onStop()
+        super.onStop()
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        binding.mapView.onLowMemory()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        binding.mapView.onSaveInstanceState(outState)
+    }
+
     override fun onDestroy() {
         super.onDestroy()
+        binding.mapView.onDestroy()
         if (bound) {
             unbindService(connection)
             bound = false
