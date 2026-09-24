@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from translations.ts's kn block are
+         overridden; the rest falls back to English automatically. -->
+    <string name="language">ಭಾಷೆ</string>
+    <string name="appearance">ಡಾರ್ಕ್ ಮೋಡ್</string>
+    <string name="map_view">ನಕ್ಷೆ</string>
+    <string name="search_hint">ಗಮ್ಯಸ್ಥಾನವನ್ನು ಹುಡುಕಿ…</string>
+    <string name="exit_navigation">ನಿರ್ಗಮಿಸಿ</string>
+</resources>

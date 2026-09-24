@@ -23,4 +23,5 @@
     <string name="search_hint">Search destination</string>
     <string name="exit_navigation">Exit navigation</string>
     <string name="route_summary_format">%1$.1f km · %2$d min</string>
+    <string name="proceed_to_route">Proceed to route</string>
 </resources>

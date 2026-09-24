@@ -99,6 +99,20 @@
                     android:layout_marginTop="4dp"
                     android:textSize="14sp" />
 
+                <!-- Parity note: BottomSheet.tsx's currentInstruction prop
+                     is always the static string "Proceed to route" in the
+                     RN source (App.tsx never computes real per-maneuver
+                     turn-by-turn text from OSRM's route steps), so this
+                     isn't a feature gap to port, it's already at parity. -->
+                <TextView
+                    android:id="@+id/routeInstruction"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:text="@string/proceed_to_route"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/exitRouteButton"
                     android:layout_width="match_parent"

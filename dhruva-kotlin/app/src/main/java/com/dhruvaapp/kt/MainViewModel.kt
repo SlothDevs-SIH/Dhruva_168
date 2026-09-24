@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dhruvaapp.kt.data.PrefsRepository
+import com.dhruvaapp.kt.data.observeIsOnline
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,7 +17,7 @@ data class UiState(
     val isDarkMode: Boolean = true,
     val mapViewMode: MapViewMode = MapViewMode.DEFAULT,
     val showTraffic: Boolean = false,
-    val isOnline: Boolean = true, // wired to real connectivity once NetworkStatus lands
+    val isOnline: Boolean = true,
     val languageCode: String = "en",
 )
 
@@ -42,6 +43,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val lang = prefs.languageCode
             kotlinx.coroutines.flow.combine(dark, lang) { d, l -> d to l }.collect { (d, l) ->
                 _uiState.update { it.copy(isDarkMode = d, languageCode = l) }
+            }
+        }
+        // Port of useNetworkStatus.ts — gates satellite/terrain imagery
+        // and live traffic, same as the RN app. Snap back to the default
+        // map mode and hide traffic the instant connectivity drops so
+        // there's never a dead/blank online-only layer left on screen —
+        // same behavior App.tsx's own effect implements.
+        viewModelScope.launch {
+            observeIsOnline(application).collect { online ->
+                _uiState.update {
+                    if (online) {
+                        it.copy(isOnline = true)
+                    } else {
+                        it.copy(isOnline = false, mapViewMode = MapViewMode.DEFAULT, showTraffic = false)
+                    }
+                }
             }
         }
     }

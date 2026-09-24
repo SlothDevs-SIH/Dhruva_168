@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from translations.ts's bn block are
+         overridden; the rest falls back to English automatically. -->
+    <string name="language">ভাষা</string>
+    <string name="appearance">ডার্ক মোড</string>
+    <string name="map_view">মানচিত্র</string>
+    <string name="search_hint">গন্তব্য অনুসন্ধান করুন…</string>
+    <string name="exit_navigation">প্রস্থান করুন</string>
+</resources>

@@ -21,6 +21,7 @@ import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.core.os.LocaleListCompat
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.dhruvaapp.kt.config.TOMTOM_API_KEY
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
 import com.dhruvaapp.kt.navigation.Destination
 import com.dhruvaapp.kt.navigation.LatLon
@@ -40,7 +41,10 @@ import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
@@ -51,6 +55,19 @@ private const val POSITION_LAYER_ID = "dhruva-position-layer"
 private const val ROUTE_SOURCE_ID = "dhruva-route-source"
 private const val ROUTE_LAYER_ID = "dhruva-route-layer"
 private const val SEARCH_DEBOUNCE_MS = 300L
+
+// Free, no-API-key raster tile sources — same Esri public endpoints the
+// RN app used (App.tsx), online-only (gated behind isOnline).
+private const val SATELLITE_TILE_URL =
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+private const val TERRAIN_TILE_URL =
+    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}"
+private const val SATELLITE_SOURCE_ID = "dhruva-satellite-source"
+private const val SATELLITE_LAYER_ID = "dhruva-satellite-layer"
+private const val TERRAIN_SOURCE_ID = "dhruva-terrain-source"
+private const val TERRAIN_LAYER_ID = "dhruva-terrain-layer"
+private const val TRAFFIC_SOURCE_ID = "dhruva-traffic-source"
+private const val TRAFFIC_LAYER_ID = "dhruva-traffic-layer"
 
 /**
  * Day 2-3: MapLibre map (plain View, not Compose — per the migration
@@ -238,6 +255,23 @@ class MainActivity : AppCompatActivity() {
                 )
                 drawer.trafficStatus.text = getString(if (state.showTraffic) R.string.on else R.string.off)
                 drawer.languageValue.text = state.languageCode.uppercase()
+                drawer.mapModeToggleGroup.isEnabled = state.isOnline
+                for (i in 0 until drawer.mapModeToggleGroup.childCount) {
+                    drawer.mapModeToggleGroup.getChildAt(i).isEnabled = state.isOnline
+                }
+                drawer.trafficSwitch.isEnabled = state.isOnline && TOMTOM_API_KEY.isNotEmpty()
+                // Keep the toggle group's checked button in sync when
+                // mapViewMode changes from elsewhere (e.g. MainViewModel
+                // force-resetting it to DEFAULT the instant connectivity
+                // drops), not just when the user taps it directly.
+                val expectedButtonId = when (state.mapViewMode) {
+                    MapViewMode.SATELLITE -> drawer.mapModeSatelliteButton.id
+                    MapViewMode.TERRAIN -> drawer.mapModeTerrainButton.id
+                    MapViewMode.DEFAULT -> drawer.mapModeDefaultButton.id
+                }
+                if (drawer.mapModeToggleGroup.checkedButtonId != expectedButtonId) {
+                    drawer.mapModeToggleGroup.check(expectedButtonId)
+                }
                 // Applies the persisted language on cold start too, not
                 // just interactive picks -- guarded so it only fires on
                 // an actual change, since setApplicationLocales is not
@@ -246,8 +280,38 @@ class MainActivity : AppCompatActivity() {
                     lastAppliedLanguage = state.languageCode
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(state.languageCode))
                 }
+                applyMapImagery(state)
             }
         }
+    }
+
+    /** Port of App.tsx's online-only RasterSource overlays (satellite,
+     * terrain, live traffic) — Esri's free public World_Imagery/
+     * World_Topo_Map tile endpoints for satellite/terrain (no API key,
+     * same URLs the RN app used), TomTom Traffic Flow for live traffic
+     * (gated on TOMTOM_API_KEY being non-blank). All gated on
+     * state.isOnline, which MainViewModel already snaps back to
+     * default/off the instant connectivity drops (see observeIsOnline),
+     * so there's never a dead/blank online-only layer left on screen. */
+    private fun applyMapImagery(state: UiState) {
+        val style = maplibreMap?.style ?: return
+        if (!styleReady) return
+
+        style.getLayer(SATELLITE_LAYER_ID)?.setProperties(
+            PropertyFactory.visibility(
+                if (state.isOnline && state.mapViewMode == MapViewMode.SATELLITE) "visible" else "none",
+            ),
+        )
+        style.getLayer(TERRAIN_LAYER_ID)?.setProperties(
+            PropertyFactory.visibility(
+                if (state.isOnline && state.mapViewMode == MapViewMode.TERRAIN) "visible" else "none",
+            ),
+        )
+        style.getLayer(TRAFFIC_LAYER_ID)?.setProperties(
+            PropertyFactory.visibility(
+                if (state.isOnline && state.showTraffic && TOMTOM_API_KEY.isNotEmpty()) "visible" else "none",
+            ),
+        )
     }
 
     /** Native language picker — Android's own per-app locale mechanism
@@ -292,6 +356,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setUpPositionLayer(style: Style) {
+        // Online-only imagery overlays first (base vector style stays
+        // underneath; satellite/terrain replace what's visible on top of
+        // it, traffic goes above those but below the route/position so
+        // the route line and marker are never hidden under it). Created
+        // once here with visibility=none; applyMapImagery() toggles
+        // visibility per uiState rather than adding/removing the
+        // source/layer repeatedly.
+        style.addSource(RasterSource(SATELLITE_SOURCE_ID, TileSet("2.1.0", SATELLITE_TILE_URL), 256))
+        style.addLayer(RasterLayer(SATELLITE_LAYER_ID, SATELLITE_SOURCE_ID).withProperties(PropertyFactory.visibility("none")))
+
+        style.addSource(RasterSource(TERRAIN_SOURCE_ID, TileSet("2.1.0", TERRAIN_TILE_URL), 256))
+        style.addLayer(RasterLayer(TERRAIN_LAYER_ID, TERRAIN_SOURCE_ID).withProperties(PropertyFactory.visibility("none")))
+
+        val trafficTileUrl = "https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=$TOMTOM_API_KEY"
+        style.addSource(RasterSource(TRAFFIC_SOURCE_ID, TileSet("2.1.0", trafficTileUrl), 256))
+        style.addLayer(
+            RasterLayer(TRAFFIC_LAYER_ID, TRAFFIC_SOURCE_ID).withProperties(
+                PropertyFactory.visibility("none"),
+                PropertyFactory.rasterOpacity(0.75f),
+            ),
+        )
+
         // Route polyline first so the position marker draws on top of it.
         style.addSource(GeoJsonSource(ROUTE_SOURCE_ID))
         style.addLayer(

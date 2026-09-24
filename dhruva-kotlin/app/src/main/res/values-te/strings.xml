@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from translations.ts's te block are
+         overridden; the rest falls back to English automatically.
+         NOTE: "appearance" (translations.ts's darkMode key for te) is
+         deliberately omitted, since the RN source's own value for it,
+         "డार्క మోడ్", mixes Devanagari characters into what should be
+         pure Telugu (a pre-existing bug in translations.ts, not
+         introduced here). Falls back to English rather than ship
+         visibly-broken mixed-script text; flagged to the team to fix
+         at the source. -->
+    <string name="language">భాష</string>
+    <string name="map_view">మ్యాప్</string>
+    <string name="search_hint">గమ్యాన్ని శోధించండి…</string>
+    <string name="exit_navigation">నిష్క్రమించండి</string>
+</resources>

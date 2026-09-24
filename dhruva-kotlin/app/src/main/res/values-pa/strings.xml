@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from translations.ts's pa block are
+         overridden; the rest falls back to English automatically. -->
+    <string name="language">ਭਾਸ਼ਾ</string>
+    <string name="appearance">ਡਾਰਕ ਮੋਡ</string>
+    <string name="map_view">ਨਕਸ਼ਾ</string>
+    <string name="search_hint">ਮੰਜ਼ਿਲ ਖੋਜੋ…</string>
+    <string name="exit_navigation">ਬਾਹਰ ਨਿਕਲੋ</string>
+</resources>

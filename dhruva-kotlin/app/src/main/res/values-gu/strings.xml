@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from translations.ts's gu block are
+         overridden; the rest falls back to English automatically. -->
+    <string name="language">ભાષા</string>
+    <string name="appearance">ડાર્ક મોડ</string>
+    <string name="map_view">નકશો</string>
+    <string name="search_hint">ગંતવ્ય શોધો…</string>
+    <string name="exit_navigation">નેવિગેશન સમાપ્ત કરો</string>
+</resources>

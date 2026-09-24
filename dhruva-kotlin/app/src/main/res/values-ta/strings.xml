@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from translations.ts's ta block are
+         overridden; the rest falls back to English automatically. -->
+    <string name="language">மொழி</string>
+    <string name="appearance">டார்க் மோட்</string>
+    <string name="map_view">வரைபடம்</string>
+    <string name="search_hint">இடத்தைத் தேடுக…</string>
+    <string name="exit_navigation">வெளியேறு</string>
+</resources>

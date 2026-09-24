@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from app/src/i18n/translations.ts's mr
+         block are overridden here; anything else falls back to the
+         default (English) strings.xml automatically, rather than a
+         guessed translation. -->
+    <string name="language">भाषा</string>
+    <string name="appearance">डार्क मोड</string>
+    <string name="map_view">नकाशा</string>
+    <string name="search_hint">गंतव्य शोधा…</string>
+    <string name="exit_navigation">नेव्हिगेशन समाप्त करा</string>
+</resources>
