@@ -6,7 +6,12 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.inputmethod.EditorInfo
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
@@ -14,9 +19,17 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
+import com.dhruvaapp.kt.navigation.Destination
+import com.dhruvaapp.kt.navigation.LatLon
+import com.dhruvaapp.kt.navigation.RouteData
+import com.dhruvaapp.kt.navigation.fetchRoute
+import com.dhruvaapp.kt.navigation.searchDestinations
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.TrackingService
+import com.dhruvaapp.kt.ui.SearchResultsAdapter
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import kotlinx.coroutines.launch
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -24,14 +37,19 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
+import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
 private const val MAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
 private const val POSITION_SOURCE_ID = "dhruva-position-source"
 private const val POSITION_LAYER_ID = "dhruva-position-layer"
+private const val ROUTE_SOURCE_ID = "dhruva-route-source"
+private const val ROUTE_LAYER_ID = "dhruva-route-layer"
+private const val SEARCH_DEBOUNCE_MS = 300L
 
 /**
  * Day 2-3: MapLibre map (plain View, not Compose — per the migration
@@ -48,6 +66,11 @@ class MainActivity : AppCompatActivity() {
     private var maplibreMap: MapLibreMap? = null
     private var styleReady = false
     private var hasCenteredCamera = false
+    private val searchAdapter = SearchResultsAdapter(onSelect = { onDestinationSelected(it) })
+    private val searchDebounceHandler = Handler(Looper.getMainLooper())
+    private var searchDebounceRunnable: Runnable? = null
+    private var activeRoute: RouteData? = null
+    private lateinit var routeSheetBehavior: BottomSheetBehavior<*>
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
@@ -88,7 +111,86 @@ class MainActivity : AppCompatActivity() {
         }
 
         setUpDrawer()
+        setUpSearch()
+        setUpRouteSheet()
         requestLocationPermissionsAndStart()
+    }
+
+    /** Port of SearchBar.tsx: debounced destination search wired to
+     * routing.kt's searchDestinations, results shown in a dropdown. */
+    private fun setUpSearch() {
+        binding.searchResultsList.layoutManager = LinearLayoutManager(this)
+        binding.searchResultsList.adapter = searchAdapter
+
+        binding.searchInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
+                val query = s?.toString() ?: ""
+                val runnable = Runnable { runSearch(query) }
+                searchDebounceRunnable = runnable
+                searchDebounceHandler.postDelayed(runnable, SEARCH_DEBOUNCE_MS)
+            }
+
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        binding.searchInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                runSearch(binding.searchInput.text.toString())
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun runSearch(query: String) {
+        val current = trackingService?.state?.value?.fusedLatLon
+        lifecycleScope.launch {
+            val results = searchDestinations(query, current?.lat, current?.lon)
+            searchAdapter.submitList(results)
+            binding.searchResultsCard.visibility = if (results.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+        }
+    }
+
+    private fun onDestinationSelected(destination: Destination) {
+        binding.searchResultsCard.visibility = android.view.View.GONE
+        binding.searchInput.setText(destination.name)
+        val origin = trackingService?.state?.value?.fusedLatLon ?: return
+        lifecycleScope.launch {
+            val route = fetchRoute(origin.lat, origin.lon, destination)
+            activeRoute = route
+            trackingService?.activeRoutePolyline = route.coordinates
+            drawRoute(route)
+            showRouteSheet(route)
+        }
+    }
+
+    private fun drawRoute(route: RouteData) {
+        val style = maplibreMap?.style ?: return
+        val source = style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+        val points = route.coordinates.map { (lon, lat) -> Point.fromLngLat(lon, lat) }
+        source?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(points)))
+    }
+
+    private fun showRouteSheet(route: RouteData) {
+        binding.routeSheet.visibility = android.view.View.VISIBLE
+        binding.routeDestinationName.text = route.destination.name
+        binding.routeSummary.text = getString(R.string.route_summary_format, route.distanceKm, route.durationMin)
+        routeSheetBehavior.state = BottomSheetBehavior.STATE_COLLAPSED
+    }
+
+    private fun setUpRouteSheet() {
+        routeSheetBehavior = BottomSheetBehavior.from(binding.routeSheet)
+        routeSheetBehavior.peekHeight = 220
+        binding.exitRouteButton.setOnClickListener {
+            activeRoute = null
+            trackingService?.activeRoutePolyline = null
+            binding.routeSheet.visibility = android.view.View.GONE
+            maplibreMap?.style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+                ?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(emptyList())))
+        }
     }
 
     /** Native DrawerLayout + Material toggle groups, replacing Sidebar.tsx
@@ -137,6 +239,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setUpPositionLayer(style: Style) {
+        // Route polyline first so the position marker draws on top of it.
+        style.addSource(GeoJsonSource(ROUTE_SOURCE_ID))
+        style.addLayer(
+            LineLayer(ROUTE_LAYER_ID, ROUTE_SOURCE_ID).withProperties(
+                PropertyFactory.lineColor("#00D9FF"),
+                PropertyFactory.lineWidth(4f),
+            ),
+        )
+
         style.addSource(GeoJsonSource(POSITION_SOURCE_ID))
         style.addLayer(
             CircleLayer(POSITION_LAYER_ID, POSITION_SOURCE_ID).withProperties(

@@ -20,4 +20,7 @@
     <string name="live_traffic">Live Traffic</string>
     <string name="off">Off</string>
     <string name="on">On</string>
+    <string name="search_hint">Search destination</string>
+    <string name="exit_navigation">Exit navigation</string>
+    <string name="route_summary_format">%1$.1f km · %2$d min</string>
 </resources>
