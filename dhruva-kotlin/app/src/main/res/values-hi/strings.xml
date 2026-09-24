@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Real values pulled from app/src/i18n/translations.ts's hi block
+         where available (language, appearance/darkMode, map_view,
+         search_hint, exit_navigation), not machine-translated guesses.
+         The rest (menu, light/dark, satellite/terrain, on/off) aren't
+         present in the RN source's translation set, so these are
+         reasonable direct Hindi/common-loanword equivalents. -->
+    <string name="app_name">DHRUVA</string>
+    <string name="menu">मेनू</string>
+    <string name="brand_subtitle">कनेक्टिविटी से परे नेविगेशन</string>
+    <string name="language">भाषा</string>
+    <string name="appearance">डार्क मोड</string>
+    <string name="light">लाइट</string>
+    <string name="dark">डार्क</string>
+    <string name="map_view">मानचित्र दृश्य</string>
+    <string name="map_mode_default">मानचित्र</string>
+    <string name="map_mode_satellite">सैटेलाइट</string>
+    <string name="map_mode_terrain">भू-भाग</string>
+    <string name="live_traffic">लाइव ट्रैफ़िक</string>
+    <string name="off">बंद</string>
+    <string name="on">चालू</string>
+    <string name="search_hint">गंतव्य खोजें…</string>
+    <string name="exit_navigation">नेविगेशन समाप्त करें</string>
+    <string name="route_summary_format">%1$.1f किमी · %2$d मिनट</string>
+</resources>

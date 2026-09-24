@@ -19,6 +19,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.core.os.LocaleListCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
 import com.dhruvaapp.kt.navigation.Destination
@@ -227,15 +228,67 @@ class MainActivity : AppCompatActivity() {
 
         drawer.trafficSwitch.setOnCheckedChangeListener { _, _ -> viewModel.toggleTraffic() }
 
+        drawer.languageRow.setOnClickListener { showLanguagePicker() }
+
         lifecycleScope.launch {
+            var lastAppliedLanguage: String? = null
             viewModel.uiState.collect { state ->
                 AppCompatDelegate.setDefaultNightMode(
                     if (state.isDarkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO,
                 )
                 drawer.trafficStatus.text = getString(if (state.showTraffic) R.string.on else R.string.off)
                 drawer.languageValue.text = state.languageCode.uppercase()
+                // Applies the persisted language on cold start too, not
+                // just interactive picks -- guarded so it only fires on
+                // an actual change, since setApplicationLocales is not
+                // free to call redundantly.
+                if (state.languageCode != lastAppliedLanguage) {
+                    lastAppliedLanguage = state.languageCode
+                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(state.languageCode))
+                }
             }
         }
+    }
+
+    /** Native language picker — Android's own per-app locale mechanism
+     * (AppCompatDelegate.setApplicationLocales, backed by values-<lang>/
+     * strings.xml resource sets) rather than a custom modal replicating
+     * LanguageSelectorModal.tsx's grid UI, per the migration plan's
+     * guidance ("replaces the RN app's flat translation map entirely
+     * with less code"). Only en/hi have real translated resources right
+     * now (see values-hi/strings.xml) -- the rest is pure mechanical
+     * strings.xml work, explicitly lowest priority per the plan's scope
+     * table. The full 9-language list is still shown here so the
+     * picker UI itself is complete; untranslated languages just fall
+     * back to the English default strings until their resource sets
+     * are added.
+     */
+    private fun showLanguagePicker() {
+        val languages = listOf(
+            "en" to "English",
+            "hi" to "हिन्दी",
+            "mr" to "मराठी",
+            "gu" to "ગુજરાતી",
+            "ta" to "தமிழ்",
+            "te" to "తెలుగు",
+            "kn" to "ಕನ್ನಡ",
+            "bn" to "বাংলা",
+            "pa" to "ਪੰਜਾਬੀ",
+        )
+        val labels = languages.map { it.second }.toTypedArray()
+        val currentCode = viewModel.uiState.value.languageCode
+        val currentIndex = languages.indexOfFirst { it.first == currentCode }.coerceAtLeast(0)
+
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.language)
+            .setSingleChoiceItems(labels, currentIndex) { dialog, which ->
+                // setApplicationLocales itself happens in the uiState
+                // collector below (applies on cold start too, not just
+                // interactive picks) -- just persist/update state here.
+                viewModel.setLanguageCode(languages[which].first)
+                dialog.dismiss()
+            }
+            .show()
     }
 
     private fun setUpPositionLayer(style: Style) {
