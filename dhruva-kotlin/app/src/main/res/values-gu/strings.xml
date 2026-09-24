@@ -7,4 +7,6 @@
     <string name="map_view">નકશો</string>
     <string name="search_hint">ગંતવ્ય શોધો…</string>
     <string name="exit_navigation">નેવિગેશન સમાપ્ત કરો</string>
+    <string name="no_gps_signal_title">જીપીએસ સિગ્નલ નથી</string>
+    <string name="tap_map_to_set_location">તમારું પ્રારંભિક સ્થાન સેટ કરવા માટે નકશા પર ટેપ કરો</string>
 </resources>

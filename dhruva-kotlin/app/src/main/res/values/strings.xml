@@ -31,4 +31,6 @@
     <string name="tap_to_retry">tap to retry</string>
     <string name="tap_to_redownload">tap to re-download</string>
     <string name="tiles">tiles</string>
+    <string name="no_gps_signal_title">No GPS Signal</string>
+    <string name="tap_map_to_set_location">Tap the map to set your starting location</string>
 </resources>

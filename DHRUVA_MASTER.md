@@ -4,8 +4,10 @@
 **Solution:** DHRUVA  
 **Problem Statement:** SIH26168 — AI-ML based Intelligent Dead Reckoning system for seamless navigation (ISRO-sponsored)  
 **Event:** Smart India Hackathon 2026  
-**Document date:** 2026-09-11, updated 2026-09-17  
+**Document date:** 2026-09-11, updated 2026-09-17, updated 2026-09-25  
 **Status:** Synthesized from DHRUVA_PROJECT_CONTEXT.md, DHRUVA_ROADMAP.md, DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md, PROTOTYPE_PLAN.md, README.md (ML pipeline), and both Perplexity research reports (Sept 11, 2026). This is the canonical single-source-of-truth file — all other docs are superseded by this one (the three source docs above have since been deleted from the repo as superseded). **2026-09-17 update:** Gap 1 (full-pipeline drift) closed with a real measured number (§4.1); corrected a stale NHC claim inherited from an earlier reading of `fusion/README.md` (it's not implemented at all, not "post-filter" as previously stated).
+
+> ⚠️ **2026-09-25 update — the app is now native Kotlin, not React Native.** On SIH-mentor advice, the mobile app was rewritten from React Native to native Kotlin (`dhruva-kotlin/`, package `com.dhruvaapp.kt`); the RN tree (`app/`) has been deleted from the repo (still recoverable via git history if needed — commit before `d0499ee`). This was a UI/platform rewrite, not an algorithm rewrite: the fusion math (UKF, orientation filter, stationary gate, speed model windowing, routing/map-snapping) was ported line-for-line, verified against the same self-test scenarios, and the algorithmic status described throughout this document (§2–§4, §7–§8) is still accurate — only file paths and a few "not built" items below have changed. Everywhere this doc says `app/src/...`, read `dhruva-kotlin/app/src/main/java/com/dhruvaapp/kt/...`. Two items below actually got built as part of the rewrite (marked ✅ NOW BUILT); everything else in §8/§10's gap lists remains an honest, unclosed gap — see the note after §10 for why they weren't attempted in the rewrite either.
 
 ---
 
@@ -15,9 +17,9 @@ These are conflicts found across documents. Every one is flagged explicitly so n
 
 | Conflict | Source A | Source B | Resolution |
 |---|---|---|---|
-| "215 tests, ~98% coverage" | TEST_COVERAGE_REPORT.md (claimed) | DHRUVA_ROADMAP.md: "~1 real automated test, no CI, manual-only" | **Roadmap is more recent and code-verified (2026-09-09). Do NOT quote 215 to judges until you can substantiate it live.** |
+| "215 tests, ~98% coverage" | TEST_COVERAGE_REPORT.md (claimed, RN-era) | DHRUVA_ROADMAP.md: "~1 real automated test, no CI, manual-only" | **Both are stale.** Post-rewrite (2026-09-25), `dhruva-kotlin/` has 51 real, currently-passing automated tests, verifiable live: 34 JUnit (`FusionSelfTestKt` 5, `OrientationFilterTest` 14, `SpeedModelGateTest` 9, `RoutingTest` 6 — `./gradlew :app:testDebugUnitTest`) + 17 instrumented (`SpeedModelTest` 7 running the real bundled TFLite model, `MainActivityTest` 8, `PersistenceTest` 2 — `./gradlew :app:connectedDebugAndroidTest`). Full breakdown and known coverage gaps (offline-pack repository, route-flow) in `dhruva-kotlin/TEST_PLAN.md`. Still no CI running these automatically — see §10 item 4. |
 | "Zero network calls" | DHRUVA_PROJECT_CONTEXT.md §5 | DHRUVA_ROADMAP.md verification log: routing.ts hits Overpass, Nominatim, OSRM live | **Roadmap is correct. Positioning engine is offline; search/routing is not. Fix the pitch claim before any demo.** |
-| "Gyro-less fallback tier" | DHRUVA_PROJECT_CONTEXT.md §7 describes it as a design decision | DHRUVA_ROADMAP.md: confirmed ABSENT from app/src — zero code exists | **It is a design paragraph only. Either build it or drop it from the pitch.** |
+| "Gyro-less fallback tier" | DHRUVA_PROJECT_CONTEXT.md §7 describes it as a design decision | DHRUVA_ROADMAP.md (2026-09-09): confirmed ABSENT from `app/src` — zero code existed at the time | **Resolved 2026-09-25** — built as part of the Kotlin rewrite (`TrackingService.kt`'s Tier-3 fallback to `routeHeadingNear()`). No longer a discrepancy; kept here as a record of the timeline. |
 | UKF state vector: docs say [position, velocity, attitude, bias] | DHRUVA_PROJECT_CONTEXT.md §3 | DHRUVA_ROADMAP.md + code: state is [x, y, v] only, no bias states | **Code is truth. Bias states are acknowledged as not yet implemented (line 27 of unscentedKalmanFilter.ts).** |
 | "Current stage: idea submission. No code written." | DHRUVA_PROJECT_CONTEXT.md §1 | Everything else: model trained, UKF built, app running | **PROJECT_CONTEXT.md is stale from before the prototype sprint. Ignore that header.** |
 | NHC placement | DHRUVA_PROJECT_CONTEXT.md implies Stage 4 | Literature standard: pseudo-measurement inside the filter (Stage 3) | **Corrected 2026-09-17: NHC is not implemented anywhere in the app at all** — earlier versions of this doc claimed a "post-filter heading-delta check" based on `fusion/README.md:94`; re-read directly, that file now states NHC "isn't implemented in this module at all yet... not built yet," confirmed by a repo-wide grep with zero matches. It's a documented gap, not a misplaced implementation. |
@@ -72,17 +74,17 @@ A strapdown inertial navigation system with GNSS aiding, running entirely on-dev
 
 ### Stage 1 — Alignment & Calibration
 
-**Status: Built and running.**
+**Status: Partially built and running — corrected 2026-09-25, this section previously described the full design as if all three bullets were built, which was never accurate for any of the three sub-items equally (see below).**
 
 Resolves the body-to-vehicle frame transformation so the phone can be mounted at any angle on the dashboard.
 
-- **Madgwick filter**: fuses accel + gyro + magnetometer → orientation quaternion. Gravity constrains pitch and roll. (Pronunciation: MAJ-wick.)
-- **PCA over forward acceleration**: recovers the remaining yaw offset. A car only accelerates along one dominant horizontal axis, so the dominant horizontal acceleration axis *is* the vehicle's forward axis.
-- **GNSS course-over-ground**: assists yaw estimation when signal exists — slow side-channel, not per-sample.
+- **Madgwick filter**: ❌ **not what actually runs.** `orientation.ts`'s own header documents switching away from it on 2026-09-08: heading comes from an exact tilt-compensated compass calculation instead (a line-for-line port of Android's own `SensorManager.getRotationMatrix`/`getOrientation`), because gyro-integrated/Madgwick heading drifts from true north without a well-tuned magnetometer correction, and the design goal was matching the phone's own system compass 1:1. This is a deliberate upgrade, not a shortfall — don't apologize for it in Q&A, explain the tradeoff. (Pronunciation, if the Madgwick *library* comes up as a dependency: MAJ-wick.)
+- **PCA over forward acceleration**: ❌ **not built**, confirmed via `orientation.ts`'s own header: "NOT included in this prototype... documented next steps, not silently dropped." Still not built post-Kotlin-rewrite.
+- **GNSS course-over-ground**: ✅ **built and genuinely used** — `LocationRepository.kt`'s `location.bearing` (when available) feeds `fusedHeadingDeg`, and it's specifically what the Tier-3 gyro-less fallback (see the corrected status table above) falls back to holding when a route isn't available to constrain heading instead.
 
-Kept classical deliberately: orientation from gravity and heading is solvable geometry, and an interpretable filter defends better in Q&A than an unexplained network.
+Kept classical deliberately: orientation from gravity and heading is solvable geometry, and an interpretable filter defends better in Q&A than an unexplained network. (This reasoning holds regardless of which specific classical technique is used — the tilt-compensated-compass substitution for Madgwick is still "classical," just a different, better-tuned classical technique.)
 
-**Known weakness:** Madgwick assumes the accelerometer reads mostly gravity — least true during hard acceleration/braking. Mitigation: low-pass the input, make β adaptive.
+**Known weakness:** the tilt-compensated compass approach rejects near-vertical device readings and holds the last good heading rather than risking noise (see `OrientationFilter.kt`'s `computeAndroidCompassAzimuth` rejection logic) — a different failure mode than Madgwick's "assumes accel reads mostly gravity" weakness, worth knowing if asked to compare the two approaches directly.
 
 ### Stage 2 — Speed Model (CNN-LSTM)
 
@@ -115,7 +117,7 @@ Supplies the **velocity observation** that replaces the speedometer — which is
 
 ### Stage 3 — GNSS+INS Fusion (UKF)
 
-**Status: Built and running — 425 lines (`app/src/fusion/unscentedKalmanFilter.ts`). Upgraded from simple KF to UKF after a covariance-collapse crash was caught and root-caused.**
+**Status: Built and running — 425 lines (originally `app/src/fusion/unscentedKalmanFilter.ts`, now `dhruva-kotlin/.../fusion/UnscentedKalmanFilter.kt`, a verified line-for-line port). Upgraded from simple KF to UKF after a covariance-collapse crash was caught and root-caused.**
 
 The only component holding a unified position estimate.
 
@@ -162,7 +164,7 @@ The only component holding a unified position estimate.
 - Manual-location bootstrap fallback
 - Standalone signed APK (no Metro/USB dependency, statically-bundled Hermes)
 
-> ⚠️ **Network call gap:** `routing.ts` makes live `fetch()` calls to Overpass (`overpass.kumi.systems`), Nominatim (`nominatim.openstreetmap.org`), and OSRM (`router.project-osrm.org`). The "zero network calls" claim is **false for search and routing**. It is true only for the positioning engine. Fix the pitch before any demo.
+> ⚠️ **Network call gap:** `Routing.kt` (originally `routing.ts`) makes live OkHttp calls to Overpass (`overpass.kumi.systems`), Nominatim (`nominatim.openstreetmap.org`), and OSRM (`router.project-osrm.org`). The "zero network calls" claim is **false for search and routing**. It is true only for the positioning engine. Fix the pitch before any demo. Still true post-rewrite — same live dependency, just an OkHttp client instead of `fetch()`.
 
 ---
 
@@ -171,21 +173,21 @@ The only component holding a unified position estimate.
 | Component | Status | Evidence |
 |---|---|---|
 | CNN-LSTM speed model | ✅ Built, trained, validated, TFLite on-device | `ml/train_speed_model.py`, `speed_model.tflite`, val MAE 13.5 km/h confirmed |
-| Madgwick orientation filter | ✅ Built | `app/src/fusion/` |
-| PCA yaw alignment | ✅ Built | `app/src/fusion/` |
-| Unscented Kalman Filter | ✅ Built (425 lines) | `app/src/fusion/unscentedKalmanFilter.ts:220` |
-| Stationary gate | ✅ Built | `app/src/fusion/stationaryGate.ts` |
+| Madgwick orientation filter | ❌ Not actually used — replaced | `dhruva-kotlin/.../fusion/OrientationFilter.kt` uses an exact tilt-compensated compass calc instead (ported from `orientation.ts`, itself switched away from Madgwick on 2026-09-08 per that file's own header — Madgwick drifted from true north without a well-tuned magnetometer correction). This row was already stale in the RN-era version of this table; correcting it now rather than carrying the error forward. |
+| PCA yaw alignment | ❌ Not built (confirmed, both RN and Kotlin) | `orientation.ts`'s own header explicitly says so: "NOT included in this prototype... the PCA-over-forward-acceleration step that recovers vehicle yaw independent of magnetometer... documented next steps, not silently dropped." Carried forward as still-not-built through the Kotlin rewrite — this row was previously and incorrectly marked ✅ in an earlier draft of this update; caught and corrected before publishing. |
+| Unscented Kalman Filter | ✅ Built (425 lines) | `dhruva-kotlin/.../fusion/UnscentedKalmanFilter.kt:220` |
+| Stationary gate | ✅ Built | `dhruva-kotlin/.../fusion/SpeedModelGate.kt` |
 | Nearest-road map snapping | ✅ Built | `routing.ts` — `snapToRoute()` / `nearestPointOnSegments()` |
 | Offline MapLibre UI + MBTiles | ✅ Built | App running, tested Android |
 | Confidence radius from covariance | ✅ Built | Live in app |
 | i18n (9 languages) | ✅ Built | App |
 | Standalone edge engine (`edge_engine.py`) | ✅ Built and validated | `ml/edge_engine.py` — 47.8% drift on real IO-VNBD data |
 | Signed APK (no Metro dependency) | ✅ Built | Confirmed |
-| UKF with IMU bias states | ❌ Not built | Acknowledged in code line 27; current state is `[x, y, v]` only |
-| HMM + Viterbi map matching | ❌ Not built | No HMM/Viterbi code anywhere in `app/src` |
-| NHC as filter pseudo-measurement | ❌ Not built | Not implemented anywhere in the app at all; `fusion/README.md:93-95` confirms |
-| Adaptive GNSS noise network | ❌ Not built | Rule-based thresholds only |
-| Gyro-less fallback tier | ❌ Not built | Design paragraph only in PROJECT_CONTEXT.md §7; zero code in `app/src` |
+| UKF with a 4th state (`b`) | ✅ Built, but it's not classical IMU bias | State is `[x, y, v, b]` — `b` is the **trained speed model's own systematic velocity bias** (corrected via `updateModelVelocityObservation`'s `h(state) = v + b`), not an accelerometer/gyroscope bias. The filter's process model (`predict()`) never strapdown-integrates raw IMU vectors at all — it propagates from `heading` (compass) + scalar `v` (speed-model/GPS), so there is no raw-IMU bias for a classical bias state to estimate. Adding one would mean rearchitecting the process model into full strapdown mechanization — see the note after §10. |
+| HMM + Viterbi map matching | ❌ Not built | No HMM/Viterbi code anywhere in `app/src` (RN) or `dhruva-kotlin/` |
+| NHC as filter pseudo-measurement | ❌ Not built as a textbook pseudo-measurement | See the note after §10 — the current process model's scalar-`v`-along-`heading` parameterization already structurally forbids representing lateral motion in `predict()`, which is a different (simpler, weaker) way of getting a similar practical effect to NHC, not a substitute for it: `updateGpsPosition()` still applies unconstrained 2D corrections, so lateral drift can still enter through GPS updates. A textbook NHC pseudo-measurement doesn't have a natural home in this parameterization without adding a real 2D/3D velocity state first. |
+| Adaptive GNSS noise network | ❌ Not built | Rule-based thresholds only — `gpsAccuracyToNoiseVariance()` in `TrackingService.kt`, a direct port of the same rule-based formula from `useDhruvaFusion.ts` |
+| Gyro-less fallback tier | ✅ NOW BUILT (in the Kotlin rewrite, 2026-09-24/25) | `TrackingService.kt`: detects `hasGyroscope == false`, and when GNSS isn't live and a route is active, falls back to `routeHeadingNear()` (in `Routing.kt`) to hold a route-constrained heading instead of an unavailable gyro integration. This was a real gap in the RN app (design paragraph only) — closed as part of the rewrite, not carried forward as a gap. |
 | Full int8 TFLite quantization | ❌ Not built | Dynamic-range only; int8 deliberately deferred |
 | Backend (auth, trip persistence) | ❌ Not built | No backend directory anywhere in repo |
 | CI (automated test triggers) | ❌ Not built | No `.github/` directory; tests run manually only |
@@ -231,10 +233,10 @@ Ran on `S-M.csv`'s first synchronised session (same file the 47.8% figure above 
 ## 5. Technical Stack
 
 ### On-Device App
-- React Native (bare CLI), Android
-- MapLibre GL with offline OSM MBTiles
-- react-native-sensors, Reanimated
-- Hermes JS engine (statically bundled in APK)
+- **Native Kotlin, Android** (rewritten 2026-09-24/25 from React Native bare CLI — see the 2026-09-25 update note at the top of this document; `app/` no longer exists in the repo)
+- MapLibre Android SDK (native) with offline OSM MBTiles, plus offline map-pack downloading (`OfflineMapPackRepository.kt`)
+- Android `SensorManager` directly (replaces react-native-sensors), TFLite Android API with NNAPI/GPU/CPU delegate fallback (replaces react-native-fast-tflite)
+- No JS runtime — standard Android/Kotlin compilation, ART bytecode
 
 ### ML Pipeline
 - Python, TensorFlow/Keras, NumPy, Pandas
@@ -251,8 +253,8 @@ Ran on `S-M.csv`'s first synchronised session (same file the 47.8% figure above 
 
 | Chose | Over | Why |
 |---|---|---|
-| React Native | Flutter | At 10 Hz, framework isn't the bottleneck; team velocity is |
-| React Native | Native Kotlin/Swift | Sensor layer can drop to native module later if needed |
+| React Native (original choice, Sept 2026) | Flutter | At 10 Hz, framework isn't the bottleneck; team velocity is |
+| **Native Kotlin (2026-09-25 revision)** | **React Native** | SIH mentor advice + two concrete, real advantages identified via on-device profiling: (1) foreground-service-backed background GPS/sensor tracking — the RN app had no such setup at all; (2) direct NNAPI/GPU TFLite delegate access. Profiling *disproved* the assumed motivation (no actual RN-bridge performance problem existed — 99.2% of frames rendered in budget under load) — the switch was made anyway for the two real advantages, not a performance panic. See TEST_PLAN.md and the git log around 2026-09-24 for the full migration record. |
 | MapLibre + offline OSM | Google Maps SDK | No paid keys; no connectivity dependency |
 | TensorFlow | PyTorch | TFLite export is native; avoids PyTorch→ONNX→TFLite conversion |
 | UKF | EKF | No hand-derived Jacobians; better large-covariance behaviour during long outages |
@@ -473,14 +475,14 @@ SIH does not score primarily on accuracy numbers. The rubric weights the followi
 
 1. ~~**No full-pipeline drift number.**~~ **Resolved 2026-09-17** — measured at 105.3% (see §4.1). Still worse than the <10% target and worse than 47.8%; the honest number, with an honest, presentable explanation, beats no number.
 2. **"Zero network calls" claim is false.** Fix the pitch or fix the code. Do not leave this as an improvised answer in Q&A.
-3. **215 tests claim is disputed.** The roadmap's code-verified count says ~1 real automated test with no CI. Do not quote 215 to judges unless you can demonstrate them live.
+3. ~~**215 tests claim is disputed.**~~ **Resolved 2026-09-25** — see the corrected Discrepancy Log entry: 51 real, currently-passing, live-verifiable tests in `dhruva-kotlin/`. Quote that number, not 215.
 
 ### 🟡 Should resolve before nationals
 
-4. **No CI.** `selfTest.ts` and `speedModelGateSelfTest.ts` catch real regressions but run manually only. Lightest-weight fix: lint + jest + tsc in a GitHub Actions workflow.
-5. **Gyro-less fallback absent from code.** Either build the Tier 3 fallback (accel-only, route-constrained) or drop it from the pitch entirely. It is a design paragraph only.
-6. **NHC not implemented at all.** Not a placement issue — it doesn't exist anywhere in the app (see the corrected Discrepancy Log entry). Correct placement, once built, is as a UKF pseudo-measurement.
-7. **UKF has no IMU bias states.** State is `[x, y, v]`. Adding bias states is the single largest accuracy lever remaining. Acknowledged in code line 27.
+4. **No CI running the Kotlin tests yet.** The RN-era `.github/workflows/ci.yml` jobs (`app`, `app-fusion-self-tests`) were removed 2026-09-25 along with the deleted RN tree — they'd fail on every push otherwise. Only the `ml` (pytest) job remains. Lightest-weight fix: a `testDebugUnitTest` job needs no emulator and is a same-shape addition to the existing workflow; `connectedAndroidTest` would additionally need `reactivecircus/android-emulator-runner` wired up.
+5. ~~**Gyro-less fallback absent from code.**~~ **Resolved as part of the Kotlin rewrite (2026-09-24/25)** — see the corrected status table above. `TrackingService.kt` detects gyro absence and falls back to `routeHeadingNear()`-constrained heading.
+6. **NHC not implemented as a textbook filter pseudo-measurement.** See the note directly below this list for why this wasn't attempted in the rewrite, and what it would actually take.
+7. **UKF has no classical IMU bias states.** State is `[x, y, v, b]` — `b` is the speed model's bias, not an IMU bias; see the corrected status table above and the note below.
 8. **Speed model 5–12× behind field.** 3.75 m/s MAE vs. 0.72 m/s (CarSpeedNet). Window length (10 s) is 2.5–10× longer than field standard (1–4 s).
 
 ### 🟠 Nice to have
@@ -488,8 +490,17 @@ SIH does not score primarily on accuracy numbers. The rubric weights the followi
 9. **Full int8 TFLite quantization.** Currently dynamic-range only. LSTM unroll was needed to get TFLite working at all; full int8 may re-trigger the same issue — verify before attempting.
 10. **HMM/Viterbi map matching.** Designed, not built. Would improve urban drift bounding significantly.
 11. **Backend.** Zero code exists. Judges evaluating the core navigation tech probably don't expect a backend. Deprioritize unless explicitly required.
-12. **iOS parity.** `app/ios/` is unvalidated RN scaffold. Do not claim cross-platform unless iOS has been tested.
+12. ~~**iOS parity.**~~ **Moot as of the 2026-09-25 Kotlin rewrite** — the app is now native Android Kotlin by deliberate choice (mentor advice, see the 2026-09-25 update note at the top of this document), not cross-platform RN. Do not claim or imply iOS support in any pitch material; there is no iOS target anymore.
 13. **Structure 3/4 data expansion.** 72 synchronised IO-VNBD pairs is the current training set. Structure 3/4 axis ambiguity needs resolution before mixing in more data.
+
+---
+
+> **Why NHC, classical IMU bias states, HMM/Viterbi map matching, and the adaptive GNSS-noise network weren't attempted in the 2026-09-25 rewrite**, even though it touched the fusion code extensively (porting it to Kotlin): these four are the ones flagged 🟡/🟠 above rather than 🔴, and for good reason — each is either an architectural mismatch with the current filter design or a genuinely open-ended research effort, not a bounded implementation task:
+>
+> - **NHC and classical IMU bias states** both presuppose a filter that strapdown-integrates raw IMU vectors into an independent 2D/3D velocity state, where lateral/vertical components and accelerometer bias are real quantities to constrain or estimate. This filter doesn't do that — `predict()` propagates from `heading` (a compass reading) and scalar `v` (from GPS or the trained speed model), never touching raw accelerometer/gyroscope integration. Retrofitting either textbook technique means redesigning the process model into full strapdown mechanization: a different filter, not an addition to this one. That's a multi-week rewrite of the single most load-bearing, already-validated component in the app (5/5 self-test scenarios, including the specific 2026-09-07 covariance-collapse and directional-bias regressions), five days before a hackathon deadline. The risk/reward doesn't clear the bar — a destabilized filter is worse than an honestly-scoped gap.
+> - **HMM/Viterbi map matching** and the **adaptive GNSS-noise network** are both open literature problems this doc's own §8 estimates at 1–3 weeks each, requiring new evaluation data/methodology, not just code. Nearest-point-on-segment snapping (already built) and rule-based noise thresholds (already built, and reasonably tuned) are the honest current state — see §2 Stage 3/4 and the status table above.
+>
+> **If asked in Q&A:** *"We looked at closing these during the native rewrite and made a deliberate call not to — all four require redesigning or extending the core filter in ways that risk the one component we've validated most carefully. We'd rather ship a filter we can defend than one we changed under deadline pressure and didn't have time to re-verify."* This is consistent with this document's own Communication Rules (§12): don't claim what isn't measured.
 
 ---
 
@@ -583,11 +594,14 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 | `ml/pipeline_eval_results/` | Committed output artifacts (results CSV + plot) from the §4.1 run |
 | `ml/data_loader.py` | IO-VNBD streaming loader — built |
 | `ml/baseline_position_plot.py` | Naive baseline position plotter — built |
-| `app/src/fusion/unscentedKalmanFilter.ts` | UKF — 425 lines, state `[x, y, v]` only |
-| `app/src/fusion/stationaryGate.ts` | Stationary gate — built |
-| `app/src/navigation/routing.ts` | Routing + road snapping — makes live network calls to Overpass/Nominatim/OSRM |
-| `app/src/network/useNetworkStatus.ts` | **New.** Online/offline connectivity hook gating satellite/terrain/live-traffic features |
-| `app/src/config/apiKeys.ts` | **New.** TomTom Traffic Flow API key (online-mode live traffic) |
+| `app/src/fusion/*.ts` | **Deleted 2026-09-25** — the RN app tree. Superseded by the Kotlin rewrite below; recoverable via git history if the old TS source is ever needed as a reference (last present at commit `d0499ee~1`). |
+| `dhruva-kotlin/app/src/main/java/com/dhruvaapp/kt/fusion/UnscentedKalmanFilter.kt` | UKF — verified line-for-line Kotlin port, state `[x, y, v, b]` (`b` = speed-model bias, not classical IMU bias — see the corrected status table above) |
+| `dhruva-kotlin/.../fusion/SpeedModelGate.kt` | Stationary gate — built, unit-tested (`SpeedModelGateTest`, 9 cases) |
+| `dhruva-kotlin/.../fusion/OrientationFilter.kt` | Orientation — tilt-compensated compass (not Madgwick), unit-tested (`OrientationFilterTest`, 14 cases) |
+| `dhruva-kotlin/.../navigation/Routing.kt` | Routing + road snapping — makes live network calls to Overpass/Nominatim/OSRM via OkHttp, unit-tested (`RoutingTest`, 6 cases) |
+| `dhruva-kotlin/.../data/NetworkStatus.kt` | Online/offline connectivity hook gating satellite/terrain/live-traffic features |
+| `dhruva-kotlin/.../config/ApiKeys.kt` | TomTom Traffic Flow API key (online-mode live traffic) |
+| `dhruva-kotlin/TEST_PLAN.md` | Per-feature test-case list + Espresso/JUnit source, written as each part of the Kotlin rewrite was verified |
 
 ---
 
@@ -601,4 +615,4 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 6. **Evaluate phone-placement robustness** — hold out orientation/vehicle combinations and report speed MAE breakdown.
 7. **Implement NHC as a pseudo-measurement** — not just research the formulation anymore; §4.1's result shows the filter's current gaps (no bias states, no NHC) have a real, now-measured cost. Zero lateral/vertical body-frame velocity, fed into `update_velocity_observation`-style logic in `unscentedKalmanFilter.ts`.
 8. **Add IMU bias states to the UKF** — same urgency as item 7, same reasoning.
-9. **Investigate the covariance floor's tuning tradeoff** — `updateGpsPosition()`'s `P >= 7.0 m²` floor (added for the 2026-09-07 crash) is directly responsible for the ~33m live-tracking lag found in §4.1. Check whether it can be lowered for good-GPS-quality conditions (e.g. floor scaled by recent GPS accuracy) without reintroducing the collapse failure mode — re-run `app/src/fusion/selfTest.ts` scenario 4 against any candidate change.
+9. **Investigate the covariance floor's tuning tradeoff** — `updateGpsPosition()`'s `P >= 7.0 m²` floor (added for the 2026-09-07 crash) is directly responsible for the ~33m live-tracking lag found in §4.1. Check whether it can be lowered for good-GPS-quality conditions (e.g. floor scaled by recent GPS accuracy) without reintroducing the collapse failure mode — re-run `FusionSelfTestKt`'s `scenario4_stationaryDoesNotCollapseCovariance` (`dhruva-kotlin/app/src/test/java/com/dhruvaapp/kt/fusion/FusionSelfTestKt.kt`, formerly `selfTest.ts` scenario 4) against any candidate change.

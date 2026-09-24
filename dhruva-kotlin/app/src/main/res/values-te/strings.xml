@@ -13,4 +13,6 @@
     <string name="map_view">మ్యాప్</string>
     <string name="search_hint">గమ్యాన్ని శోధించండి…</string>
     <string name="exit_navigation">నిష్క్రమించండి</string>
+    <string name="no_gps_signal_title">జిపిఎస్ సిగ్నల్ లేదు</string>
+    <string name="tap_map_to_set_location">మీ ప్రారంభ స్థానాన్ని సెట్ చేయడానికి మ్యాప్‌ను నొక్కండి</string>
 </resources>

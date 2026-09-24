@@ -7,4 +7,6 @@
     <string name="map_view">ਨਕਸ਼ਾ</string>
     <string name="search_hint">ਮੰਜ਼ਿਲ ਖੋਜੋ…</string>
     <string name="exit_navigation">ਬਾਹਰ ਨਿਕਲੋ</string>
+    <string name="no_gps_signal_title">ਕੋਈ ਜੀਪੀਐਸ ਸਿਗਨਲ ਨਹੀਂ</string>
+    <string name="tap_map_to_set_location">ਆਪਣਾ ਸ਼ੁਰੂਆਤੀ ਟਿਕਾਣਾ ਸੈੱਟ ਕਰਨ ਲਈ ਨਕਸ਼ੇ ਤੇ ਟੈਪ ਕਰੋ</string>
 </resources>

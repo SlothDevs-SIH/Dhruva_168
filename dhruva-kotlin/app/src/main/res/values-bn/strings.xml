@@ -7,4 +7,6 @@
     <string name="map_view">মানচিত্র</string>
     <string name="search_hint">গন্তব্য অনুসন্ধান করুন…</string>
     <string name="exit_navigation">প্রস্থান করুন</string>
+    <string name="no_gps_signal_title">কোনো জিপিএস সংকেত নেই</string>
+    <string name="tap_map_to_set_location">আপনার প্রাথমিক অবস্থান নির্ধারণ করতে মানচিত্রে ট্যাপ করুন</string>
 </resources>

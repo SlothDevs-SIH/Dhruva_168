@@ -7,4 +7,6 @@
     <string name="map_view">வரைபடம்</string>
     <string name="search_hint">இடத்தைத் தேடுக…</string>
     <string name="exit_navigation">வெளியேறு</string>
+    <string name="no_gps_signal_title">ஜிபிஎஸ் சிக்னல் இல்லை</string>
+    <string name="tap_map_to_set_location">உங்கள் தொடக்க இருப்பிடத்தை அமைக்க வரைபடத்தில் தட்டவும்</string>
 </resources>

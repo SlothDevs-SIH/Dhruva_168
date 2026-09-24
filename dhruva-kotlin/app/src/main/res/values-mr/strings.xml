@@ -9,4 +9,6 @@
     <string name="map_view">नकाशा</string>
     <string name="search_hint">गंतव्य शोधा…</string>
     <string name="exit_navigation">नेव्हिगेशन समाप्त करा</string>
+    <string name="no_gps_signal_title">जीपीएस सिग्नल नाही</string>
+    <string name="tap_map_to_set_location">तुमचे प्रारंभिक स्थान सेट करण्यासाठी नकाशावर टॅप करा</string>
 </resources>

@@ -123,6 +123,44 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- Manual-location bootstrap prompt — shown only when GPS never
+             gets a fix within TrackingService's 15s timeout and no fused
+             position exists yet; tapping the map (wired in MainActivity)
+             sets a manual origin. Parity with App.tsx's noGpsPromptContainer. -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/noGpsPromptCard"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:clickable="false"
+            android:focusable="false"
+            android:visibility="gone"
+            app:cardCornerRadius="16dp"
+            app:cardElevation="6dp">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:id="@+id/noGpsPromptTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/no_gps_signal_title"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/tap_map_to_set_location"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
         <!-- Offline map pack button — hidden while a route is active,
              matching App.tsx's OfflinePackButton placement. -->
         <com.google.android.material.button.MaterialButton

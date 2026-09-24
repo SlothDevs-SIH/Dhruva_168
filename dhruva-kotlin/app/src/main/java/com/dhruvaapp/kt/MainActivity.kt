@@ -37,6 +37,7 @@ import com.dhruvaapp.kt.navigation.fetchRoute
 import com.dhruvaapp.kt.navigation.searchDestinations
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.TrackingService
+import com.dhruvaapp.kt.tracking.localXYToLatLon
 import com.dhruvaapp.kt.ui.SearchResultsAdapter
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.gson.JsonObject
@@ -47,6 +48,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
@@ -58,6 +60,10 @@ import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 private const val MAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
 private const val POSITION_SOURCE_ID = "dhruva-position-source"
@@ -67,6 +73,8 @@ private const val POSITION_ARROW_LAYER_ID = "dhruva-position-arrow-layer"
 private const val DIRECTION_ARROW_IMAGE_ID = "dhruva-direction-arrow"
 private const val ROUTE_SOURCE_ID = "dhruva-route-source"
 private const val ROUTE_LAYER_ID = "dhruva-route-layer"
+private const val CONFIDENCE_SOURCE_ID = "dhruva-confidence-source"
+private const val CONFIDENCE_LAYER_ID = "dhruva-confidence-layer"
 private const val SEARCH_DEBOUNCE_MS = 300L
 private const val POSITION_DOT_RADIUS = 8f
 
@@ -143,6 +151,7 @@ class MainActivity : AppCompatActivity() {
                 setUpPositionLayer(style)
                 styleReady = true
             }
+            setUpManualOriginBootstrap(map)
         }
 
         setUpDrawer()
@@ -150,6 +159,22 @@ class MainActivity : AppCompatActivity() {
         setUpRouteSheet()
         setUpOfflinePackButton()
         requestLocationPermissionsAndStart()
+    }
+
+    /** Port of App.tsx's manual-location bootstrap: when GPS never gets a
+     * fix (TrackingService's 15s gpsNeverFixedTimeout) and no fused
+     * position exists yet, tapping the map sets a manual origin so the
+     * app isn't stuck on "waiting for GPS" forever with no way forward. */
+    private fun setUpManualOriginBootstrap(map: MapLibreMap) {
+        map.addOnMapClickListener { point ->
+            val state = trackingService?.state?.value
+            if (state?.gpsNeverFixedTimeout == true && state.fusedLatLon == null) {
+                trackingService?.setManualOrigin(point.latitude, point.longitude)
+                true
+            } else {
+                false
+            }
+        }
     }
 
     /** Port of App.tsx's OfflinePackButton — downloads map tiles for the
@@ -468,6 +493,20 @@ class MainActivity : AppCompatActivity() {
             ),
         )
 
+        // Confidence radius — a real geographic circle (GeoJSON polygon)
+        // sized directly from the UKF's own covariance (uncertaintyM), not
+        // a fixed-pixel icon. Port of App.tsx's makeConfidenceCirclePolygon
+        // + dhruvaConfidenceFill layer — this is one of the app's
+        // highest-judge-visibility features per DHRUVA_MASTER.md §9, and
+        // was missing entirely from the Kotlin rewrite until this pass.
+        style.addSource(GeoJsonSource(CONFIDENCE_SOURCE_ID))
+        style.addLayer(
+            FillLayer(CONFIDENCE_LAYER_ID, CONFIDENCE_SOURCE_ID).withProperties(
+                PropertyFactory.fillColor("#00D9FF"),
+                PropertyFactory.fillOpacity(0.15f),
+            ),
+        )
+
         style.addSource(GeoJsonSource(POSITION_SOURCE_ID))
         // Pulse ring first (renders underneath), then the solid dot, then
         // the heading arrow on top — port of DhruvaMarker.tsx's layered
@@ -505,6 +544,23 @@ class MainActivity : AppCompatActivity() {
             ),
         )
         startPulsingPositionRing(style)
+    }
+
+    /** Port of App.tsx's makeConfidenceCirclePolygon: a real geographic
+     * circle (GeoJSON Polygon, not a fixed-pixel icon) of radiusMetres
+     * around center, using the same small-area equirectangular
+     * approximation as localXYToLatLon. Good enough for confidence radii
+     * of tens to low-hundreds of metres; not geodesically exact for
+     * anything larger. */
+    private fun buildConfidenceCirclePolygon(center: LatLon, radiusMetres: Double, numPoints: Int = 48): Polygon {
+        val coords = (0..numPoints).map { i ->
+            val angle = (i.toDouble() / numPoints) * 2 * PI
+            val dx = radiusMetres * cos(angle)
+            val dy = radiusMetres * sin(angle)
+            val point = localXYToLatLon(dx, dy, center.lat, center.lon)
+            Point.fromLngLat(point.lon, point.lat)
+        }
+        return Polygon.fromLngLats(listOf(coords))
     }
 
     private fun drawableToBitmap(drawable: Drawable): Bitmap {
@@ -567,8 +623,14 @@ class MainActivity : AppCompatActivity() {
             trackingService?.state?.collect { s ->
                 renderDebugText(s)
                 renderMapPosition(s)
+                renderNoGpsPrompt(s)
             }
         }
+    }
+
+    private fun renderNoGpsPrompt(s: DhruvaFusionState) {
+        binding.noGpsPromptCard.visibility =
+            if (s.gpsNeverFixedTimeout && s.fusedLatLon == null) android.view.View.VISIBLE else android.view.View.GONE
     }
 
     private fun renderDebugText(s: DhruvaFusionState) {
@@ -596,6 +658,11 @@ class MainActivity : AppCompatActivity() {
         val source = style.getSourceAs<GeoJsonSource>(POSITION_SOURCE_ID)
         val properties = JsonObject().apply { addProperty("heading", s.headingDeg ?: 0.0) }
         source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(latLon.lon, latLon.lat), properties))
+
+        val confidenceSource = style.getSourceAs<GeoJsonSource>(CONFIDENCE_SOURCE_ID)
+        confidenceSource?.setGeoJson(
+            Feature.fromGeometry(buildConfidenceCirclePolygon(latLon, s.uncertaintyM ?: 5.0)),
+        )
 
         if (!hasCenteredCamera) {
             hasCenteredCamera = true

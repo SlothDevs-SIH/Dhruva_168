@@ -23,4 +23,6 @@
     <string name="search_hint">गंतव्य खोजें…</string>
     <string name="exit_navigation">नेविगेशन समाप्त करें</string>
     <string name="route_summary_format">%1$.1f किमी · %2$d मिनट</string>
+    <string name="no_gps_signal_title">कोई जीपीएस सिग्नल नहीं</string>
+    <string name="tap_map_to_set_location">अपना प्रारंभिक स्थान सेट करने के लिए मानचित्र पर टैप करें</string>
 </resources>
