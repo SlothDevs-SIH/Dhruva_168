@@ -8,8 +8,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.view.GravityCompat
 import androidx.lifecycle.lifecycleScope
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
@@ -39,6 +42,7 @@ private const val POSITION_LAYER_ID = "dhruva-position-layer"
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
+    private val viewModel: MainViewModel by viewModels()
     private var trackingService: TrackingService? = null
     private var bound = false
     private var maplibreMap: MapLibreMap? = null
@@ -83,7 +87,53 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        setUpDrawer()
         requestLocationPermissionsAndStart()
+    }
+
+    /** Native DrawerLayout + Material toggle groups, replacing Sidebar.tsx
+     * — same feature set (language, theme, map-view mode, traffic toggle)
+     * with idiomatic Android widgets rather than hand-rolled RN styling.
+     * Map-mode/traffic switches update MainViewModel's state now; wiring
+     * them to actually swap map imagery (satellite/terrain raster
+     * sources, TomTom traffic overlay) is deferred per the migration
+     * plan's scope table — lower priority than live tracking. */
+    private fun setUpDrawer() {
+        val drawer = binding.navDrawerContent
+
+        binding.menuButton.setOnClickListener {
+            binding.drawerLayout.openDrawer(GravityCompat.START)
+        }
+
+        drawer.themeToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val wantsDark = checkedId == drawer.themeDarkButton.id
+            if (wantsDark != viewModel.uiState.value.isDarkMode) {
+                viewModel.toggleDarkMode()
+            }
+        }
+
+        drawer.mapModeToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val mode = when (checkedId) {
+                drawer.mapModeSatelliteButton.id -> MapViewMode.SATELLITE
+                drawer.mapModeTerrainButton.id -> MapViewMode.TERRAIN
+                else -> MapViewMode.DEFAULT
+            }
+            viewModel.setMapViewMode(mode)
+        }
+
+        drawer.trafficSwitch.setOnCheckedChangeListener { _, _ -> viewModel.toggleTraffic() }
+
+        lifecycleScope.launch {
+            viewModel.uiState.collect { state ->
+                AppCompatDelegate.setDefaultNightMode(
+                    if (state.isDarkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO,
+                )
+                drawer.trafficStatus.text = getString(if (state.showTraffic) R.string.on else R.string.off)
+                drawer.languageValue.text = state.languageCode.uppercase()
+            }
+        }
     }
 
     private fun setUpPositionLayer(style: Style) {

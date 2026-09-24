@@ -2,4 +2,22 @@
 <resources>
     <string name="app_name">DHRUVA</string>
     <string name="scaffold_placeholder">DHRUVA (Kotlin) — Day 1 scaffold</string>
+    <string name="menu">Menu</string>
+
+    <!-- Sidebar — English baseline (app/src/i18n/translations.ts is the
+         source of truth). Per the migration plan, the other 8 languages
+         are lowest priority (pure strings.xml translation, zero logic
+         risk) — add as values-<lang>/strings.xml whenever there's slack. -->
+    <string name="brand_subtitle">NAVIGATION BEYOND CONNECTIVITY</string>
+    <string name="language">Language</string>
+    <string name="appearance">Appearance</string>
+    <string name="light">Light</string>
+    <string name="dark">Dark</string>
+    <string name="map_view">Map View</string>
+    <string name="map_mode_default">Map</string>
+    <string name="map_mode_satellite">Satellite</string>
+    <string name="map_mode_terrain">Terrain</string>
+    <string name="live_traffic">Live Traffic</string>
+    <string name="off">Off</string>
+    <string name="on">On</string>
 </resources>
