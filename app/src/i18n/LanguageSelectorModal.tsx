@@ -13,9 +13,10 @@ import { SupportedLanguage } from './translations';
 interface Props {
   visible: boolean;
   onClose: () => void;
+  isDarkMode?: boolean;
 }
 
-export function LanguageSelectorModal({ visible, onClose }: Props) {
+export function LanguageSelectorModal({ visible, onClose, isDarkMode = false }: Props) {
   const { language, setLanguage, languages, t } = useLanguage();
 
   const handleSelect = (code: SupportedLanguage) => {
@@ -33,18 +34,18 @@ export function LanguageSelectorModal({ visible, onClose }: Props) {
       <TouchableWithoutFeedback onPress={onClose}>
         <View style={styles.backdrop}>
           <TouchableWithoutFeedback>
-            <View style={styles.sheetContainer}>
-              <View style={styles.headerRow}>
+            <View style={[styles.sheetContainer, isDarkMode && styles.sheetContainerDark]}>
+              <View style={[styles.headerRow, isDarkMode && styles.headerRowDark]}>
                 <View>
-                  <Text style={styles.headerTitle}>🌐 {t.selectLanguage}</Text>
-                  <Text style={styles.headerSubtitle}>Regional Navigation Language</Text>
+                  <Text style={[styles.headerTitle, isDarkMode && styles.headerTitleDark]}>🌐 {t.selectLanguage}</Text>
+                  <Text style={[styles.headerSubtitle, isDarkMode && styles.headerSubtitleDark]}>Regional Navigation Language</Text>
                 </View>
                 <TouchableOpacity
-                  style={styles.closeButton}
+                  style={[styles.closeButton, isDarkMode && styles.closeButtonDark]}
                   onPress={onClose}
                   hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 >
-                  <Text style={styles.closeButtonText}>✕</Text>
+                  <Text style={[styles.closeButtonText, isDarkMode && styles.closeButtonTextDark]}>✕</Text>
                 </TouchableOpacity>
               </View>
 
@@ -56,7 +57,9 @@ export function LanguageSelectorModal({ visible, onClose }: Props) {
                       key={item.code}
                       style={[
                         styles.langCard,
+                        isDarkMode && styles.langCardDark,
                         isSelected && styles.langCardSelected,
+                        isSelected && isDarkMode && styles.langCardSelectedDark,
                       ]}
                       onPress={() => handleSelect(item.code)}
                       activeOpacity={0.7}
@@ -64,15 +67,17 @@ export function LanguageSelectorModal({ visible, onClose }: Props) {
                       <View style={styles.cardHeader}>
                         <Text style={styles.cardFlag}>{item.flag}</Text>
                         {isSelected && (
-                          <View style={styles.checkBadge}>
-                            <Text style={styles.checkBadgeText}>✓</Text>
+                          <View style={[styles.checkBadge, isDarkMode && styles.checkBadgeDark]}>
+                            <Text style={[styles.checkBadgeText, isDarkMode && styles.checkBadgeTextDark]}>✓</Text>
                           </View>
                         )}
                       </View>
                       <Text
                         style={[
                           styles.langNativeText,
+                          isDarkMode && styles.langNativeTextDark,
                           isSelected && styles.langNativeTextSelected,
+                          isSelected && isDarkMode && styles.langNativeTextSelectedDark,
                         ]}
                       >
                         {item.nativeName}
@@ -80,7 +85,9 @@ export function LanguageSelectorModal({ visible, onClose }: Props) {
                       <Text
                         style={[
                           styles.langEnglishText,
+                          isDarkMode && styles.langEnglishTextDark,
                           isSelected && styles.langEnglishTextSelected,
+                          isSelected && isDarkMode && styles.langEnglishTextSelectedDark,
                         ]}
                       >
                         {item.name}
@@ -218,5 +225,51 @@ const styles = StyleSheet.create({
   langEnglishTextSelected: {
     color: '#2563EB',
     fontWeight: '600',
+  },
+  /* Dark Mode Overrides */
+  sheetContainerDark: {
+    backgroundColor: '#111C2B',
+  },
+  headerRowDark: {
+    borderBottomColor: 'rgba(255,255,255,0.08)',
+  },
+  headerTitleDark: {
+    color: '#F5FAFF',
+  },
+  headerSubtitleDark: {
+    color: '#8B9BB4',
+  },
+  closeButtonDark: {
+    backgroundColor: 'rgba(255,255,255,0.1)',
+  },
+  closeButtonTextDark: {
+    color: '#F5FAFF',
+  },
+  langCardDark: {
+    backgroundColor: 'rgba(15, 23, 42, 0.45)',
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  langCardSelectedDark: {
+    backgroundColor: 'rgba(0, 217, 255, 0.15)',
+    borderColor: '#00D9FF',
+    shadowColor: '#00D9FF',
+  },
+  checkBadgeDark: {
+    backgroundColor: '#00D9FF',
+  },
+  checkBadgeTextDark: {
+    color: '#000000',
+  },
+  langNativeTextDark: {
+    color: '#F5FAFF',
+  },
+  langNativeTextSelectedDark: {
+    color: '#00D9FF',
+  },
+  langEnglishTextDark: {
+    color: '#8B9BB4',
+  },
+  langEnglishTextSelectedDark: {
+    color: '#00D9FF',
   },
 });

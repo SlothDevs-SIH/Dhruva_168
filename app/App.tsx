@@ -120,7 +120,8 @@ const COLORS = {
 // demotiles.maplibre.org, which keeps execution off the buggy code path
 // entirely. Confirmed OpenFreeMap's glyphs are hosted at
 // tiles.openfreemap.org, not demotiles.maplibre.org.
-const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const MAP_STYLE_URL_LIGHT = 'https://tiles.openfreemap.org/styles/liberty';
+const MAP_STYLE_URL_DARK = 'https://tiles.openfreemap.org/styles/dark';
 
 // Non-casing, non-rail line layers from the OpenFreeMap Liberty style's
 // "transportation" source layer (checked directly against the style JSON at
@@ -232,9 +233,9 @@ function offlinePackStatusLabel(state: OfflinePackUiState, t: TranslationStrings
     case 'idle':
       return t.downloadOfflineMap;
     case 'downloading':
-      return `${t.downloading} ${state.percentage.toFixed(0)}% (${state.tileCount} ${t.tiles})`;
+      return `${t.downloading} ${state.percentage.toFixed(0)}%`;
     case 'complete':
-      return `${t.offlineReady} (${state.tileCount} ${t.tiles}) — ${t.tapToRedownload}`;
+      return `Download completed`;
     case 'error':
       return `${t.downloadFailed} — ${t.tapToRetry}`;
   }
@@ -244,12 +245,14 @@ function OfflinePackButton({
   fusedLatLon,
   gps,
   t,
+  isDarkMode,
 }: {
   fusedLatLon: LatLon | null;
   gps: GpsFix | null;
   t: TranslationStrings;
+  isDarkMode?: boolean;
 }) {
-  const { state, download } = useOfflineMapPack(MAP_STYLE_URL);
+  const { state, download } = useOfflineMapPack(MAP_STYLE_URL_LIGHT, MAP_STYLE_URL_DARK);
   const center = fusedLatLon ?? (gps ? { lat: gps.lat, lon: gps.lon } : null);
   const isDownloading = state.phase === 'downloading';
   const isError = state.phase === 'error';
@@ -258,6 +261,7 @@ function OfflinePackButton({
     <TouchableOpacity
       style={[
         styles.offlineButton,
+        !isDarkMode && styles.offlineButtonLight,
         isError && styles.offlineButtonError,
         state.phase === 'complete' && styles.offlineButtonComplete,
       ]}
@@ -265,14 +269,15 @@ function OfflinePackButton({
       onPress={() => center && download(center)}
       activeOpacity={0.85}
     >
-      <Text style={styles.offlineButtonText} numberOfLines={1}>
+      <Text style={[styles.offlineButtonText, !isDarkMode && styles.offlineButtonTextLight]} numberOfLines={1}>
         {center ? offlinePackStatusLabel(state, t) : t.waitingPositionFix}
       </Text>
       {isDownloading && (
-        <View style={styles.offlineProgressTrack}>
+        <View style={[styles.offlineProgressTrack, !isDarkMode && styles.offlineProgressTrackLight]}>
           <View
             style={[
               styles.offlineProgressFill,
+              !isDarkMode && styles.offlineProgressFillLight,
               { width: `${Math.max(4, Math.min(100, state.percentage))}%` },
             ]}
           />
@@ -388,7 +393,7 @@ function AppContent() {
   const { t, cardinalDirection, language } = useLanguage();
   const [showLanguageModal, setShowLanguageModal] = React.useState(false);
   const [isSidebarVisible, setIsSidebarVisible] = React.useState(false);
-  const [isDarkMode, setIsDarkMode] = React.useState(true);
+  const [isDarkMode, setIsDarkMode] = React.useState(false);
 
   const state = useDhruvaFusion();
   // isInertialOnly is derived in the hook rather than here — it has to
@@ -606,13 +611,32 @@ function AppContent() {
     }
   }
 
+  // Smooth camera tracking
+  // Uses the programmatic ref rather than JSX props to ensure rapid
+  // 10Hz GPS/Heading updates aren't dropped or stuttered by React prop diffing.
+  React.useEffect(() => {
+    if (!isFollowingUser || !displayLatLon) return;
+    cameraRef.current?.setStop({
+      center: [displayLatLon.lon, displayLatLon.lat],
+      zoom: DEFAULT_ZOOM,
+      bearing: headingDeg != null ? headingDeg : undefined,
+      pitch: 40,
+      duration: 150, // Small duration for smooth interpolation
+    });
+  }, [isFollowingUser, displayLatLon, headingDeg]);
+
   return (
     <View style={styles.container}>
       <MapLibreMap
+        key={isDarkMode ? 'dark' : 'light'}
         ref={mapRef}
         style={styles.map}
-        mapStyle={MAP_STYLE_URL}
-
+        mapStyle={isDarkMode ? MAP_STYLE_URL_DARK : MAP_STYLE_URL_LIGHT}
+        // `compass`, not `compassEnabled` — the latter isn't a prop on this
+        // version of @maplibre/maplibre-react-native's Map, and using it
+        // broke the typecheck and the Jest render outright. Also required:
+        // it defaults to false, so omitting it hides the compass entirely.
+        compass={true}
         compassPosition={{
           bottom: Math.round(insets.bottom + 420),
           left: 16,
@@ -643,17 +667,24 @@ function AppContent() {
             center: [78.9629, 20.5937],
             zoom: 4,
           }}
-          center={
-            isFollowingUser && displayLatLon
-              ? [displayLatLon.lon, displayLatLon.lat]
-              : undefined
-          }
-          zoom={isFollowingUser && displayLatLon ? DEFAULT_ZOOM : undefined}
-          pitch={60} // Tilted perspective camera
-          duration={0}
+          // Camera follow and rotation are now handled by the smooth setStop 
+          // programmatic effect above, rather than declarative props.
         />
-        
         {/* Dark map overrides removed to fix native MapLibre style crash */}
+        {/* Inject 2D grey buildings in dark mode over the OpenFreeMap style */}
+        {isDarkMode && (
+          <Layer
+            id="dhruva-2d-buildings-dark"
+            type="fill"
+            source="openmaptiles"
+            source-layer="building"
+            minzoom={13}
+            paint={{
+              'fill-color': '#334155',
+              'fill-opacity': 0.9,
+            }}
+          />
+        )}
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
             <Layer
@@ -823,11 +854,23 @@ function AppContent() {
           onExit={handleExitRoute}
           exitLabel={t.exitRoute || 'Exit'}
         />
+<<<<<<< Updated upstream
+=======
+      ) : (
+        <View style={[styles.bottomContainer, { bottom: insets.bottom + 16 }]}>
+          <View style={styles.bottomBarRow}>
+            <View style={styles.bottomBarButtonSlot}>
+              <OfflinePackButton fusedLatLon={fusedLatLon} gps={gps} t={t} isDarkMode={isDarkMode} />
+            </View>
+          </View>
+        </View>
+>>>>>>> Stashed changes
       )}
 
       <LanguageSelectorModal
         visible={showLanguageModal}
         onClose={() => setShowLanguageModal(false)}
+        isDarkMode={isDarkMode}
       />
 
       <Sidebar 
@@ -1556,6 +1599,19 @@ const styles = StyleSheet.create({
   },
   mapControlIconLight: {
     color: '#334155',
+  },
+  offlineButtonLight: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E2E8F0',
+  },
+  offlineButtonTextLight: {
+    color: '#000000',
+  },
+  offlineProgressTrackLight: {
+    backgroundColor: 'rgba(0, 0, 0, 0.1)',
+  },
+  offlineProgressFillLight: {
+    backgroundColor: '#34C759',
   },
 });
 

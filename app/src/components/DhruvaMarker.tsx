@@ -11,37 +11,6 @@ export const DhruvaMarker: React.FC<DhruvaMarkerProps> = ({
   headingDeg,
   mapBearing = 0,
 }) => {
-  const pulse = useRef(new Animated.Value(0)).current;
-
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 2000,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulse, {
-          toValue: 0,
-          duration: 0,
-          useNativeDriver: true,
-        }),
-      ])
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulse]);
-
-  const scale = pulse.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1, 2.5],
-  });
-
-  const opacity = pulse.interpolate({
-    inputRange: [0, 0.7, 1],
-    outputRange: [0.6, 0.1, 0],
-  });
-
   // Calculate rotation relative to map bearing
   const effectiveRotation =
     headingDeg !== null ? headingDeg - mapBearing : 0;
@@ -49,22 +18,12 @@ export const DhruvaMarker: React.FC<DhruvaMarkerProps> = ({
 
   return (
     <View style={styles.container}>
-      {/* Pulse effect */}
-      <Animated.View
-        style={[
-          styles.pulseRing,
-          { transform: [{ scale }], opacity },
-        ]}
-      />
-
-      {/* Center Marker */}
-      <View style={styles.markerCenter}>
-        {/* Directional Arrow inside center */}
-        {headingDeg !== null && (
-          <View style={[styles.arrowWrapper, { transform: [{ rotate: rotationStr }] }]}>
-            <View style={styles.arrow} />
-          </View>
-        )}
+      {/* Navigation Arrow */}
+      <View style={[styles.navArrowContainer, { transform: [{ rotate: rotationStr }] }]}>
+        {/* Base transparent ellipse (rotates with arrow) */}
+        <View style={styles.baseCircle} />
+        <View style={styles.navArrow} />
+        <View style={styles.navArrowInner} />
       </View>
     </View>
   );
@@ -77,20 +36,18 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  pulseRing: {
+  baseCircle: {
     position: 'absolute',
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    backgroundColor: COLORS.brandCyan,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.6)',
+    transform: [
+      { translateY: 2 },
+      { scaleY: 0.75 }
+    ],
   },
-  markerCenter: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: COLORS.backgroundPrimary,
-    borderWidth: 2,
-    borderColor: COLORS.brandCyan,
+  navArrowContainer: {
     justifyContent: 'center',
     alignItems: 'center',
     // Glow effect
@@ -100,24 +57,30 @@ const styles = StyleSheet.create({
     shadowRadius: 10,
     elevation: 8,
   },
-  arrowWrapper: {
-    position: 'absolute',
-    width: 20,
-    height: 20,
-    justifyContent: 'flex-start',
-    alignItems: 'center',
-  },
-  arrow: {
+  navArrow: {
     width: 0,
     height: 0,
     backgroundColor: 'transparent',
     borderStyle: 'solid',
-    borderLeftWidth: 4,
-    borderRightWidth: 4,
-    borderBottomWidth: 6,
+    borderLeftWidth: 12,
+    borderRightWidth: 12,
+    borderBottomWidth: 24,
     borderLeftColor: 'transparent',
     borderRightColor: 'transparent',
-    borderBottomColor: COLORS.textPrimary,
-    marginTop: -2,
+    borderBottomColor: '#4285F4',
+  },
+  navArrowInner: {
+    position: 'absolute',
+    width: 0,
+    height: 0,
+    backgroundColor: 'transparent',
+    borderStyle: 'solid',
+    borderLeftWidth: 2,
+    borderRightWidth: 2,
+    borderBottomWidth: 14,
+    borderLeftColor: 'transparent',
+    borderRightColor: 'transparent',
+    borderBottomColor: 'white',
+    bottom: 2,
   },
 });

@@ -36,22 +36,12 @@ import { OfflineManager } from '@maplibre/maplibre-react-native';
 import type { LngLatBounds } from '@maplibre/maplibre-react-native';
 import { localXYToLatLon, LatLon } from '../useDhruvaFusion';
 
-const DEMO_AREA_PACK_ID = 'dhruva-demo-area';
+const DEMO_AREA_PACK_ID_LIGHT = 'dhruva-demo-area-light';
+const DEMO_AREA_PACK_ID_DARK = 'dhruva-demo-area-dark';
 
-/** A generous default: the demo route isn't finalized yet (see
- * PROTOTYPE_PLAN.md), so this errs toward covering more ground than a
- * single short walk needs rather than risking a hole in coverage on the
- * day. 1.5km radius easily covers a walk/drive around one block or route
- * segment; re-run the download if the actual route ends up bigger. */
-const DEFAULT_RADIUS_M = 1500;
-const DEFAULT_MIN_ZOOM = 12;
-const DEFAULT_MAX_ZOOM = 17; // matches App.tsx's DEFAULT_ZOOM for the live camera — no point caching zoom levels never displayed
-
-function computeBoundsAroundPoint(center: LatLon, radiusMetres: number): LngLatBounds {
-  const ne = localXYToLatLon(radiusMetres, radiusMetres, center.lat, center.lon);
-  const sw = localXYToLatLon(-radiusMetres, -radiusMetres, center.lat, center.lon);
-  return [sw.lon, sw.lat, ne.lon, ne.lat];
-}
+const DEFAULT_RADIUS_M = 10000; // 10 km
+const DEFAULT_MIN_ZOOM = 10;
+const DEFAULT_MAX_ZOOM = 16;
 
 export type OfflinePackUiState =
   | { phase: 'idle' }
@@ -59,77 +49,112 @@ export type OfflinePackUiState =
   | { phase: 'complete'; tileCount: number }
   | { phase: 'error'; message: string };
 
-export function useOfflineMapPack(mapStyleUrl: string) {
+function computeBoundsAroundPoint(center: LatLon, radiusMetres: number): LngLatBounds {
+  const latDelta = radiusMetres / 111320;
+  const lonDelta = radiusMetres / (111320 * Math.cos(center.lat * Math.PI / 180));
+  return [
+    center.lon - lonDelta, // west
+    center.lat - latDelta, // south
+    center.lon + lonDelta, // east
+    center.lat + latDelta, // north
+  ];
+}
+
+export function useOfflineMapPack(lightStyleUrl: string, darkStyleUrl: string) {
   const [state, setState] = useState<OfflinePackUiState>({ phase: 'idle' });
   const downloadingRef = useRef(false);
-  // OfflineManager identifies packs by an auto-generated UUID it returns
-  // from createPack() — NOT by whatever's put in `metadata`. An earlier
-  // version of this hook called deletePack(DEMO_AREA_PACK_ID) using the
-  // metadata string directly, which never matched any real pack id, so the
-  // delete silently no-op'd (caught by an empty catch) and every
-  // re-download left the previous pack's tiles orphaned on disk instead of
-  // replacing them. This ref holds the *real* id so cleanup actually works.
-  const realPackIdRef = useRef<string | null>(null);
 
   const download = useCallback(
     async (center: LatLon, radiusMetres = DEFAULT_RADIUS_M) => {
       if (downloadingRef.current) {
-        return; // one download at a time — avoid double-triggering from an eager tap
+        return;
       }
       downloadingRef.current = true;
       setState({ phase: 'downloading', percentage: 0, tileCount: 0 });
 
       try {
-        // Recover the real id of a previous pack from this hook instance,
-        // or (covers the app-restarted case, since this ref doesn't
-        // survive a reload but the pack on disk does) look one up by our
-        // own metadata tag among all persisted packs.
-        let existingId = realPackIdRef.current;
-        if (existingId == null) {
-          const packs = await OfflineManager.getPacks();
-          const match = packs.find(p => p.metadata?.id === DEMO_AREA_PACK_ID);
-          existingId = match?.id ?? null;
+        const packs = await OfflineManager.getPacks();
+        const existingLight = packs.find(p => p.metadata?.id === DEMO_AREA_PACK_ID_LIGHT);
+        const existingDark = packs.find(p => p.metadata?.id === DEMO_AREA_PACK_ID_DARK);
+
+        if (existingLight?.id) {
+          try { await OfflineManager.deletePack(existingLight.id); } catch {}
         }
-        if (existingId != null) {
-          try {
-            await OfflineManager.deletePack(existingId);
-          } catch {
-            // already gone or never existed — nothing to clean up, proceed
-          }
+        if (existingDark?.id) {
+          try { await OfflineManager.deletePack(existingDark.id); } catch {}
         }
 
-        const pack = await OfflineManager.createPack(
-          {
-            mapStyle: mapStyleUrl,
-            bounds: computeBoundsAroundPoint(center, radiusMetres),
-            minZoom: DEFAULT_MIN_ZOOM,
-            maxZoom: DEFAULT_MAX_ZOOM,
-            metadata: { id: DEMO_AREA_PACK_ID, createdAt: Date.now() },
-          },
-          (_pack, status) => {
-            if (status.state === 'complete') {
-              setState({ phase: 'complete', tileCount: status.completedTileCount });
-              downloadingRef.current = false;
-            } else {
-              setState({
-                phase: 'downloading',
-                percentage: status.percentage,
-                tileCount: status.completedTileCount,
-              });
-            }
-          },
-          (_pack, error) => {
-            setState({ phase: 'error', message: error.message });
-            downloadingRef.current = false;
-          },
-        );
-        realPackIdRef.current = pack.id;
+        const bounds = computeBoundsAroundPoint(center, radiusMetres);
+
+        let lightCompleted = false;
+        let darkCompleted = false;
+        let lightProgress = 0;
+        let darkProgress = 0;
+        let lightTiles = 0;
+        let darkTiles = 0;
+
+        const updateProgress = () => {
+          if (!lightCompleted || !darkCompleted) {
+            setState({
+              phase: 'downloading',
+              percentage: (lightProgress + darkProgress) / 2,
+              tileCount: lightTiles + darkTiles,
+            });
+          }
+        };
+
+        const createPackPromise = (url: string, id: string, isLight: boolean) => {
+          return new Promise<void>((resolve, reject) => {
+            OfflineManager.createPack(
+              {
+                mapStyle: url,
+                bounds,
+                minZoom: DEFAULT_MIN_ZOOM,
+                maxZoom: DEFAULT_MAX_ZOOM,
+                metadata: { id, createdAt: Date.now() },
+              },
+              (_pack, status) => {
+                if (isLight) {
+                  lightProgress = status.percentage;
+                  lightTiles = status.completedTileCount;
+                } else {
+                  darkProgress = status.percentage;
+                  darkTiles = status.completedTileCount;
+                }
+                updateProgress();
+
+                if (status.state === 'complete') {
+                  if (isLight) lightCompleted = true;
+                  else darkCompleted = true;
+
+                  if (lightCompleted && darkCompleted) {
+                    setState({ phase: 'complete', tileCount: lightTiles + darkTiles });
+                    downloadingRef.current = false;
+                    setTimeout(() => {
+                      setState({ phase: 'idle' });
+                    }, 3000);
+                  }
+                  resolve();
+                }
+              },
+              (_pack, error) => {
+                reject(error);
+              },
+            ).catch(reject);
+          });
+        };
+
+        await Promise.all([
+          createPackPromise(lightStyleUrl, DEMO_AREA_PACK_ID_LIGHT, true),
+          createPackPromise(darkStyleUrl, DEMO_AREA_PACK_ID_DARK, false)
+        ]);
+
       } catch (err) {
         setState({ phase: 'error', message: (err as Error).message });
         downloadingRef.current = false;
       }
     },
-    [mapStyleUrl],
+    [lightStyleUrl, darkStyleUrl],
   );
 
   return { state, download };

@@ -134,9 +134,9 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
         onRequestClose={() => setIsOpen(false)}
       >
         <View style={styles.modalOverlay}>
-          <View style={styles.modalCard}>
+          <View style={[styles.modalCard, !isDarkMode && styles.modalCardLight]}>
             {/* Modal Search Input Header */}
-            <View style={styles.modalInputRow}>
+            <View style={[styles.modalInputRow, !isDarkMode && styles.modalInputRowLight]}>
               <TouchableOpacity
                 onPress={() => {
                   Keyboard.dismiss();
@@ -144,13 +144,13 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
                 }}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               >
-                <Text style={styles.backArrow}>←</Text>
+                <Text style={[styles.backArrow, !isDarkMode && styles.backArrowLight]}>←</Text>
               </TouchableOpacity>
 
               <TextInput
-                style={styles.modalTextInput}
+                style={[styles.modalTextInput, !isDarkMode && styles.modalTextInputLight]}
                 placeholder={t.searchDestination || 'Search destination…'}
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={!isDarkMode ? "#64748B" : "#94A3B8"}
                 value={query}
                 onChangeText={setQuery}
                 autoFocus
@@ -162,7 +162,7 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
                   onPress={() => setQuery('')}
                   hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                 >
-                  <Text style={styles.clearIcon}>✕</Text>
+                  <Text style={[styles.clearIcon, !isDarkMode && styles.clearIconLight]}>✕</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -174,23 +174,23 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
               keyboardShouldPersistTaps="handled"
               ListHeaderComponent={
                 query.trim().length === 0 && results.length > 0 ? (
-                  <Text style={styles.resultsSectionHeader}>{t.nearbyPlaces || 'Nearby Places'}</Text>
+                  <Text style={[styles.resultsSectionHeader, !isDarkMode && styles.resultsSectionHeaderLight]}>{t.nearbyPlaces || 'Nearby Places'}</Text>
                 ) : undefined
               }
               renderItem={({ item }) => (
                 <TouchableOpacity
-                  style={styles.resultItem}
+                  style={[styles.resultItem, !isDarkMode && styles.resultItemLight]}
                   onPress={() => handleSelect(item)}
                   activeOpacity={0.7}
                 >
-                  <View style={styles.pinCircle}>
+                  <View style={[styles.pinCircle, !isDarkMode && styles.pinCircleLight]}>
                     <Text style={styles.pinIcon}>📍</Text>
                   </View>
                   <View style={styles.resultTextCol}>
-                    <Text style={styles.resultName} numberOfLines={1}>
+                    <Text style={[styles.resultName, !isDarkMode && styles.resultNameLight]} numberOfLines={1}>
                       {item.name}
                     </Text>
-                    <Text style={styles.resultAddress} numberOfLines={1}>
+                    <Text style={[styles.resultAddress, !isDarkMode && styles.resultAddressLight]} numberOfLines={1}>
                       {item.address}
                     </Text>
                   </View>
@@ -198,7 +198,7 @@ export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
               )}
               ListEmptyComponent={
                 <View style={styles.emptyBox}>
-                  <Text style={styles.emptyText}>
+                  <Text style={[styles.emptyText, !isDarkMode && styles.emptyTextLight]}>
                     {loading
                       ? (t.searching || 'Searching…')
                       : (t.noDestinationsFound || 'No destinations found')}
@@ -356,5 +356,39 @@ const styles = StyleSheet.create({
   },
   placeholderTextLight: {
     color: '#475569',
+  },
+  modalCardLight: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#E2E8F0',
+  },
+  modalInputRowLight: {
+    borderBottomColor: '#E2E8F0',
+  },
+  backArrowLight: {
+    color: '#0F172A',
+  },
+  modalTextInputLight: {
+    color: '#0F172A',
+  },
+  clearIconLight: {
+    color: '#64748B',
+  },
+  resultItemLight: {
+    borderBottomColor: '#F1F5F9',
+  },
+  pinCircleLight: {
+    backgroundColor: '#EFF6FF',
+  },
+  resultNameLight: {
+    color: '#0F172A',
+  },
+  resultAddressLight: {
+    color: '#64748B',
+  },
+  resultsSectionHeaderLight: {
+    color: '#2563EB',
+  },
+  emptyTextLight: {
+    color: '#64748B',
   },
 });
