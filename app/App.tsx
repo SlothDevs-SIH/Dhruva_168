@@ -845,7 +845,7 @@ function AppContent() {
         </TouchableOpacity>
       </View>
 
-      {activeRoute && (
+      {activeRoute ? (
         <BottomSheet
           destinationName={activeRoute.destination.name}
           etaStr={`${activeRoute.durationMin} min`}
@@ -854,8 +854,6 @@ function AppContent() {
           onExit={handleExitRoute}
           exitLabel={t.exitRoute || 'Exit'}
         />
-<<<<<<< Updated upstream
-=======
       ) : (
         <View style={[styles.bottomContainer, { bottom: insets.bottom + 16 }]}>
           <View style={styles.bottomBarRow}>
@@ -864,7 +862,6 @@ function AppContent() {
             </View>
           </View>
         </View>
->>>>>>> Stashed changes
       )}
 
       <LanguageSelectorModal
