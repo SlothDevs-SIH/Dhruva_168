@@ -269,34 +269,22 @@ export async function searchDestinations(query: string, userLat?: number, userLo
   return [];
 }
 
-function mockTrafficGeoJSON(coordinates: [number, number][]) {
-  const features = [];
-  let currentCongestion = 'fast';
-  let segmentCoords = [coordinates[0]];
-
-  for (let i = 1; i < coordinates.length; i++) {
-    segmentCoords.push(coordinates[i]);
-    
-    // Change traffic condition randomly to simulate real traffic patches
-    if (i % (Math.floor(Math.random() * 5) + 5) === 0 || i === coordinates.length - 1) {
-      features.push({
-        type: 'Feature',
-        properties: { congestion: currentCongestion },
-        geometry: { type: 'LineString', coordinates: [...segmentCoords] }
-      });
-      
-      const rand = Math.random();
-      if (rand > 0.85) currentCongestion = 'heavy';
-      else if (rand > 0.65) currentCongestion = 'moderate';
-      else currentCongestion = 'fast';
-
-      segmentCoords = [coordinates[i]]; // overlap point to prevent gaps
-    }
-  }
-
+// Route rendering supports a per-segment 'congestion' property (see the
+// route layers in App.tsx) for a future real traffic-data source. We don't
+// have one — OSRM's public demo server and offline routing carry no traffic
+// signal — so this deliberately returns the whole route as a single 'fast'
+// segment rather than fabricating heavy/moderate patches, which would show
+// the driver traffic conditions that were never actually measured.
+function routeGeoJSON(coordinates: [number, number][]) {
   return {
     type: 'FeatureCollection',
-    features,
+    features: [
+      {
+        type: 'Feature',
+        properties: { congestion: 'fast' },
+        geometry: { type: 'LineString', coordinates },
+      },
+    ],
   };
 }
 
@@ -322,7 +310,7 @@ export async function fetchRoute(
           distanceKm: Math.round((route.distance / 1000) * 10) / 10,
           durationMin: Math.max(1, Math.round(route.duration / 60)),
           coordinates,
-          geoJson: mockTrafficGeoJSON(coordinates),
+          geoJson: routeGeoJSON(coordinates),
         };
       }
     }
@@ -356,7 +344,7 @@ export async function fetchRoute(
     distanceKm: distKm,
     durationMin: Math.max(1, Math.round((distKm / 35) * 60)), // estimated at 35 km/h avg city speed
     coordinates,
-    geoJson: mockTrafficGeoJSON(coordinates),
+    geoJson: routeGeoJSON(coordinates),
   };
 }
 
@@ -466,6 +454,57 @@ export function snapToRoute(
   }
   const snapped = toLatLon(result.bestX, result.bestY, origin.lat, origin.lon);
   return { ...snapped, segmentIndex: result.bestIndex };
+}
+
+/**
+ * Compass bearing (degrees, 0=North clockwise) of the route segment
+ * nearest `point` — "heading inherited from the road," the Tier 3
+ * gyro-less fallback design in DHRUVA_MASTER.md §10: on a device with no
+ * gyroscope, OrientationFilter can't integrate yaw, so during a GNSS
+ * blackout with an active route selected, this substitutes the road's own
+ * direction of travel for the missing gyro-derived heading. Reuses the
+ * same windowed nearest-segment search as snapToRoute (same hintIndex
+ * stability reasoning) rather than duplicating it.
+ *
+ * Returns null under the same conditions snapToRoute does (too far from
+ * every segment) — the caller has no honest heading to fall back to in
+ * that case either.
+ */
+export function routeHeadingNear(
+  point: { lat: number; lon: number },
+  routeCoordinates: readonly [number, number][], // [lon, lat][]
+  maxSnapDistanceM = 35,
+  hintIndex?: number,
+): { headingDeg: number; segmentIndex: number } | null {
+  if (routeCoordinates.length < 2) {
+    return null;
+  }
+  const origin = point;
+  const p = toLocalXY(point.lat, point.lon, origin.lat, origin.lon);
+  const lastSegmentIndex = routeCoordinates.length - 2;
+
+  let result;
+  if (hintIndex != null) {
+    const lo = Math.max(0, hintIndex - SNAP_SEARCH_WINDOW);
+    const hi = Math.min(lastSegmentIndex, hintIndex + SNAP_SEARCH_WINDOW);
+    result = nearestPointOnSegments(p, routeCoordinates, origin, lo, hi);
+  }
+  if (!result || Math.sqrt(result.bestDistSq) > maxSnapDistanceM) {
+    result = nearestPointOnSegments(p, routeCoordinates, origin, 0, lastSegmentIndex);
+  }
+  if (Math.sqrt(result.bestDistSq) > maxSnapDistanceM) {
+    return null;
+  }
+
+  const [lon1, lat1] = routeCoordinates[result.bestIndex];
+  const [lon2, lat2] = routeCoordinates[result.bestIndex + 1];
+  const a = toLocalXY(lat1, lon1, origin.lat, origin.lon);
+  const b = toLocalXY(lat2, lon2, origin.lat, origin.lon);
+  // Compass bearing: atan2(east component, north component), not the
+  // math-angle atan2(y, x) convention — matches this file's/App.tsx's
+  // other heading math (0deg = North, clockwise).
+  const headingDeg = (Math.atan2(b.x - a.x, b.y - a.y) * 180) / Math.PI;
+  return { headingDeg: (headingDeg + 360) % 360, segmentIndex: result.bestIndex };
 }
 
 /**

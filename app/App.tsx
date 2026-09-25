@@ -62,6 +62,7 @@ import {
   Map as MapLibreMap,
   Camera as MapLibreCamera,
   GeoJSONSource,
+  RasterSource,
   Layer,
   Marker,
 } from '@maplibre/maplibre-react-native';
@@ -73,6 +74,8 @@ import {
   LatLon,
 } from './src/useDhruvaFusion';
 import { useOfflineMapPack, OfflinePackUiState } from './src/offline/offlinePack';
+import { useNetworkStatus } from './src/network/useNetworkStatus';
+import { TOMTOM_API_KEY } from './src/config/apiKeys';
 import { LanguageProvider, useLanguage } from './src/i18n/LanguageContext';
 import { LanguageSelectorModal } from './src/i18n/LanguageSelectorModal';
 import type { TranslationStrings } from './src/i18n/translations';
@@ -82,7 +85,7 @@ import { GlassPanel } from './src/components/GlassPanel';
 import { BottomSheet } from './src/components/BottomSheet';
 import { Sidebar } from './src/components/Sidebar';
 import { DhruvaMarker } from './src/components/DhruvaMarker';
-import { GoogleMapsSearchBar } from './src/navigation/SearchBar';
+import { FloatingSearchBar } from './src/navigation/SearchBar';
 import { fetchRoute, snapToNearestRoad, snapToRoute } from './src/navigation/routing';
 import type { Destination, RouteData } from './src/navigation/routing';
 
@@ -395,6 +398,17 @@ function AppContent() {
   const [isSidebarVisible, setIsSidebarVisible] = React.useState(false);
   const [isDarkMode, setIsDarkMode] = React.useState(false);
 
+  const isOnline = useNetworkStatus();
+  const [mapViewMode, setMapViewMode] = React.useState<'default'|'satellite'|'terrain'>('default');
+  const [showTraffic, setShowTraffic] = React.useState(false);
+  
+  React.useEffect(() => {
+    if (!isOnline) {
+      setMapViewMode('default');
+      setShowTraffic(false);
+    }
+  }, [isOnline]);
+
   const state = useDhruvaFusion();
   // isInertialOnly is derived in the hook rather than here — it has to
   // cover both "a fix went stale" and "no fix ever arrived because
@@ -482,7 +496,7 @@ function AppContent() {
           zoom: 16,
           duration: 800,
         });
-      } catch {}
+      } catch { }
     }
   };
 
@@ -667,8 +681,8 @@ function AppContent() {
             center: [78.9629, 20.5937],
             zoom: 4,
           }}
-          // Camera follow and rotation are now handled by the smooth setStop 
-          // programmatic effect above, rather than declarative props.
+        // Camera follow and rotation are now handled by the smooth setStop 
+        // programmatic effect above, rather than declarative props.
         />
         {/* Dark map overrides removed to fix native MapLibre style crash */}
         {/* Inject 2D grey buildings in dark mode over the OpenFreeMap style */}
@@ -685,6 +699,24 @@ function AppContent() {
             }}
           />
         )}
+
+        {/* Online-only imagery overlays */}
+        {isOnline && mapViewMode === 'satellite' && (
+          <RasterSource id="dhruvaSatelliteSource" tiles={['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}']} tileSize={256}>
+            <Layer id="dhruvaSatelliteLayer" type="raster" source="dhruvaSatelliteSource" />
+          </RasterSource>
+        )}
+        {isOnline && mapViewMode === 'terrain' && (
+          <RasterSource id="dhruvaTerrainSource" tiles={['https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}']} tileSize={256}>
+            <Layer id="dhruvaTerrainLayer" type="raster" source="dhruvaTerrainSource" />
+          </RasterSource>
+        )}
+        {isOnline && showTraffic && TOMTOM_API_KEY.length > 0 && (
+          <RasterSource id="dhruvaTrafficSource" tiles={[`https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.png?key=${TOMTOM_API_KEY}`]} tileSize={256}>
+            <Layer id="dhruvaTrafficLayer" type="raster" source="dhruvaTrafficSource" paint={{ 'raster-opacity': 0.75 }} />
+          </RasterSource>
+        )}
+
         {confidenceCircle && (
           <GeoJSONSource id="dhruvaConfidenceSource" data={confidenceCircle}>
             <Layer
@@ -708,7 +740,7 @@ function AppContent() {
             />
           </GeoJSONSource>
         )}
-        
+
         {/* Active Navigation Route (Cyan style) */}
         {activeRoute && (
           <GeoJSONSource id="dhruvaRouteSource" data={activeRoute.geoJson}>
@@ -772,10 +804,10 @@ function AppContent() {
 
       {/* Top Floating Status Bar & Navigation Header */}
       <View style={[styles.topCardContainer, { top: insets.top + 8 }]} pointerEvents="box-none">
-        
+
         {/* Top Header Row */}
         <View style={styles.headerRow}>
-          <TouchableOpacity 
+          <TouchableOpacity
             style={[styles.hamburgerBtn, !isDarkMode && styles.hamburgerBtnLight]}
             onPress={() => setIsSidebarVisible(true)}
           >
@@ -783,8 +815,8 @@ function AppContent() {
           </TouchableOpacity>
 
           <View style={{ flex: 1, paddingHorizontal: 12 }}>
-            <GoogleMapsSearchBar 
-              isGpsOff={!fusedLatLon} 
+            <FloatingSearchBar
+              isGpsOff={!fusedLatLon}
               onSelectDestination={handleSelectDestination}
               userLat={fusedLatLon?.lat}
               userLon={fusedLatLon?.lon}
@@ -793,9 +825,17 @@ function AppContent() {
             />
           </View>
 
-          <View style={[styles.offlineStatusPill, !isDarkMode && styles.offlineStatusPillLight]}>
-            <Text style={styles.offlineStatusIcon}>📡</Text>
-            <Text style={[styles.offlineStatusText, !isDarkMode && styles.offlineStatusTextLight]}>Offline Mode</Text>
+          <View style={[
+            styles.offlineStatusPill,
+            !isDarkMode && styles.offlineStatusPillLight,
+            !isOnline && { borderColor: 'rgba(251, 191, 36, 0.4)', backgroundColor: 'rgba(251, 191, 36, 0.08)' },
+          ]}>
+            <Text style={styles.offlineStatusIcon}>{isOnline ? '🌐' : '📡'}</Text>
+            <Text style={[
+              styles.offlineStatusText,
+              !isDarkMode && styles.offlineStatusTextLight,
+              !isOnline && { color: '#FBBF24' },
+            ]}>{isOnline ? 'Online' : 'Offline Mode'}</Text>
           </View>
         </View>
 
@@ -841,7 +881,7 @@ function AppContent() {
           style={[styles.mapControlBtn, !isDarkMode && styles.mapControlBtnLight, isFollowingUser && styles.mapControlActive]}
           onPress={handleRecenter}
         >
-           <Text style={[styles.mapControlIcon, !isDarkMode && styles.mapControlIconLight, isFollowingUser && styles.mapControlIconActive]}>⌖</Text>
+          <Text style={[styles.mapControlIcon, !isDarkMode && styles.mapControlIconLight, isFollowingUser && styles.mapControlIconActive]}>⌖</Text>
         </TouchableOpacity>
       </View>
 
@@ -870,7 +910,7 @@ function AppContent() {
         isDarkMode={isDarkMode}
       />
 
-      <Sidebar 
+      <Sidebar
         isVisible={isSidebarVisible}
         onClose={() => setIsSidebarVisible(false)}
         isDarkMode={isDarkMode}
@@ -881,6 +921,12 @@ function AppContent() {
         }}
         currentLangCode={language}
         t={t}
+        isOnline={isOnline}
+        mapViewMode={mapViewMode as 'default'|'satellite'|'terrain'}
+        onSetMapViewMode={setMapViewMode}
+        showTraffic={showTraffic}
+        onToggleTraffic={() => setShowTraffic(v => !v)}
+        trafficAvailable={TOMTOM_API_KEY.length > 0}
       />
     </View>
   );
@@ -1340,7 +1386,7 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: 10,
   },
-  
+
   offlineButton: {
     backgroundColor: 'rgba(17, 24, 39, 0.85)',
     borderWidth: 1,

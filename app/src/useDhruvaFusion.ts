@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import type { RefObject } from 'react';
 import {
   accelerometer,
   gyroscope,
@@ -22,6 +23,7 @@ import {
 import { PermissionsAndroid, Platform } from 'react-native';
 import Geolocation from '@react-native-community/geolocation';
 import type { GeolocationResponse } from '@react-native-community/geolocation';
+import { routeHeadingNear } from './navigation/routing';
 
 // Configure Google Play Services fused location provider on Android
 // for rock-solid, jitter-free GPS fixes (matches Google Maps behavior).
@@ -199,9 +201,18 @@ export type DhruvaFusionState = {
    * any other fix, just as a (likely large) disagreement to correct
    * toward, the same as scenarios 3/4 in fusion/selfTest.ts. */
   setManualOrigin: (lat: number, lon: number) => void;
+  /** Tier 3 gyro-less fallback (DHRUVA_MASTER.md §10) — null while still
+   * determining (a few seconds after mount), then settles to true/false
+   * for the rest of the session (hardware doesn't change at runtime).
+   * false means OrientationFilter can't integrate yaw at all; heading
+   * during a GNSS blackout falls back to the active route's own bearing
+   * (see routeHeadingNear in routing.ts) when a route is selected, and
+   * simply holds its last known value — honestly, not hallucinated —
+   * when there's no route to anchor to. */
+  hasGyroscope: boolean | null;
 };
 
-export function useDhruvaFusion(): DhruvaFusionState {
+export function useDhruvaFusion(activeRoutePolylineRef?: RefObject<readonly [number, number][] | null>): DhruvaFusionState {
   const [accel, setAccel] = useState<Vector3 | null>(null);
   const [gyro, setGyro] = useState<Vector3 | null>(null);
   const [mag, setMag] = useState<Vector3 | null>(null);
@@ -223,11 +234,33 @@ export function useDhruvaFusion(): DhruvaFusionState {
   const [modelVelocityKmh, setModelVelocityKmh] = useState<number | null>(null);
   const [fusedLatLon, setFusedLatLon] = useState<LatLon | null>(null);
   const [gpsNeverFixedTimeout, setGpsNeverFixedTimeout] = useState(false);
+  const [hasGyroscope, setHasGyroscope] = useState<boolean | null>(null);
+  // The main tick effect below has an empty dependency array (runs once,
+  // sets up one long-lived setInterval closure) — reading the `hasGyroscope`
+  // state variable from inside it would see whatever value existed at
+  // mount time forever, never the updated one, the same stale-closure
+  // problem hasSeenRealGpsSpeedRef elsewhere in this file already works
+  // around. This ref is what the tick loop actually reads; the state
+  // above exists only to trigger re-renders for consumers (the UI badge).
+  const hasGyroscopeRef = useRef<boolean | null>(null);
+  const gyroEverSeenRef = useRef(false);
+  // The nearest-segment search anchors to the last match for stability
+  // (see routeHeadingNear's own doc comment) — kept separate from
+  // App.tsx's own route-snap hint since they can legitimately disagree
+  // for a tick or two (this one only runs while gyro-less + dead-reckoning).
+  const routeHeadingSegmentHintRef = useRef<number | undefined>(undefined);
 
   // Latest raw readings, kept in refs (not state) so the 10Hz fusion tick
   // always reads the freshest value without re-subscribing every render.
   const latestAccel = useRef<Vector3 | null>(null);
-  const latestGyro = useRef<Vector3 | null>(null);
+  // Defaults to zero rotation, NOT null — a genuine bug caught while
+  // building the Tier 3 gyro-less fallback below: gating the whole tick
+  // loop on "a gyro reading has arrived" (as this used to) means the loop
+  // never runs at all on a device with no gyroscope, since no reading
+  // ever arrives to satisfy it. A zero vector is exactly the right
+  // "no rotation info this tick" input for Madgwick either way — it's not
+  // a workaround, it's the mathematically correct default.
+  const latestGyro = useRef<Vector3>({ x: 0, y: 0, z: 0 });
   const latestMag = useRef<Vector3 | null>(null);
   const latestGrav = useRef<Vector3 | null>(null);
   const latestGpsHeadingDeg = useRef<number | null>(null);
@@ -324,14 +357,38 @@ export function useDhruvaFusion(): DhruvaFusionState {
       }
       maybeLog('accel', v);
     });
-    const gyroSub = gyroscope.subscribe(v => {
-      latestGyro.current = v;
-      if (Date.now() - lastGyroUiRef.current > SENSOR_UI_THROTTLE_MS) {
-        setGyro(v);
-        lastGyroUiRef.current = Date.now();
-      }
-      maybeLog('gyro', v);
+    // Gyro-availability detection (Tier 3 fallback, DHRUVA_MASTER.md §10):
+    // budget Android phones commonly ship with no gyroscope at all. RxJS's
+    // error channel catches the case where the native side rejects the
+    // subscription outright; the timeout below (after this effect) catches
+    // devices that instead just silently never emit a single reading.
+    const gyroSub = gyroscope.subscribe({
+      next: v => {
+        latestGyro.current = v;
+        if (!gyroEverSeenRef.current) {
+          gyroEverSeenRef.current = true;
+          hasGyroscopeRef.current = true;
+          setHasGyroscope(true);
+        }
+        if (Date.now() - lastGyroUiRef.current > SENSOR_UI_THROTTLE_MS) {
+          setGyro(v);
+          lastGyroUiRef.current = Date.now();
+        }
+        maybeLog('gyro', v);
+      },
+      error: err => {
+        console.log('[sensor] gyroscope unavailable:', (err as Error)?.message ?? err);
+        hasGyroscopeRef.current = false;
+        setHasGyroscope(false);
+      },
     });
+    const gyroAvailabilityTimeoutId = setTimeout(() => {
+      if (!gyroEverSeenRef.current) {
+        console.log('[sensor] no gyroscope reading arrived within 3s — treating as absent');
+        hasGyroscopeRef.current = false;
+        setHasGyroscope(false);
+      }
+    }, 3000);
     const magSub = magnetometer.subscribe(v => {
       latestMag.current = v;
       if (Date.now() - lastMagUiRef.current > SENSOR_UI_THROTTLE_MS) {
@@ -382,7 +439,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
       const dt = Math.min(rawDt, 0.5);
       lastTickMsRef.current = now;
 
-      if (!latestAccel.current || !latestGyro.current) {
+      if (!latestAccel.current) {
         return; // no sensor data yet
       }
 
@@ -452,8 +509,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
       // When GPS is OFF (Dead Reckoning): fusedHeadingDegRef continues to integrate gyro Z smoothly!
       // This ensures dead reckoning maintains the road heading rather than swinging wildly to magnetic interference!
 
-      const currentHeadingDeg = fusedHeadingDegRef.current;
-      const headingRad = (currentHeadingDeg * Math.PI) / 180;
+      let currentHeadingDeg = fusedHeadingDegRef.current;
       setHeadingDeg(currentHeadingDeg);
 
       // If coordinate origin has not been established yet (waiting for first GPS fix),
@@ -463,6 +519,33 @@ export function useDhruvaFusion(): DhruvaFusionState {
         setUncertaintyM(5.0);
         return;
       }
+
+      // Tier 3 gyro-less fallback (DHRUVA_MASTER.md §10): with no
+      // gyroscope, fusedHeadingDegRef above never actually integrated yaw
+      // (gyroYawDeltaDeg is always 0 from an all-zero reading) — it's been
+      // silently frozen at whatever GPS course-over-ground last set it to.
+      // During a GNSS blackout with an active route selected, substitute
+      // the road's own bearing at the current position instead of dead-
+      // reckoning on a stale heading. With no route to anchor to, there's
+      // no honest heading source left — hold the frozen value rather than
+      // hallucinate one.
+      if (hasGyroscopeRef.current === false && !gnssIsLive && activeRoutePolylineRef?.current) {
+        const priorState = fusionFilterRef.current!.getState();
+        const priorLatLon = localXYToLatLon(priorState.x, priorState.y, originRef.current.lat, originRef.current.lon);
+        const routeHeading = routeHeadingNear(
+          priorLatLon,
+          activeRoutePolylineRef.current,
+          35,
+          routeHeadingSegmentHintRef.current,
+        );
+        if (routeHeading) {
+          routeHeadingSegmentHintRef.current = routeHeading.segmentIndex;
+          currentHeadingDeg = routeHeading.headingDeg;
+          fusedHeadingDegRef.current = routeHeading.headingDeg;
+          setHeadingDeg(currentHeadingDeg);
+        }
+      }
+      const headingRad = (currentHeadingDeg * Math.PI) / 180;
 
       // Velocity Observation:
       // When GPS is LIVE: GPS Doppler and displacement speed is the ground truth!
@@ -477,18 +560,30 @@ export function useDhruvaFusion(): DhruvaFusionState {
         });
       }
 
-      // Apply a stationary zero-velocity update before prediction. If this
-      // happens after predict(), one stale nonzero velocity can still move
-      // the position for a tick when the phone is only being rotated.
+      // Apply a stationary zero-velocity update before prediction, using the
+      // same stationarity determination the branches below already use for
+      // their own measurement update. Doing this before predict() (not
+      // after) means predict() itself propagates an already-corrected
+      // ~zero velocity, so a stale nonzero velocity can't move the position
+      // for one tick when the phone is only being rotated in place.
+      //
+      // The branches below reuse isStationaryNow rather than recomputing
+      // their own stationary check and skip their own updateVelocityObservation
+      // call whenever it's true — applying the identical zero-velocity
+      // measurement a second time in the same tick would double-count the
+      // same observation and over-shrink the filter's covariance, the same
+      // failure class as the 2026-09-07 covariance-collapse crash (see
+      // unscentedKalmanFilter.ts's predict() comment and selfTest.ts
+      // scenario 4).
       const modelIndicatesStationary = model ? model.isLikelyStationary() : true;
       const currentSpeedMsForZupt = latestGpsSpeedMs.current ?? 0;
       const gpsSpeedIsTrustworthyForZupt = hasSeenRealGpsSpeedRef.current;
-      const stationaryBeforePredict = gnssIsLive
+      const isStationaryNow = gnssIsLive
         ? gpsSpeedIsTrustworthyForZupt
           ? currentSpeedMsForZupt < 0.25
           : modelIndicatesStationary
         : modelIndicatesStationary;
-      if (stationaryBeforePredict) {
+      if (isStationaryNow) {
         fusionFilterRef.current!.updateVelocityObservation(0, gnssIsLive ? 0.3 : 1.0);
       }
       fusionFilterRef.current!.predict(headingRad, dt);
@@ -513,19 +608,32 @@ export function useDhruvaFusion(): DhruvaFusionState {
         // ZUPT gate the dead-reckoning branch below already uses whenever
         // GPS speed itself isn't yet trustworthy, instead of assuming
         // motion by default.
-        const isStationary = gpsSpeedIsTrustworthy
-          ? currentSpeedMs < 0.25
-          : modelIndicatesStationary;
-        const modelFallbackMs = model ? (model.predictVelocityMs() ?? 0) : 0;
+        const isStationary = isStationaryNow;
+        const modelPredictionMs = model ? model.predictVelocityMs() : null;
+        const modelFallbackMs = modelPredictionMs ?? 0;
         const effectiveSpeedMs = isStationary
           ? 0
           : (gpsSpeedIsTrustworthy ? currentSpeedMs : Math.max(currentSpeedMs, modelFallbackMs));
         setModelStatus(isStationary ? 'stationary (0 km/h)' : `GPS live (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
         setModelVelocityKmh(effectiveSpeedMs * 3.6);
-        fusionFilterRef.current!.updateVelocityObservation(
-          effectiveSpeedMs,
-          isStationary ? 0.3 : 0.8,
-        );
+        // The zero-velocity case was already applied above, before predict() —
+        // only the non-stationary observation still needs to happen here.
+        if (!isStationary) {
+          // Unbiased GPS speed pins v directly.
+          fusionFilterRef.current!.updateVelocityObservation(effectiveSpeedMs, 0.8);
+          // Bias calibration (added 2026-09-23): with v now tightly pinned
+          // by the line above, feeding the model's own raw reading here
+          // attributes most of the residual to the bias state instead of
+          // v — see unscentedKalmanFilter.ts's updateModelVelocityObservation()
+          // doc comment for the full mechanism. This is what lets a
+          // subsequent GNSS blackout de-bias the model's readings instead
+          // of trusting them raw. Measured on real IO-VNBD data via
+          // ml/pipeline_eval.py: full-pipeline blackout drift dropped from
+          // 105.3% to 60.9%, reacquisition time from 77.9s to ~1s.
+          if (modelPredictionMs != null && modelPredictionMs > 0) {
+            fusionFilterRef.current!.updateModelVelocityObservation(modelPredictionMs, SPEED_MODEL_MEASUREMENT_NOISE);
+          }
+        }
       } else {
         // Dead Reckoning Mode (GPS is OFF)
         if (model) {
@@ -580,13 +688,19 @@ export function useDhruvaFusion(): DhruvaFusionState {
 
           setModelStatus(isStationary ? 'dead-reckoning stationary' : `dead-reckoning (${(effectiveSpeedMs * 3.6).toFixed(1)} km/h)`);
           setModelVelocityKmh(effectiveSpeedMs * 3.6);
-          fusionFilterRef.current!.updateVelocityObservation(
-            effectiveSpeedMs,
-            isStationary ? 1.0 : SPEED_MODEL_MEASUREMENT_NOISE,
-          );
-        } else {
-          fusionFilterRef.current!.updateVelocityObservation(0, 2.0);
+          // Stationary case already applied above, before predict() (same
+          // isStationaryNow value, same 1.0 noise) — only the moving case
+          // still needs to happen here. Routed through the bias-aware
+          // update (added 2026-09-23) so a bias calibrated during earlier
+          // GPS-available driving de-biases this reading before it drives
+          // dead reckoning, instead of trusting the model's raw output.
+          if (!isStationary) {
+            fusionFilterRef.current!.updateModelVelocityObservation(effectiveSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE);
+          }
         }
+        // No model at all: modelIndicatesStationary defaults to true above,
+        // so the pre-predict zero-velocity update already covers this case
+        // — nothing left to do here.
       }
 
       const state = fusionFilterRef.current!.getState();
@@ -840,6 +954,7 @@ export function useDhruvaFusion(): DhruvaFusionState {
       cancelled = true;
       accelSub.unsubscribe();
       gyroSub.unsubscribe();
+      clearTimeout(gyroAvailabilityTimeoutId);
       magSub.unsubscribe();
       gravSub.unsubscribe();
       clearInterval(tickInterval);
@@ -850,11 +965,15 @@ export function useDhruvaFusion(): DhruvaFusionState {
         Geolocation.clearWatch(watchId);
       }
     };
-  }, []);
+    // activeRoutePolylineRef is a ref (stable identity, read fresh via
+    // .current every tick regardless of this array) — listed for lint
+    // correctness only, doesn't change when this effect re-runs.
+  }, [activeRoutePolylineRef]);
 
   return {
     accel, gyro, mag, gps, gpsStatus, fused, headingDeg, rawHeadingDeg, compassOffsetDeg, setCompassOffsetDeg,
     uncertaintyM, gnssAgeSec, isInertialOnly, modelStatus, modelVelocityKmh, fusedLatLon,
     gpsNeverFixedTimeout, setManualOrigin,
+    hasGyroscope,
   };
 }

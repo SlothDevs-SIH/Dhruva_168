@@ -12,6 +12,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { COLORS, RADIUS } from '../design/theme';
 import { TranslationStrings } from '../i18n/translations';
 
+export type MapViewMode = 'default' | 'satellite' | 'terrain';
+
 interface SidebarProps {
   isVisible: boolean;
   onClose: () => void;
@@ -20,6 +22,18 @@ interface SidebarProps {
   onOpenLanguage: () => void;
   currentLangCode: string;
   t: TranslationStrings;
+  /** Whether the device currently has a working network connection — gates
+   * every online-only feature below (satellite/terrain imagery, live
+   * traffic). Core navigation is never gated by this. */
+  isOnline: boolean;
+  mapViewMode: MapViewMode;
+  onSetMapViewMode: (mode: MapViewMode) => void;
+  showTraffic: boolean;
+  onToggleTraffic: () => void;
+  /** False when no traffic API key is configured (src/config/apiKeys.ts) —
+   * independent of isOnline, since a missing key can't be fixed by
+   * reconnecting. */
+  trafficAvailable: boolean;
 }
 
 const { width } = Dimensions.get('window');
@@ -33,6 +47,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenLanguage,
   currentLangCode,
   t,
+  isOnline,
+  mapViewMode,
+  onSetMapViewMode,
+  showTraffic,
+  onToggleTraffic,
+  trafficAvailable,
 }) => {
   const insets = useSafeAreaInsets();
   const slideAnim = useRef(new Animated.Value(-SIDEBAR_WIDTH)).current;
@@ -66,7 +86,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         }),
       ]).start();
     }
-  }, [isVisible]);
+  }, [isVisible, slideAnim, fadeAnim]);
 
   if (!isVisible && (slideAnim as any)._value === -SIDEBAR_WIDTH) {
     return null; // completely unmounted when hidden
@@ -144,6 +164,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ]}>Dark</Text>
             </TouchableOpacity>
           </View>
+
+          <View style={styles.divider} />
+
+          {/* Online-only: satellite/terrain imagery, live traffic. Disabled
+              (not hidden) while offline, so it's clear these exist and
+              explains why they're greyed out, rather than looking removed. */}
+          <View style={styles.sectionLabelRow}>
+            <Text style={[styles.sectionLabel, !isDarkMode && styles.sectionLabelLight]}>
+              {t.map || 'Map View'}
+            </Text>
+            {!isOnline && (
+              <Text style={styles.onlineOnlyBadge}>ONLINE ONLY</Text>
+            )}
+          </View>
+          <View
+            style={[styles.segmentedControl, !isDarkMode && styles.segmentedControlLight]}
+            pointerEvents={isOnline ? 'auto' : 'none'}
+          >
+            {(['default', 'satellite', 'terrain'] as MapViewMode[]).map(mode => (
+              <TouchableOpacity
+                key={mode}
+                style={[
+                  styles.segmentBtn,
+                  mapViewMode === mode && (isDarkMode ? styles.segmentBtnActiveDark : styles.segmentBtnActiveLight),
+                  !isOnline && styles.segmentBtnDisabled,
+                ]}
+                onPress={() => onSetMapViewMode(mode)}
+                activeOpacity={0.7}
+                disabled={!isOnline}
+              >
+                <Text style={[
+                  styles.segmentText,
+                  mapViewMode === mode && (isDarkMode ? styles.segmentTextActiveDark : styles.segmentTextActiveLight),
+                ]}>{mode === 'default' ? 'Map' : mode === 'satellite' ? 'Satellite' : 'Terrain'}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          <TouchableOpacity
+            style={[
+              styles.menuItem,
+              (!isOnline || !trafficAvailable) && styles.menuItemDisabled,
+            ]}
+            onPress={onToggleTraffic}
+            disabled={!isOnline || !trafficAvailable}
+            activeOpacity={0.7}
+          >
+            <Text style={styles.menuIcon}>🚦</Text>
+            <View style={styles.menuTextCol}>
+              <Text style={[styles.menuText, !isDarkMode && styles.menuTextLight]}>Live Traffic</Text>
+              <Text style={[styles.menuSubtext, !isDarkMode && styles.menuSubtextLight]}>
+                {!isOnline ? 'Needs a connection' : !trafficAvailable ? 'No traffic API key configured' : showTraffic ? 'On' : 'Off'}
+              </Text>
+            </View>
+            <View style={[styles.trafficToggleTrack, showTraffic && isOnline && trafficAvailable && styles.trafficToggleTrackOn]}>
+              <View style={[styles.trafficToggleThumb, showTraffic && isOnline && trafficAvailable && styles.trafficToggleThumbOn]} />
+            </View>
+          </TouchableOpacity>
+
         </View>
 
       </Animated.View>
@@ -301,17 +380,61 @@ const styles = StyleSheet.create({
     color: '#94A3B8',
   },
   /* ---- Segmented Control ---- */
+  sectionLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
   sectionLabel: {
     fontSize: 11,
     fontWeight: '700',
     color: '#64748B',
     textTransform: 'uppercase',
     letterSpacing: 1,
-    marginBottom: 10,
     paddingLeft: 2,
   },
   sectionLabelLight: {
     color: '#94A3B8',
+  },
+  onlineOnlyBadge: {
+    fontSize: 9,
+    fontWeight: '700',
+    color: COLORS.warning,
+    backgroundColor: 'rgba(251, 191, 36, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(251, 191, 36, 0.3)',
+    borderRadius: RADIUS.pill,
+    paddingVertical: 2,
+    paddingHorizontal: 8,
+    overflow: 'hidden',
+  },
+  segmentBtnDisabled: {
+    opacity: 0.4,
+  },
+  menuItemDisabled: {
+    opacity: 0.4,
+  },
+  trafficToggleTrack: {
+    width: 40,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255, 255, 255, 0.1)',
+    padding: 2,
+    justifyContent: 'center',
+  },
+  trafficToggleTrackOn: {
+    backgroundColor: 'rgba(0, 217, 255, 0.35)',
+  },
+  trafficToggleThumb: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#94A3B8',
+  },
+  trafficToggleThumbOn: {
+    backgroundColor: COLORS.brandCyan,
+    transform: [{ translateX: 18 }],
   },
   segmentedControl: {
     flexDirection: 'row',

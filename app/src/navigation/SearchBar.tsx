@@ -21,7 +21,7 @@ interface SearchBarProps {
   isDarkMode?: boolean;
 }
 
-export const GoogleMapsSearchBar: React.FC<SearchBarProps> = ({
+export const FloatingSearchBar: React.FC<SearchBarProps> = ({
   isGpsOff,
   onSelectDestination,
   userLat,
