@@ -81,6 +81,24 @@ fun computeAndroidCompassAzimuth(accel: Vector3, mag: Vector3): Double {
     return azimuthDeg
 }
 
+/**
+ * Rotation rate about the vertical axis (rad/s, counter-clockwise seen from
+ * above), independent of how the phone is mounted: the gyro vector
+ * projected onto the gravity direction. Android's TYPE_GRAVITY points "up"
+ * out of a phone lying screen-up, so when flat this is exactly gyro.z; in an
+ * upright car mount it is mostly gyro.y. Compass heading (clockwise) changes
+ * at minus this rate. Falls back to gyro.z with no usable gravity reading.
+ *
+ * Verified on IO-VNBD S-M.csv: integrating this over GPS-course turns
+ * matches the course change with the physical rad->deg factor.
+ */
+fun verticalYawRateRadS(gyro: Vector3, gravity: Vector3?): Double {
+    if (gravity == null) return gyro.z
+    val g = magnitude3(gravity)
+    if (g < 1.0 || !g.isFinite()) return gyro.z
+    return (gyro.x * gravity.x + gyro.y * gravity.y + gyro.z * gravity.z) / g
+}
+
 class OrientationFilter(private val sampleRateHz: Double = 10.0) {
     private var lastGood = EulerAngles(headingDeg = 0.0, pitchDeg = 0.0, rollDeg = 0.0)
     private var smoothedHeadingDeg: Double? = null

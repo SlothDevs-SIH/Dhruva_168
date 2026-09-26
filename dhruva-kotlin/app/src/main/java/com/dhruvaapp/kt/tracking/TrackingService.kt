@@ -19,6 +19,7 @@ import com.dhruvaapp.kt.fusion.FusionState
 import com.dhruvaapp.kt.fusion.OrientationFilter
 import com.dhruvaapp.kt.fusion.UnscentedFusionFilter
 import com.dhruvaapp.kt.fusion.Vector3
+import com.dhruvaapp.kt.fusion.verticalYawRateRadS
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.routeHeadingNear
 import kotlinx.coroutines.CoroutineScope
@@ -403,7 +404,10 @@ class TrackingService : Service(), SensorEventListener {
         if (fusedHeading == null) {
             fusedHeadingDeg = rawCompassHeading
         } else {
-            val gyroYawDeltaDeg = latestGyro.z * dt * 180.0 / PI
+            // Rotation about true vertical, not the phone's z axis: z is
+            // only vertical when the phone lies flat, so in an upright car
+            // mount heading stopped following turns during a GPS blackout.
+            val gyroYawDeltaDeg = verticalYawRateRadS(latestGyro, latestGrav) * dt * 180.0 / PI
             fusedHeadingDeg = (fusedHeading - gyroYawDeltaDeg + 360.0) % 360.0
         }
 
