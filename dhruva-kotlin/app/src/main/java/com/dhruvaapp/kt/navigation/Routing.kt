@@ -41,7 +41,7 @@ import kotlin.math.sqrt
 private const val TAG = "Routing"
 private const val EARTH_RADIUS_M = 6371000.0
 
-private fun toLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
+internal fun toLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
     val lat0 = originLat * PI / 180
     val lon0 = originLon * PI / 180
     val latR = lat * PI / 180
@@ -51,14 +51,14 @@ private fun toLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Do
     return x to y
 }
 
-private fun toLatLon(x: Double, y: Double, originLat: Double, originLon: Double): LatLon {
+internal fun toLatLon(x: Double, y: Double, originLat: Double, originLon: Double): LatLon {
     val lat0 = originLat * PI / 180
     val lat = originLat + (y / EARTH_RADIUS_M) * (180 / PI)
     val lon = originLon + (x / (EARTH_RADIUS_M * cos(lat0))) * (180 / PI)
     return LatLon(lat, lon)
 }
 
-private fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+internal fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val dLat = (lat2 - lat1) * PI / 180
     val dLon = (lon2 - lon1) * PI / 180
     val a = sin(dLat / 2).let { it * it } +

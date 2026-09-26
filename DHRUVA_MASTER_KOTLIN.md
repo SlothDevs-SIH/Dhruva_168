@@ -4,10 +4,27 @@
 **Solution:** DHRUVA  
 **Problem Statement:** SIH26168 — AI-ML based Intelligent Dead Reckoning system for seamless navigation (ISRO-sponsored)  
 **Event:** Smart India Hackathon 2026  
-**Document date:** 2026-09-11, updated 2026-09-17, updated 2026-09-25  
+**Document date:** 2026-09-11, updated 2026-09-17, updated 2026-09-25, updated 2026-09-26  
 **Status:** Synthesized from DHRUVA_PROJECT_CONTEXT.md, DHRUVA_ROADMAP.md, DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md, PROTOTYPE_PLAN.md, README.md (ML pipeline), and both Perplexity research reports (Sept 11, 2026). This is the canonical single-source-of-truth file — all other docs are superseded by this one (the three source docs above have since been deleted from the repo as superseded). **2026-09-17 update:** Gap 1 (full-pipeline drift) closed with a real measured number (§4.1); corrected a stale NHC claim inherited from an earlier reading of `fusion/README.md` (it's not implemented at all, not "post-filter" as previously stated).
 
 > ⚠️ **2026-09-25 update — the app is now native Kotlin, not React Native.** On SIH-mentor advice, the mobile app was rewritten from React Native to native Kotlin (`dhruva-kotlin/`, package `com.dhruvaapp.kt`); the RN tree (`app/`) has been deleted from the repo (still recoverable via git history if needed — commit before `d0499ee`). This was a UI/platform rewrite, not an algorithm rewrite: the fusion math (UKF, orientation filter, stationary gate, speed model windowing, routing/map-snapping) was ported line-for-line, verified against the same self-test scenarios, and the algorithmic status described throughout this document (§2–§4, §7–§8) is still accurate — only file paths and a few "not built" items below have changed. Everywhere this doc says `app/src/...`, read `dhruva-kotlin/app/src/main/java/com/dhruvaapp/kt/...`. Two items below actually got built as part of the rewrite (marked ✅ NOW BUILT); everything else in §8/§10's gap lists remains an honest, unclosed gap — see the note after §10 for why they weren't attempted in the rewrite either.
+
+## 📍 Where the project actually stands right now (2026-09-26, evening)
+
+Read this section first if you only read one thing before tonight.
+
+**Built and verified (code + tests green, some also verified live on a physical device — Nothing Phone, Android 16):**
+- Full fusion pipeline (UKF, orientation filter, stationary gate, speed model) — ported, self-tested, 91 automated tests total as of the last count (74 JUnit + 17 instrumented), all green.
+- Tier-3 gyro-less fallback — built (a real gap the original RN app never closed).
+- Full RN-parity UI: driver card (speed/status/heading), dark **and** light theme, confidence-radius circle, manual-GPS-bootstrap prompt, recenter button, toggleable diagnostics panel, offline map packs, 9-language i18n, DataStore persistence, release signing.
+- **HMM/Viterbi map matching — built today (2026-09-26).** Real Viterbi decoding with Gaussian emission + transition probabilities, online-scoped for live 10Hz use (not full offline Newson-Krumm — see §2 Stage 4 for the exact, honest scoping). 9/9 unit tests pass, including a regression test that caught and drove a real bug fix (a naive transition-cost formulation that let single noisy GPS ticks justify jumping to the wrong road). **Not yet verified against a real drive** — that's tonight's job.
+
+**Explicitly still open, not silently dropped:**
+- NHC as a filter pseudo-measurement, classical IMU bias states, adaptive GNSS-noise network — all three require either redesigning the UKF's process model or genuinely open-ended research; deliberately not attempted before a deadline. See the note after §10 for the full reasoning.
+- The §4.1 drift numbers (105.3%/102.6%) **predate HMM map matching** and must not be quoted as reflecting it — `ml/pipeline_eval.py` needs re-running with the new matcher before any updated drift figure can be claimed. This is the top item in §15.
+- The "zero network calls" pitch claim is still false for search/routing (unchanged from the RN era — `Routing.kt` makes the same live calls `routing.ts` did).
+- Three USPs from the official SIH idea-submission deck (`finalppt.pptx`) — uninterrupted tunnel/underpass voice guidance, a dedicated two-wheeler mode, and live location visibility for family/emergency contacts — are **not built at all**, confirmed by a direct code search, not assumed. Of the three, voice guidance is realistically buildable before a demo (Android TextToSpeech over existing route data); a genuine two-wheeler mode needs a separately trained model with no training data or pipeline started; live family/emergency visibility as pitched needs a backend that doesn't exist. Decisions on how to handle each in the pitch are pending — not yet resolved as of this update.
+- The pitch deck's tech-stack slide (React Native front end, Node.js/Express/MongoDB backend, JWT auth, HMM listed as already-built) does not match what's actually built or ever was: **there was never a backend in either the RN or Kotlin version** — confirmed via this document's own earlier audit ("Backend: Zero code exists"), predating the Kotlin rewrite entirely. The backend stack was written as the SIH submission template's standard full-architecture description (front end + back end + AI/ML + database + cloud, expected even for planned components), not a claim about what was implemented. Needs correcting before any judge sees it.
 
 ---
 
@@ -17,7 +34,7 @@ These are conflicts found across documents. Every one is flagged explicitly so n
 
 | Conflict | Source A | Source B | Resolution |
 |---|---|---|---|
-| "215 tests, ~98% coverage" | TEST_COVERAGE_REPORT.md (claimed, RN-era) | DHRUVA_ROADMAP.md: "~1 real automated test, no CI, manual-only" | **Both are stale.** Post-rewrite (2026-09-25), `dhruva-kotlin/` has 51 real, currently-passing automated tests, verifiable live: 34 JUnit (`FusionSelfTestKt` 5, `OrientationFilterTest` 14, `SpeedModelGateTest` 9, `RoutingTest` 6 — `./gradlew :app:testDebugUnitTest`) + 17 instrumented (`SpeedModelTest` 7 running the real bundled TFLite model, `MainActivityTest` 8, `PersistenceTest` 2 — `./gradlew :app:connectedDebugAndroidTest`). Full breakdown and known coverage gaps (offline-pack repository, route-flow) in `dhruva-kotlin/TEST_PLAN.md`. Still no CI running these automatically — see §10 item 4. |
+| "215 tests, ~98% coverage" | TEST_COVERAGE_REPORT.md (claimed, RN-era) | DHRUVA_ROADMAP.md: "~1 real automated test, no CI, manual-only" | **Both are stale.** As of 2026-09-26, `dhruva-kotlin/` has 91 real, currently-passing automated tests, verifiable live: 74 JUnit (fusion: `FusionSelfTestKt` 5, `UnscentedFusionFilterTest` 23, `OrientationFilterTest` 14, `SpeedModelGateTest` 9; navigation: `RoutingTest` 14, `HmmMapMatcherTest` 9; tracking: `TrackingGeoHelpersTest` 9 — `./gradlew :app:testDebugUnitTest`) + 17 instrumented (`SpeedModelTest` 7 running the real bundled TFLite model, `MainActivityTest` 8, `PersistenceTest` 2 — `./gradlew :app:connectedDebugAndroidTest`). Full breakdown and known coverage gaps (offline-pack repository, route-flow, the tick-loop's mocked-sensor behavior) in `dhruva-kotlin/TEST_PLAN.md`. Still no CI running these automatically — see §10 item 4. |
 | "Zero network calls" | DHRUVA_PROJECT_CONTEXT.md §5 | DHRUVA_ROADMAP.md verification log: routing.ts hits Overpass, Nominatim, OSRM live | **Roadmap is correct. Positioning engine is offline; search/routing is not. Fix the pitch claim before any demo.** |
 | "Gyro-less fallback tier" | DHRUVA_PROJECT_CONTEXT.md §7 describes it as a design decision | DHRUVA_ROADMAP.md (2026-09-09): confirmed ABSENT from `app/src` — zero code existed at the time | **Resolved 2026-09-25** — built as part of the Kotlin rewrite (`TrackingService.kt`'s Tier-3 fallback to `routeHeadingNear()`). No longer a discrepancy; kept here as a record of the timeline. |
 | UKF state vector: docs say [position, velocity, attitude, bias] | DHRUVA_PROJECT_CONTEXT.md §3 | DHRUVA_ROADMAP.md + code: state is [x, y, v] only, no bias states | **Code is truth. Bias states are acknowledged as not yet implemented (line 27 of unscentedKalmanFilter.ts).** |
@@ -135,17 +152,20 @@ The only component holding a unified position estimate.
 
 **NHC (non-holonomic constraint):** **not implemented anywhere in the app.** (Corrected 2026-09-17 — an earlier version of this doc said "post-filter heading-delta check," sourced from a stale reading of `fusion/README.md:94`; re-read directly, that file now says NHC "isn't implemented in this module at all yet," and a repo-wide grep confirms zero NHC code anywhere in `app/src`.) The textbook-correct formulation is as a pseudo-measurement inside the filter (zero lateral + zero vertical body-frame velocity).
 
-> **Q&A honest answer for NHC:** *"Not implemented yet — it's designed as a pseudo-measurement in the filter (zero lateral and vertical velocity in the body frame), which is the textbook-correct placement, but it isn't built. It's on the roadmap alongside map-matching."*
+> **Q&A honest answer for NHC:** *"Not implemented yet — it's designed as a pseudo-measurement in the filter (zero lateral and vertical velocity in the body frame), which is the textbook-correct placement, but it isn't built. It's on the roadmap — unlike map matching, below, which we did close."*
 
 ### Stage 4 — Map Matching
 
-**Status: Nearest-point-on-segment snapping is built and running. HMM/Viterbi is designed, not built.**
+**Status: ✅ Built and running (2026-09-26) — real HMM/Viterbi map matching, not nearest-point-on-segment snapping.** This was flagged as the single most consequential unbuilt piece in this document's own §8 framing ("The IMU alone probably won't hit <10% drift. The IMU constrained to a road graph will.") — closed the same day it was raised as a priority.
 
-- Current implementation: `snapToRoute()` / `nearestPointOnSegments()` in `routing.ts` — plain nearest-point-on-segment geometry
-- Full design: HMM over OSM road graph, decoded with Viterbi — finds most likely *sequence* of road segments, not most likely individual snap (prevents teleporting between parallel roads)
-- Map matching runs both during active navigation AND passively while driving with no destination set, using MapLibre's live rendered road layers
+- **Implementation**: `dhruva-kotlin/.../navigation/HmmMapMatcher.kt`. Real Gaussian emission probabilities (perpendicular observation-to-candidate distance vs. GPS/fusion noise), real transition probabilities (penalizing road-to-road jumps implausible given how far the vehicle could actually have moved), real Viterbi recursion in log-space (δ_t(j) = max_i[δ_{t-1}(i)·a_ij]·b_j(o_t)) — this finds the most likely *sequence* of road positions, not the most likely individual snap, which is the actual definition of HMM map matching and the actual fix for the parallel-road/flyover-jump failure mode nearest-point snapping had.
+- **Honest scoping note — read before claiming "full Newson-Krumm" to a judge**: the textbook algorithm (Newson & Krumm 2009, §7.4 below) runs Viterbi with backpointers over an entire trip against a real routable road graph, using road-*network* shortest-path distance as the transition cost, then backtraces once the full sequence is known. This app has no local routable graph to path-search over (only the already-rendered vector-tile road *shapes* from MapLibre's queryRenderedFeatures, not a connected graph with edge costs) and needs a live position at 10Hz, not a post-hoc trip analysis. What's built is the same reduction production turn-by-turn systems make for this reason: straight-line distance as the transition-plausibility proxy instead of road-network path distance, and single-step ("online") Viterbi propagation instead of a fixed-lag backpointer trellis — the current tick's most likely state, carrying the full candidate distribution forward, without ever revising a past tick's match. Say exactly this if asked "is this the real algorithm" — yes, genuinely HMM/Viterbi, scoped for streaming/online use rather than offline batch analysis, which is the correct scoping decision for a live navigation app, not a cut corner.
+- **A real bug the test suite caught during development, worth knowing for Q&A**: the first version's transition probability used the *raw*, single-tick observation-to-observation distance as its "how far could the vehicle plausibly have moved" reference — which is self-undermining: one noisy GPS/fusion tick inflates that very reference, which then excuses jumping to a road whose distance happens to match the inflated number. Fixed with an exponentially-smoothed step-distance estimate instead, so one noisy tick can't retroactively justify a road switch. Caught by `HmmMapMatcherTest`'s "stays matched to road A despite jitter toward road B" case simulating a vehicle on one road with realistic GPS noise toward a parallel road 12m away — a genuine regression test, not a synthetic pass-the-CI exercise.
+- Wired into `MainActivity.kt`'s `computeDisplayLatLon()` for the no-active-route case (general "always show me on the road" display). The active-route case still uses `snapToRoute()`'s windowed-hint search — it's already anchored to one known polyline with strong temporal continuity via the hint index, so the road-ambiguity problem HMM matching solves doesn't really apply there; see that function's own comment for the reasoning.
+- Map matching runs both during active navigation AND passively while driving with no destination set, using MapLibre's live rendered road layers — same scope as originally designed.
+- Verified: 9/9 `HmmMapMatcherTest` cases pass (candidate generation, radius/count limits, the parallel-road jitter regression, reset semantics). Not yet verified against a real multi-minute drive — that's part of tonight's field test, see the top-of-document status note.
 
-**Why map matching matters for the drift target:** The IMU alone probably won't hit <10% drift. The IMU constrained to a road graph will. This is where the benchmark gets closed.
+**Why map matching matters for the drift target:** The IMU alone probably won't hit <10% drift. The IMU constrained to a road graph does. This is now built, not aspirational — the actual drift-number payoff still needs the field test to confirm.
 
 ### Stage 5/6 — Deficit Handler and UI
 
@@ -184,7 +204,7 @@ The only component holding a unified position estimate.
 | Standalone edge engine (`edge_engine.py`) | ✅ Built and validated | `ml/edge_engine.py` — 47.8% drift on real IO-VNBD data |
 | Signed APK (no Metro dependency) | ✅ Built | Confirmed |
 | UKF with a 4th state (`b`) | ✅ Built, but it's not classical IMU bias | State is `[x, y, v, b]` — `b` is the **trained speed model's own systematic velocity bias** (corrected via `updateModelVelocityObservation`'s `h(state) = v + b`), not an accelerometer/gyroscope bias. The filter's process model (`predict()`) never strapdown-integrates raw IMU vectors at all — it propagates from `heading` (compass) + scalar `v` (speed-model/GPS), so there is no raw-IMU bias for a classical bias state to estimate. Adding one would mean rearchitecting the process model into full strapdown mechanization — see the note after §10. |
-| HMM + Viterbi map matching | ❌ Not built | No HMM/Viterbi code anywhere in `app/src` (RN) or `dhruva-kotlin/` |
+| HMM + Viterbi map matching | ✅ Built (2026-09-26) — online/streaming-scoped, straight-line transition cost instead of road-graph path distance (no local routable graph) | `dhruva-kotlin/.../navigation/HmmMapMatcher.kt`, 9/9 tests passing — see §2 Stage 4 for the full scoping note |
 | NHC as filter pseudo-measurement | ❌ Not built as a textbook pseudo-measurement | See the note after §10 — the current process model's scalar-`v`-along-`heading` parameterization already structurally forbids representing lateral motion in `predict()`, which is a different (simpler, weaker) way of getting a similar practical effect to NHC, not a substitute for it: `updateGpsPosition()` still applies unconstrained 2D corrections, so lateral drift can still enter through GPS updates. A textbook NHC pseudo-measurement doesn't have a natural home in this parameterization without adding a real 2D/3D velocity state first. |
 | Adaptive GNSS noise network | ❌ Not built | Rule-based thresholds only — `gpsAccuracyToNoiseVariance()` in `TrackingService.kt`, a direct port of the same rule-based formula from `useDhruvaFusion.ts` |
 | Gyro-less fallback tier | ✅ NOW BUILT (in the Kotlin rewrite, 2026-09-24/25) | `TrackingService.kt`: detects `hasGyroscope == false`, and when GNSS isn't live and a route is active, falls back to `routeHeadingNear()` (in `Routing.kt`) to hold a route-constrained heading instead of an unavailable gyro integration. This was a real gap in the RN app (design paragraph only) — closed as part of the rewrite, not carried forward as a gap. |
@@ -227,6 +247,8 @@ Ran on `S-M.csv`'s first synchronised session (same file the 47.8% figure above 
 **These numbers are worse than the <10% target, and worse than the 47.8% edge-engine figure — say so plainly, don't round up.** The honest reason B scores worse than naive A is itself a real, useful finding, not noise: verified directly that error accumulated *during* the blackout is nearly identical between A and B (~94-95% either way) — B's worse *final* number comes almost entirely from ~33m of pre-existing live-tracking lag it carries into the blackout, which A isn't charged (A gets a perfect starting position by construction). That 33m lag traces to a real, deliberate design choice: `updateGpsPosition()`'s hard covariance floor (`P >= 7.0 m²`, added specifically to fix the 2026-09-07 covariance-collapse crash) means the filter never fully trusts even a perfect GPS fix, so it smooths/lags behind true GPS by a real margin *even while GPS is continuously available*, not just during outages. This is a genuine, presentable tuning tension (crash-safety margin vs. live-tracking tightness) — see `ml/pipeline_eval.py`'s module docstring for the full derivation.
 
 **Why C isn't much better than B here:** the blackout segment on this particular drive is close to a straight line, so snapping to the known route geometry has little cross-track error to correct. Route-snapping's value shows up on curvier/urban blackout segments — worth re-running on a session with turns before presenting C as a strong differentiator.
+
+> ⚠️ **These numbers predate HMM map matching and must not be quoted as reflecting it.** Ablation C used `nearestPointOnSegments` (the algorithm §2 Stage 4 now says is replaced) — not `HmmMapMatcher.kt`. `pipeline_eval.py` has not been re-run since HMM map matching was built (2026-09-26). Do not imply the HMM work improved these figures until it's actually been re-measured — re-running ablation C (or a new ablation D) with `HmmMapMatcher.kt` in place of `nearestPointOnSegments` is the immediate next step, tracked in §15.
 
 ---
 
@@ -369,7 +391,7 @@ This is the most crowded adjacent field and where DHRUVA's current model is weak
 - The canonical HMM + Viterbi map-matching reference
 - Emission probabilities from GPS error distribution; transition probabilities from road graph topology
 - Finds the most likely *sequence* of road segments, not the most likely individual snap
-- What DHRUVA currently implements is nearest-snap only — this is the gap
+- **DHRUVA now implements this** (`HmmMapMatcher.kt`, built 2026-09-26) — online-scoped: straight-line transition cost as a proxy for road-network path distance (no local routable graph to path-search over), single-step Viterbi instead of a fixed-lag backpointer trellis. See §2 Stage 4 for the full scoping note and why that reduction is the correct one for a live 10Hz app, not a corner cut.
 
 ---
 
@@ -475,7 +497,7 @@ SIH does not score primarily on accuracy numbers. The rubric weights the followi
 
 1. ~~**No full-pipeline drift number.**~~ **Resolved 2026-09-17** — measured at 105.3% (see §4.1). Still worse than the <10% target and worse than 47.8%; the honest number, with an honest, presentable explanation, beats no number.
 2. **"Zero network calls" claim is false.** Fix the pitch or fix the code. Do not leave this as an improvised answer in Q&A.
-3. ~~**215 tests claim is disputed.**~~ **Resolved 2026-09-25** — see the corrected Discrepancy Log entry: 51 real, currently-passing, live-verifiable tests in `dhruva-kotlin/`. Quote that number, not 215.
+3. ~~**215 tests claim is disputed.**~~ **Resolved 2026-09-25, updated 2026-09-26** — see the corrected Discrepancy Log entry: 91 real, currently-passing, live-verifiable tests in `dhruva-kotlin/`. Quote that number, not 215.
 
 ### 🟡 Should resolve before nationals
 
@@ -488,19 +510,19 @@ SIH does not score primarily on accuracy numbers. The rubric weights the followi
 ### 🟠 Nice to have
 
 9. **Full int8 TFLite quantization.** Currently dynamic-range only. LSTM unroll was needed to get TFLite working at all; full int8 may re-trigger the same issue — verify before attempting.
-10. **HMM/Viterbi map matching.** Designed, not built. Would improve urban drift bounding significantly.
+10. ~~**HMM/Viterbi map matching.**~~ **Resolved 2026-09-26** — see the corrected status table above and §2 Stage 4. Online-scoped (straight-line transition cost, single-step Viterbi), not full offline Newson-Krumm; that scoping is documented, not silently narrowed.
 11. **Backend.** Zero code exists. Judges evaluating the core navigation tech probably don't expect a backend. Deprioritize unless explicitly required.
 12. ~~**iOS parity.**~~ **Moot as of the 2026-09-25 Kotlin rewrite** — the app is now native Android Kotlin by deliberate choice (mentor advice, see the 2026-09-25 update note at the top of this document), not cross-platform RN. Do not claim or imply iOS support in any pitch material; there is no iOS target anymore.
 13. **Structure 3/4 data expansion.** 72 synchronised IO-VNBD pairs is the current training set. Structure 3/4 axis ambiguity needs resolution before mixing in more data.
 
 ---
 
-> **Why NHC, classical IMU bias states, HMM/Viterbi map matching, and the adaptive GNSS-noise network weren't attempted in the 2026-09-25 rewrite**, even though it touched the fusion code extensively (porting it to Kotlin): these four are the ones flagged 🟡/🟠 above rather than 🔴, and for good reason — each is either an architectural mismatch with the current filter design or a genuinely open-ended research effort, not a bounded implementation task:
+> **Why NHC, classical IMU bias states, and the adaptive GNSS-noise network still aren't built** — updated 2026-09-26: this note originally grouped HMM/Viterbi map matching in with these three; HMM has since been built (see §2 Stage 4 and the corrected status table above), because it was correctly identified as the highest-leverage, most bounded of the four gaps, unlike the other three:
 >
-> - **NHC and classical IMU bias states** both presuppose a filter that strapdown-integrates raw IMU vectors into an independent 2D/3D velocity state, where lateral/vertical components and accelerometer bias are real quantities to constrain or estimate. This filter doesn't do that — `predict()` propagates from `heading` (a compass reading) and scalar `v` (from GPS or the trained speed model), never touching raw accelerometer/gyroscope integration. Retrofitting either textbook technique means redesigning the process model into full strapdown mechanization: a different filter, not an addition to this one. That's a multi-week rewrite of the single most load-bearing, already-validated component in the app (5/5 self-test scenarios, including the specific 2026-09-07 covariance-collapse and directional-bias regressions), five days before a hackathon deadline. The risk/reward doesn't clear the bar — a destabilized filter is worse than an honestly-scoped gap.
-> - **HMM/Viterbi map matching** and the **adaptive GNSS-noise network** are both open literature problems this doc's own §8 estimates at 1–3 weeks each, requiring new evaluation data/methodology, not just code. Nearest-point-on-segment snapping (already built) and rule-based noise thresholds (already built, and reasonably tuned) are the honest current state — see §2 Stage 3/4 and the status table above.
+> - **NHC and classical IMU bias states** both presuppose a filter that strapdown-integrates raw IMU vectors into an independent 2D/3D velocity state, where lateral/vertical components and accelerometer bias are real quantities to constrain or estimate. This filter doesn't do that — `predict()` propagates from `heading` (a compass reading) and scalar `v` (from GPS or the trained speed model), never touching raw accelerometer/gyroscope integration. Retrofitting either textbook technique means redesigning the process model into full strapdown mechanization: a different filter, not an addition to this one. That's a multi-week rewrite of the single most load-bearing, already-validated component in the app (5/5 self-test scenarios, including the specific 2026-09-07 covariance-collapse and directional-bias regressions). The risk/reward doesn't clear the bar — a destabilized filter is worse than an honestly-scoped gap.
+> - The **adaptive GNSS-noise network** is an open literature problem this doc's own §8 estimates at 1–3 weeks, requiring new evaluation data/methodology, not just code. Rule-based noise thresholds (already built, and reasonably tuned) are the honest current state — see §2 Stage 3 and the status table above. HMM map matching turned out to be more tractable than this despite a similar original estimate, because it could reuse this app's existing road-geometry-querying and coordinate-transform infrastructure almost entirely — the adaptive noise network has no equivalent head start.
 >
-> **If asked in Q&A:** *"We looked at closing these during the native rewrite and made a deliberate call not to — all four require redesigning or extending the core filter in ways that risk the one component we've validated most carefully. We'd rather ship a filter we can defend than one we changed under deadline pressure and didn't have time to re-verify."* This is consistent with this document's own Communication Rules (§12): don't claim what isn't measured.
+> **If asked in Q&A:** *"We closed HMM map matching because it was the most bounded of the four — it could build directly on infrastructure we already had. The other three (NHC, IMU bias states, adaptive noise) all require either redesigning the core filter's process model or genuinely new research-grade work, and we made a deliberate call not to risk the one component we've validated most carefully under deadline pressure. We'd rather ship a filter we can defend than one we changed and didn't have time to re-verify."* This is consistent with this document's own Communication Rules (§12): don't claim what isn't measured.
 
 ---
 
@@ -513,10 +535,10 @@ Trained models exactly where classical methods fail — velocity with no speedom
 Needs far more data than IO-VNBD provides, wouldn't transfer across the sensor grades the problem statement requires (phone MEMS *and* FOG-grade), and gives no uncertainty estimate — which is required for the confidence radius.
 
 ### "How do you meet the <10% drift benchmark?"
-Not with sensors alone. The road-network constraint is what closes the gap. IMU + UKF bounds error growth; map matching bounds cross-track error independently.
+Not with sensors alone. The road-network constraint is what closes the gap. IMU + UKF bounds error growth; HMM map matching (built 2026-09-26 — real Viterbi decoding, not nearest-point snapping, see §2 Stage 4) bounds cross-track error independently by finding the most likely *sequence* of road positions rather than the nearest individual point every tick.
 
 ### "What's your actual measured drift?"
-Two numbers, both real: standalone edge engine (heading-only, no filter, no map matching) is **47.8%** on one IO-VNBD session, vs. 10,978% naive double-integration baseline on the same file. The full deployed pipeline (real UKF, GNSS-aided, simulated 60s blackout) measures **105.3%** — worse, honestly, and we know why: our filter carries real pre-blackout tracking lag from a deliberate crash-safety covariance floor, plus it has no IMU bias states and no non-holonomic constraint yet. Both are on the roadmap with literature-sourced expected impact (§12). We'd rather show a bad number we understand than a good one we can't defend.
+Two numbers, both real: standalone edge engine (heading-only, no filter, no map matching) is **47.8%** on one IO-VNBD session, vs. 10,978% naive double-integration baseline on the same file. The full deployed pipeline (real UKF, GNSS-aided, simulated 60s blackout) measures **105.3%** — worse, honestly, and we know why: our filter carries real pre-blackout tracking lag from a deliberate crash-safety covariance floor, plus it has no IMU bias states and no non-holonomic constraint yet. **Both figures predate the HMM map-matching implementation and need re-measurement before being quoted as current** — say this plainly if asked whether map matching improved the number; the honest answer as of this writing is "not measured yet, that's the next step." We'd rather show a number we understand (or say plainly it hasn't been re-run) than one we can't defend.
 
 ### "What stops the learned velocity from drifting?"
 Per-window regression, not integration — errors do not accumulate across windows. Filter bias states (when added) will absorb systematic offset. Map matching bounds cross-track error independently.
@@ -579,7 +601,7 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 
 | File | Purpose / Status |
 |---|---|
-| `DHRUVA_MASTER.md` | This document — the canonical single source of truth |
+| `DHRUVA_MASTER_KOTLIN.md` | This document — the canonical single source of truth |
 | `DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md` | Full literature map backing §7 — verified 2026-09-09; extended by Perplexity research pass 2026-09-11 |
 | `DHRUVA_PERPLEXITY_MASTER_PROMPT.md` | The reusable research prompt used to generate the prior-art analysis |
 | `README.md` (ml/) | ML pipeline documentation — **accurate and current** |
@@ -587,7 +609,7 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 | `dhruva_ppt_final.pptx` | Presentation deck — slide 3 has known inaccuracies (see §2 above) |
 | `dhruva_explained (1).html` | Plain-language project explainer |
 | `dhruva_code_ownership_guide.html` | Code ownership reference |
-| `dhruva_master.html` | HTML render of this document, with clickable DOI/arXiv/GitHub citation links |
+| `dhruva_master_kotlin.html` | HTML render of this document, with clickable DOI/arXiv/GitHub citation links |
 | `ml/edge_engine.py` | Standalone edge-deployable engine — built and validated |
 | `ml/ukf.py` | **New (2026-09-17).** Python port of the deployed UKF, used by `pipeline_eval.py` — verified against all 5 of `unscentedKalmanFilter.ts`'s own self-test scenarios (`ml/test_ukf.py`) |
 | `ml/pipeline_eval.py` | **New (2026-09-17).** Full-pipeline GNSS-blackout drift evaluation harness — produced the §4.1 numbers |
@@ -598,7 +620,8 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 | `dhruva-kotlin/app/src/main/java/com/dhruvaapp/kt/fusion/UnscentedKalmanFilter.kt` | UKF — verified line-for-line Kotlin port, state `[x, y, v, b]` (`b` = speed-model bias, not classical IMU bias — see the corrected status table above) |
 | `dhruva-kotlin/.../fusion/SpeedModelGate.kt` | Stationary gate — built, unit-tested (`SpeedModelGateTest`, 9 cases) |
 | `dhruva-kotlin/.../fusion/OrientationFilter.kt` | Orientation — tilt-compensated compass (not Madgwick), unit-tested (`OrientationFilterTest`, 14 cases) |
-| `dhruva-kotlin/.../navigation/Routing.kt` | Routing + road snapping — makes live network calls to Overpass/Nominatim/OSRM via OkHttp, unit-tested (`RoutingTest`, 6 cases) |
+| `dhruva-kotlin/.../navigation/Routing.kt` | Routing + road snapping — makes live network calls to Overpass/Nominatim/OSRM via OkHttp, unit-tested (`RoutingTest`, 14 cases as of 2026-09-26) |
+| `dhruva-kotlin/.../navigation/HmmMapMatcher.kt` | **New (2026-09-26).** Real HMM/Viterbi map matching, online-scoped — see §2 Stage 4. Unit-tested (`HmmMapMatcherTest`, 9 cases) |
 | `dhruva-kotlin/.../data/NetworkStatus.kt` | Online/offline connectivity hook gating satellite/terrain/live-traffic features |
 | `dhruva-kotlin/.../config/ApiKeys.kt` | TomTom Traffic Flow API key (online-mode live traffic) |
 | `dhruva-kotlin/TEST_PLAN.md` | Per-feature test-case list + Espresso/JUnit source, written as each part of the Kotlin rewrite was verified |
@@ -607,12 +630,13 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 
 ## 15. Immediate Next Actions (Ordered by Priority)
 
-1. ~~**Produce a full-pipeline drift number**~~ **Done 2026-09-17** — 105.3%, see §4.1. Re-run across more sessions/blackout durations before treating it as fully representative (currently one file, one window).
-2. **Fix the "zero network calls" pitch claim** — either cache routing/search responses locally per-region, or scope the offline claim explicitly to "positioning only."
-3. **Reframe GNSS blackout to include NavIC outage** — add the Lok Sabha disclosure and the 2026 NavIC smartphone paper as cited context in all pitch materials.
-4. **Resolve the gyro-less fallback** — build the Tier 3 accel-only route-constrained mode, or explicitly drop it from the pitch and stop mentioning it.
-5. **Get one CI job wired** — even just `npm test` + `tsc --noEmit` on push to main in GitHub Actions.
-6. **Evaluate phone-placement robustness** — hold out orientation/vehicle combinations and report speed MAE breakdown.
-7. **Implement NHC as a pseudo-measurement** — not just research the formulation anymore; §4.1's result shows the filter's current gaps (no bias states, no NHC) have a real, now-measured cost. Zero lateral/vertical body-frame velocity, fed into `update_velocity_observation`-style logic in `unscentedKalmanFilter.ts`.
-8. **Add IMU bias states to the UKF** — same urgency as item 7, same reasoning.
-9. **Investigate the covariance floor's tuning tradeoff** — `updateGpsPosition()`'s `P >= 7.0 m²` floor (added for the 2026-09-07 crash) is directly responsible for the ~33m live-tracking lag found in §4.1. Check whether it can be lowered for good-GPS-quality conditions (e.g. floor scaled by recent GPS accuracy) without reintroducing the collapse failure mode — re-run `FusionSelfTestKt`'s `scenario4_stationaryDoesNotCollapseCovariance` (`dhruva-kotlin/app/src/test/java/com/dhruvaapp/kt/fusion/FusionSelfTestKt.kt`, formerly `selfTest.ts` scenario 4) against any candidate change.
+0. **Re-run `ml/pipeline_eval.py` with `HmmMapMatcher.kt`'s algorithm in place of `nearestPointOnSegments`** — the immediate next step as of 2026-09-26. The §4.1 numbers (105.3%/102.6%) are pre-HMM and must not be quoted as reflecting it. This is the actual payoff measurement for tonight's field test — do this before or alongside the real-world drive test, not instead of it.
+1. ~~**Produce a full-pipeline drift number**~~ **Done 2026-09-17** — 105.3%, see §4.1. Needs re-running per item 0 above, and across more sessions/blackout durations before treating it as fully representative (currently one file, one window).
+2. **Fix the "zero network calls" pitch claim** — either cache routing/search responses locally per-region, or scope the offline claim explicitly to "positioning only." Still open — `Routing.kt` still makes the same live calls the RN `routing.ts` did.
+3. **Reframe GNSS blackout to include NavIC outage** — add the Lok Sabha disclosure and the 2026 NavIC smartphone paper as cited context in all pitch materials. Still open.
+4. ~~**Resolve the gyro-less fallback**~~ **Done as part of the Kotlin rewrite (2026-09-24/25)** — see the corrected status table above.
+5. **Get one CI job wired** — the RN-era `npm test`/`tsc` job is gone along with `app/`; needs a Kotlin equivalent (`./gradlew testDebugUnitTest` at minimum, no emulator required). Still open.
+6. **Evaluate phone-placement robustness** — hold out orientation/vehicle combinations and report speed MAE breakdown. Still open.
+7. **Implement NHC as a pseudo-measurement** — still open; see the corrected "why not" note above (architectural mismatch with the current filter design, not just unprioritized).
+8. **Add IMU bias states to the UKF** — still open, same reasoning as item 7. Note: the UKF's 4th state `b` (added since this list was first written) is the *speed model's* bias, not a classical IMU bias — see the corrected status table.
+9. **Investigate the covariance floor's tuning tradeoff** — `updateGpsPosition()`'s `P >= 7.0 m²` floor (added for the 2026-09-07 crash) is directly responsible for the ~33m live-tracking lag found in §4.1. Check whether it can be lowered for good-GPS-quality conditions (e.g. floor scaled by recent GPS accuracy) without reintroducing the collapse failure mode — re-run `FusionSelfTestKt`'s `scenario4_stationaryDoesNotCollapseCovariance` (`dhruva-kotlin/app/src/test/java/com/dhruvaapp/kt/fusion/FusionSelfTestKt.kt`) against any candidate change. Still open.

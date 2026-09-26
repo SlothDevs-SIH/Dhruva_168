@@ -590,7 +590,7 @@ architectural refactor (extract `LocationRepository`/
 field-validated code path in the app — refactoring it for testability
 under deadline pressure risks the thing it's supposed to protect more
 than the missing coverage costs. Same reasoning as the NHC/bias-state/
-map-matching deferrals in `DHRUVA_MASTER.md`. Network-mocked routing
+map-matching deferrals in `DHRUVA_MASTER_KOTLIN.md`. Network-mocked routing
 tests (`searchDestinations`/`fetchRoute`/`fetchNearbyPlaces` — would
 need MockWebServer) are also still open.
 

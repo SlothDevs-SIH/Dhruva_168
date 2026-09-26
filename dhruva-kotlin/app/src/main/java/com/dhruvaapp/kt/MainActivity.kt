@@ -33,11 +33,11 @@ import com.dhruvaapp.kt.data.OfflineMapPackRepository
 import com.dhruvaapp.kt.data.OfflinePackUiState
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
 import com.dhruvaapp.kt.navigation.Destination
+import com.dhruvaapp.kt.navigation.HmmMapMatcher
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.RouteData
 import com.dhruvaapp.kt.navigation.fetchRoute
 import com.dhruvaapp.kt.navigation.searchDestinations
-import com.dhruvaapp.kt.navigation.snapToNearestRoad
 import com.dhruvaapp.kt.navigation.snapToRoute
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.TrackingService
@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
     private var nearbyRoadLines: List<List<Pair<Double, Double>>> = emptyList()
     private var lastRouteSegmentHint: Int? = null
     private var wasSnappedToRoute = false
-    private var wasSnappedToRoad = false
+    private val hmmMapMatcher = HmmMapMatcher()
     private val roadQueryHandler = Handler(Looper.getMainLooper())
     private var roadQueryRunnable: Runnable? = null
 
@@ -288,9 +288,26 @@ class MainActivity : AppCompatActivity() {
         roadQueryHandler.post(runnable)
     }
 
-    /** Port of App.tsx's displayLatLon computation: while navigating, snap
-     * onto the active route's polyline (hysteresis 35/60m); otherwise snap
-     * onto whatever real road geometry is on-screen (hysteresis 25/45m).
+    /** Port of App.tsx's displayLatLon computation, upgraded from
+     * nearest-point-on-segment snapping to real HMM map matching for the
+     * no-active-route case (DHRUVA_MASTER_KOTLIN.md §10 item 10 / §7.4 — "Current
+     * implementation: nearest-point-on-segment... Full design: HMM over
+     * OSM road graph... finds the most likely *sequence* of road segments,
+     * not the most likely individual snap"). Nearest-point snapping had no
+     * memory between ticks, so ordinary GPS jitter could flip the marker
+     * between unrelated nearby roads (parallel service road, flyover over
+     * a surface street); the HMM matcher's Viterbi recursion instead finds
+     * the most likely current road given the *sequence* of recent fixes,
+     * penalizing implausible candidate-to-candidate jumps — see
+     * HmmMapMatcher.kt for the full algorithm and its scoping notes.
+     *
+     * The active-route case still uses snapToRoute()'s windowed-hint
+     * search (hysteresis 35/60m) rather than the general-purpose HMM
+     * matcher — it already has strong temporal continuity from the hint
+     * index, and is anchored to a single known polyline (the chosen
+     * route) rather than an ambiguous set of nearby roads, so the
+     * ambiguity problem HMM matching solves doesn't really apply there.
+     *
      * Falls back to the raw fused position if nothing is within range —
      * this only affects what's *rendered*, the confidence circle still
      * uses the raw fusedLatLon so uncertainty stays honest. */
@@ -308,15 +325,7 @@ class MainActivity : AppCompatActivity() {
                 fusedLatLon
             }
         }
-        val threshold = if (wasSnappedToRoad) 45.0 else 25.0
-        val snapped = snapToNearestRoad(fusedLatLon, nearbyRoadLines, threshold)
-        return if (snapped != null) {
-            wasSnappedToRoad = true
-            snapped
-        } else {
-            wasSnappedToRoad = false
-            fusedLatLon
-        }
+        return hmmMapMatcher.match(fusedLatLon, nearbyRoadLines) ?: fusedLatLon
     }
 
     /** Port of App.tsx's manual-location bootstrap: when GPS never gets a
@@ -414,6 +423,7 @@ class MainActivity : AppCompatActivity() {
             // into the next one.
             lastRouteSegmentHint = null
             wasSnappedToRoute = false
+            hmmMapMatcher.reset() // switching to route-snapping; free-roam trellis is now stale
             trackingService?.activeRoutePolyline = route.coordinates
             drawRoute(route)
             drawDestinationPin(route.destination)
@@ -450,6 +460,7 @@ class MainActivity : AppCompatActivity() {
             activeRoute = null
             lastRouteSegmentHint = null
             wasSnappedToRoute = false
+            hmmMapMatcher.reset() // returning to free-roam HMM matching with a clean trellis
             trackingService?.activeRoutePolyline = null
             binding.routeSheet.visibility = android.view.View.GONE
             binding.offlinePackButton.visibility = android.view.View.VISIBLE
@@ -770,7 +781,7 @@ class MainActivity : AppCompatActivity() {
         // sized directly from the UKF's own covariance (uncertaintyM), not
         // a fixed-pixel icon. Port of App.tsx's makeConfidenceCirclePolygon
         // + dhruvaConfidenceFill layer — this is one of the app's
-        // highest-judge-visibility features per DHRUVA_MASTER.md §9, and
+        // highest-judge-visibility features per DHRUVA_MASTER_KOTLIN.md §9, and
         // was missing entirely from the Kotlin rewrite until this pass.
         style.addSource(GeoJsonSource(CONFIDENCE_SOURCE_ID))
         style.addLayer(
