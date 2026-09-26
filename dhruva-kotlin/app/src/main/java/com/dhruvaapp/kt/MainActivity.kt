@@ -80,7 +80,8 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-private const val MAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
+private const val GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs"
+private const val MAP_STYLE_URL ="https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
 private const val POSITION_SOURCE_ID = "dhruva-position-source"
 private const val POSITION_PULSE_LAYER_ID = "dhruva-position-pulse-layer"
 private const val POSITION_LAYER_ID = "dhruva-position-layer"
@@ -481,9 +482,11 @@ class MainActivity : AppCompatActivity() {
     private fun toggleDriveRecording() {
         val service = trackingService ?: return
         if (service.state.value.recording) {
-            val name = service.state.value.recordingFileName
-            service.stopRecording()
-            android.widget.Toast.makeText(this, getString(R.string.recording_stopped, name), android.widget.Toast.LENGTH_LONG).show()
+            val file = service.stopRecording()
+            if (file != null) {
+                android.widget.Toast.makeText(this, getString(R.string.recording_stopped, file.name), android.widget.Toast.LENGTH_LONG).show()
+                uploadRecordingToDrive(file)
+            }
         } else {
             val name = service.startRecording()
             val msg = if (name != null) getString(R.string.recording_started, name) else getString(R.string.recording_failed)
@@ -495,6 +498,24 @@ class MainActivity : AppCompatActivity() {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    /** Opens Google Drive's own "Upload to Drive" screen (account + folder
+     * picker) for the recording; falls back to the share sheet without it. */
+    private fun uploadRecordingToDrive(file: java.io.File) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, file.name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val toDrive = Intent(send).setPackage(GOOGLE_DRIVE_PACKAGE)
+        try {
+            startActivity(toDrive)
+        } catch (_: android.content.ActivityNotFoundException) {
+            startActivity(Intent.createChooser(send, file.name))
         }
     }
 

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Drive recordings shared to Google Drive (TrackingService.startRecording). -->
+<paths>
+    <external-files-path name="drives" path="drives/" />
+    <files-path name="drives_internal" path="drives/" />
+</paths>

@@ -321,12 +321,14 @@ class TrackingService : Service(), SensorEventListener {
         return rec.file.name
     }
 
-    fun stopRecording() {
-        val rec = recorder ?: return
+    /** Returns the finished CSV, or null if nothing was recording. */
+    fun stopRecording(): File? {
+        val rec = recorder ?: return null
         recorder = null
         blackoutEndsAtMs = 0L // a half-finished blackout is not scored
         rec.close()
         _state.value = _state.value.copy(recording = false, testBlackoutEndsAtMs = 0L, nextTestBlackoutAtMs = 0L)
+        return rec.file
     }
 
     private fun startTestBlackout(now: Long) {
