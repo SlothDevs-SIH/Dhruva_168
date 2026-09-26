@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1565C0</color>
+
+    <!-- Dark Mode Colors (Defaulting to the original RN Dark Palette) -->
+    <color name="background_primary">#080D16</color>
+    <color name="background_secondary">#0D1522</color>
+    <color name="surface">#111C2B</color>
+    <color name="surface_elevated">#18263A</color>
+
+    <color name="brand_cyan">#00D9FF</color>
+    <color name="brand_cyan_secondary">#22E3FF</color>
+    <color name="brand_cyan_glow">#2E00D9FF</color>
+
+    <color name="text_primary">#F5FAFF</color>
+    <color name="text_secondary">#8B9BB4</color>
+    <color name="text_muted">#5E718A</color>
+
+    <color name="border_default">#14FFFFFF</color>
+    <color name="border_active">#5900D9FF</color>
+
+    <color name="glass_primary">#A6111827</color>
+
+    <color name="status_success">#34D399</color>
+    <color name="status_warning">#FBBF24</color>
+    <color name="status_danger">#F87171</color>
+
+    <!-- Sidebar aliases -->
+    <color name="sidebar_background">#05090F</color>
+    <color name="sidebar_text">#F5FAFF</color>
+    <color name="sidebar_subtext">#94A3B8</color>
+</resources>

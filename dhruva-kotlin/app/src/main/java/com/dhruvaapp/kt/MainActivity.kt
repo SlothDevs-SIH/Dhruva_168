@@ -187,7 +187,22 @@ class MainActivity : AppCompatActivity() {
         binding.mapView.onCreate(savedInstanceState)
         binding.mapView.getMapAsync { map ->
             maplibreMap = map
-            map.setStyle(Style.Builder().fromUri(MAP_STYLE_URL)) { style ->
+            map.uiSettings.setCompassMargins(16, 250, 16, 16)
+            
+            val isDark = viewModel.uiState.value.isDarkMode
+            val mapStyleUrl = if (isDark) "https://tiles.openfreemap.org/styles/dark" else "https://tiles.openfreemap.org/styles/positron"
+            
+            map.setStyle(Style.Builder().fromUri(mapStyleUrl)) { style ->
+                if (isDark) {
+                        val buildingsLayer = FillLayer("dhruva-2d-buildings-dark", "openmaptiles")
+                            .withSourceLayer("building")
+                            .withProperties(
+                                PropertyFactory.fillColor("#334155"),
+                                PropertyFactory.fillOpacity(0.9f)
+                            )
+                        buildingsLayer.minZoom = 13f
+                        style.addLayer(buildingsLayer)
+                }
                 setUpPositionLayer(style)
                 styleReady = true
             }
@@ -406,7 +421,7 @@ class MainActivity : AppCompatActivity() {
      * OfflineMapPackRepository, hidden while a route is active (same as
      * the RN source). */
     private fun setUpOfflinePackButton() {
-        binding.offlinePackButton.setOnClickListener {
+        binding.offlinePackButtonCard.setOnClickListener {
             val center = trackingService?.state?.value?.fusedLatLon
             android.util.Log.i("OfflinePackButton", "clicked, center=$center")
             if (center != null) {
@@ -416,14 +431,22 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             offlinePackRepository.state.collect { packState ->
                 binding.offlinePackButton.text = when (packState) {
-                    is OfflinePackUiState.Idle -> getString(R.string.download_offline_map)
-                    is OfflinePackUiState.Downloading -> getString(
-                        R.string.downloading,
-                    ) + " ${packState.percentage.toInt()}% (${packState.tileCount} ${getString(R.string.tiles)})"
-                    is OfflinePackUiState.Complete -> getString(
-                        R.string.offline_ready,
-                    ) + " (${packState.tileCount} ${getString(R.string.tiles)}) — ${getString(R.string.tap_to_redownload)}"
-                    is OfflinePackUiState.Error -> "${getString(R.string.download_failed)} — ${getString(R.string.tap_to_retry)}"
+                    is OfflinePackUiState.Idle -> {
+                        binding.offlinePackProgressFill.animate().scaleX(0f).setDuration(200).start()
+                        getString(R.string.download_offline_map)
+                    }
+                    is OfflinePackUiState.Downloading -> {
+                        binding.offlinePackProgressFill.animate().scaleX(packState.percentage.toFloat() / 100f).setDuration(200).start()
+                        getString(R.string.downloading) + " ${packState.percentage.toInt()}% (${packState.tileCount} ${getString(R.string.tiles)})"
+                    }
+                    is OfflinePackUiState.Complete -> {
+                        binding.offlinePackProgressFill.animate().scaleX(1f).setDuration(200).start()
+                        getString(R.string.offline_ready) + " (${packState.tileCount} ${getString(R.string.tiles)}) — ${getString(R.string.tap_to_redownload)}"
+                    }
+                    is OfflinePackUiState.Error -> {
+                        binding.offlinePackProgressFill.animate().scaleX(0f).setDuration(200).start()
+                        "${getString(R.string.download_failed)} — ${getString(R.string.tap_to_retry)}"
+                    }
                 }
             }
         }
@@ -515,7 +538,7 @@ class MainActivity : AppCompatActivity() {
         binding.routeDestinationName.text = route.destination.name
         binding.routeSummary.text = getString(R.string.route_summary_format, route.distanceKm, route.durationMin)
         routeSheetBehavior.state = BottomSheetBehavior.STATE_COLLAPSED
-        binding.offlinePackButton.visibility = android.view.View.GONE
+        binding.offlinePackButtonCard.visibility = android.view.View.GONE
     }
 
     private fun setUpRouteSheet() {
@@ -529,7 +552,7 @@ class MainActivity : AppCompatActivity() {
             trackingService?.activeRoutePolyline = null
             voiceGuidance.stopRoute()
             binding.routeSheet.visibility = android.view.View.GONE
-            binding.offlinePackButton.visibility = android.view.View.VISIBLE
+            binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
             val style = maplibreMap?.style
             style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
                 ?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(emptyList())))
@@ -672,64 +695,49 @@ class MainActivity : AppCompatActivity() {
      * but left the header/driver card fully dark -- a visibly broken
      * toggle, not just an unimplemented one. */
     private fun applyThemeColors(isDarkMode: Boolean, isOnline: Boolean) {
-        binding.menuButton.setBackgroundResource(if (isDarkMode) R.drawable.bg_glass_pill else R.drawable.bg_glass_pill_light)
+        binding.menuButton.setBackgroundResource(R.drawable.bg_glass_pill)
         binding.menuButton.imageTintList = ColorStateList.valueOf(
-            ContextCompat.getColor(this, if (isDarkMode) R.color.text_primary else R.color.light_hamburger_icon),
+            ContextCompat.getColor(this, R.color.text_primary),
         )
 
-        // Offline-warn styling always wins over the dark/light base style,
-        // matching App.tsx's style-array precedence
-        // ([base, !isDarkMode && Light, !isOnline && Warn]).
         binding.offlineStatusPill.setBackgroundResource(
-            when {
-                !isOnline -> R.drawable.bg_offline_pill_warn
-                isDarkMode -> R.drawable.bg_glass_pill
-                else -> R.drawable.bg_glass_pill_light
-            },
+            if (!isOnline) R.drawable.bg_offline_pill_warn else R.drawable.bg_glass_pill
         )
         binding.offlineStatusText.setTextColor(
             ContextCompat.getColor(
                 this,
-                when {
-                    !isOnline -> R.color.status_warning
-                    isDarkMode -> R.color.brand_cyan
-                    else -> R.color.light_offline_text
-                },
-            ),
+                if (!isOnline) R.color.status_warning else R.color.brand_cyan
+            )
         )
 
         binding.driverCard.setCardBackgroundColor(
-            ContextCompat.getColor(this, if (isDarkMode) R.color.surface else android.R.color.white),
+            ContextCompat.getColor(this, R.color.surface),
         )
 
-        binding.speedBox.setBackgroundResource(if (isDarkMode) R.drawable.bg_speed_box else R.drawable.bg_speed_box_light)
+        binding.speedBox.setBackgroundResource(R.drawable.bg_speed_box)
         binding.speedNumber.setTextColor(
-            ContextCompat.getColor(this, if (isDarkMode) R.color.surface else android.R.color.white),
+            ContextCompat.getColor(this, R.color.text_primary),
         )
         binding.statusBadgeText.setTextColor(
-            ContextCompat.getColor(this, if (isDarkMode) R.color.text_primary else R.color.light_status_badge_text),
+            ContextCompat.getColor(this, R.color.text_primary),
         )
         binding.headingText.setTextColor(
-            ContextCompat.getColor(this, if (isDarkMode) R.color.text_secondary else R.color.light_heading_text),
+            ContextCompat.getColor(this, R.color.text_secondary),
         )
 
         val followingRecenter = isFollowingUser
         binding.recenterButton.setBackgroundResource(
-            when {
-                followingRecenter -> R.drawable.bg_glass_pill_active
-                isDarkMode -> R.drawable.bg_glass_pill
-                else -> R.drawable.bg_glass_pill_light
-            },
+            if (followingRecenter) R.drawable.bg_glass_pill_active else R.drawable.bg_glass_pill
         )
         binding.recenterButton.imageTintList = ColorStateList.valueOf(
             ContextCompat.getColor(
                 this,
-                if (followingRecenter) R.color.brand_cyan else if (isDarkMode) R.color.text_primary else R.color.light_map_control_icon,
-            ),
+                if (followingRecenter) R.color.brand_cyan else R.color.text_primary
+            )
         )
 
         binding.searchResultsCard.setCardBackgroundColor(
-            ContextCompat.getColor(this, if (isDarkMode) R.color.surface else R.color.light_search_card_bg),
+            ContextCompat.getColor(this, R.color.surface),
         )
         searchAdapter.setDarkMode(isDarkMode)
     }
@@ -746,7 +754,9 @@ class MainActivity : AppCompatActivity() {
      * this can't regress on a different status bar height/device. */
     private fun applyStatusBarInsets() {
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.drawerLayout) { _, insets ->
-            val statusBarHeight = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top
+            val systemBars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            val statusBarHeight = systemBars.top
+            val navBarHeight = systemBars.bottom
             // menuButton no longer gets its own inset here -- it's nested
             // inside topBarContainer's header row now (not a standalone
             // top-level FAB), so topBarContainer's own inset below already
@@ -757,6 +767,7 @@ class MainActivity : AppCompatActivity() {
             binding.topBarContainer.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
                 topMargin = statusBarHeight + resources.getDimensionPixelSize(R.dimen.top_overlay_margin)
             }
+            // Also apply bottom insets to the route sheet or floating buttons if necessary (we'll return the insets)
             insets
         }
     }
@@ -776,30 +787,73 @@ class MainActivity : AppCompatActivity() {
      */
     private fun showLanguagePicker() {
         val languages = listOf(
-            "en" to "English",
-            "hi" to "हिन्दी",
-            "mr" to "मराठी",
-            "gu" to "ગુજરાતી",
-            "ta" to "தமிழ்",
-            "te" to "తెలుగు",
-            "kn" to "ಕನ್ನಡ",
-            "bn" to "বাংলা",
-            "pa" to "ਪੰਜਾਬੀ",
+            "en" to "🇬🇧/🇮🇳 English",
+            "hi" to "🇮🇳 हिन्दी",
+            "mr" to "🚩 मराठी",
+            "gu" to "🇮🇳 ગુજરાતી",
+            "ta" to "🇮🇳 தமிழ்",
+            "te" to "🇮🇳 తెలుగు",
+            "kn" to "🇮🇳 ಕನ್ನಡ",
+            "bn" to "🇮🇳 বাংলা",
+            "pa" to "🇮🇳 ਪੰਜਾਬੀ",
         )
-        val labels = languages.map { it.second }.toTypedArray()
-        val currentCode = viewModel.uiState.value.languageCode
-        val currentIndex = languages.indexOfFirst { it.first == currentCode }.coerceAtLeast(0)
+        
+        val bottomSheetDialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+        val context = this
+        val gridLayout = android.widget.GridLayout(context).apply {
+            columnCount = 2
+            rowCount = (languages.size + 1) / 2
+            layoutParams = android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(32, 32, 32, 32)
+        }
 
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-            .setTitle(R.string.language)
-            .setSingleChoiceItems(labels, currentIndex) { dialog, which ->
-                // setApplicationLocales itself happens in the uiState
-                // collector below (applies on cold start too, not just
-                // interactive picks) -- just persist/update state here.
-                viewModel.setLanguageCode(languages[which].first)
-                dialog.dismiss()
+        languages.forEach { (code, label) ->
+            val card = com.google.android.material.card.MaterialCardView(context).apply {
+                radius = 24f
+                cardElevation = 4f
+                setCardBackgroundColor(ContextCompat.getColor(context, R.color.surface))
+                layoutParams = android.widget.GridLayout.LayoutParams().apply {
+                    width = 0
+                    height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                    columnSpec = android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)
+                    setMargins(16, 16, 16, 16)
+                }
+                setOnClickListener {
+                    viewModel.setLanguageCode(code)
+                    bottomSheetDialog.dismiss()
+                }
             }
-            .show()
+            val textView = android.widget.TextView(context).apply {
+                text = label
+                textSize = 18f
+                gravity = android.view.Gravity.CENTER
+                setPadding(24, 32, 24, 32)
+                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+            }
+            card.addView(textView)
+            gridLayout.addView(card)
+        }
+
+        val container = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundColor(ContextCompat.getColor(context, R.color.background_primary))
+            
+            val title = android.widget.TextView(context).apply {
+                text = getString(R.string.language)
+                textSize = 22f
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(ContextCompat.getColor(context, R.color.text_primary))
+                setPadding(48, 48, 48, 16)
+            }
+            addView(title)
+            addView(gridLayout)
+        }
+
+        bottomSheetDialog.setContentView(container)
+        bottomSheetDialog.show()
     }
 
     private fun setUpPositionLayer(style: Style) {
@@ -876,27 +930,16 @@ class MainActivity : AppCompatActivity() {
                 PropertyFactory.circleOpacity(0f),
             ),
         )
-        style.addLayer(
-            CircleLayer(POSITION_LAYER_ID, POSITION_SOURCE_ID).withProperties(
-                PropertyFactory.circleRadius(POSITION_DOT_RADIUS),
-                PropertyFactory.circleColor("#1565C0"),
-                PropertyFactory.circleStrokeWidth(2f),
-                PropertyFactory.circleStrokeColor("#FFFFFF"),
-            ),
-        )
-        style.addImage(DIRECTION_ARROW_IMAGE_ID, drawableToBitmap(ContextCompat.getDrawable(this, R.drawable.ic_direction_arrow)!!))
+        // User Location Indicator: Isosceles Triangle, strictly pointing up (viewport aligned)
+        style.addImage(DIRECTION_ARROW_IMAGE_ID, drawableToBitmap(ContextCompat.getDrawable(this, R.drawable.ic_isosceles_triangle)!!))
         style.addLayer(
             SymbolLayer(POSITION_ARROW_LAYER_ID, POSITION_SOURCE_ID).withProperties(
                 PropertyFactory.iconImage(DIRECTION_ARROW_IMAGE_ID),
-                // "map" alignment means icon-rotate is a compass bearing
-                // that the map itself keeps oriented correctly as the
-                // camera rotates -- equivalent to (but simpler than)
-                // DhruvaMarker.tsx's manual `headingDeg - mapBearing`.
-                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
-                PropertyFactory.iconRotate(Expression.get("heading")),
+                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
                 PropertyFactory.iconAllowOverlap(true),
-                PropertyFactory.iconSize(0.7f),
-            ),
+                PropertyFactory.iconIgnorePlacement(true),
+                PropertyFactory.iconSize(0.7f)
+            )
         )
         startPulsingPositionRing(style)
     }
@@ -909,9 +952,9 @@ class MainActivity : AppCompatActivity() {
      * anything larger. */
     private fun buildConfidenceCirclePolygon(center: LatLon, radiusMetres: Double, numPoints: Int = 48): Polygon {
         val coords = (0..numPoints).map { i ->
-            val angle = (i.toDouble() / numPoints) * 2 * PI
-            val dx = radiusMetres * cos(angle)
-            val dy = radiusMetres * sin(angle)
+            val angle = (i.toDouble() / numPoints) * 2 * Math.PI
+            val dx = radiusMetres * Math.cos(angle)
+            val dy = radiusMetres * Math.sin(angle)
             val point = localXYToLatLon(dx, dy, center.lat, center.lon)
             Point.fromLngLat(point.lon, point.lat)
         }
@@ -1098,26 +1141,24 @@ class MainActivity : AppCompatActivity() {
             map.cameraPosition = CameraPosition.Builder()
                 .target(LatLng(displayLatLon.lat, displayLatLon.lon))
                 .zoom(DEFAULT_ZOOM)
+                .tilt(40.0)
+                .bearing(s.headingDeg ?: 0.0)
                 .build()
         } else if (isFollowingUser) {
-            // Real bug found live (2026-09-24): easeCamera(..., 300) was
-            // called on every state emission from a 10Hz tick loop -- a
-            // new 300ms animation started every 100ms, so the camera was
-            // perpetually mid-animation and MapLibre's gesture detector
-            // never got a settled moment to recognize taps/swipes at all
-            // (confirmed: even the hamburger menu button and a plain map
-            // swipe stopped responding entirely). A direct, non-animated
-            // position set has no such "always animating" state and
-            // still looks smooth at 10Hz since the position deltas
-            // between ticks are small. Only applied while isFollowingUser
-            // (App.tsx's camera `center` prop is similarly conditional) —
-            // a manual pan/zoom (setUpCameraFollowTracking) suspends this
-            // until the user taps recenter again.
+            // Course-Up Navigation Camera: a direct (non-animated) position
+            // set, not easeCamera/animateCamera. This state collector fires
+            // at the tracking service's ~10Hz tick rate, and an animated
+            // camera move re-started every ~100ms never lets MapLibre's
+            // gesture detector see a settled frame -- taps/swipes on the
+            // map stop registering entirely (regressed once already, see
+            // git history). A direct set has no such "always animating"
+            // state and still looks smooth at 10Hz since position/bearing
+            // deltas between ticks are small.
             map.cameraPosition = CameraPosition.Builder()
                 .target(LatLng(displayLatLon.lat, displayLatLon.lon))
                 .zoom(map.cameraPosition.zoom)
-                .bearing(map.cameraPosition.bearing)
-                .tilt(map.cameraPosition.tilt)
+                .bearing(s.headingDeg ?: map.cameraPosition.bearing)
+                .tilt(40.0)
                 .build()
         }
     }

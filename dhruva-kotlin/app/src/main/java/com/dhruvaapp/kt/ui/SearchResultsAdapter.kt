@@ -45,10 +45,10 @@ class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
         holder.binding.resultName.text = item.name
         holder.binding.resultAddress.text = item.address
         holder.binding.resultName.setTextColor(
-            ContextCompat.getColor(context, if (isDarkMode) R.color.text_primary else R.color.light_offline_text),
+            ContextCompat.getColor(context, R.color.text_primary),
         )
         holder.binding.resultAddress.setTextColor(
-            ContextCompat.getColor(context, if (isDarkMode) R.color.text_secondary else R.color.light_gps_text),
+            ContextCompat.getColor(context, R.color.text_secondary),
         )
         holder.binding.root.setOnClickListener { onSelect(item) }
     }

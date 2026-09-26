@@ -26,78 +26,79 @@
             android:layout_margin="12dp"
             android:orientation="vertical">
 
-            <!-- Header row: hamburger + search + offline status pill. -->
-            <LinearLayout
+            <!-- Header row: Google Maps style FloatingSearchBar. -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/floatingSearchBar"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="56dp"
                 android:layout_marginBottom="12dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                app:cardBackgroundColor="@color/surface"
+                app:cardCornerRadius="28dp"
+                app:cardElevation="6dp">
 
-                <ImageButton
-                    android:id="@+id/menuButton"
-                    android:layout_width="44dp"
-                    android:layout_height="44dp"
-                    android:background="@drawable/bg_glass_pill"
-                    android:contentDescription="@string/menu"
-                    android:padding="10dp"
-                    android:src="@drawable/ic_menu"
-                    app:tint="@color/text_primary" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <com.google.android.material.card.MaterialCardView
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_marginHorizontal="8dp"
-                    android:layout_weight="1"
-                    app:cardBackgroundColor="@color/glass_primary"
-                    app:cardCornerRadius="24dp"
-                    app:cardElevation="4dp"
-                    app:strokeColor="@color/border_active"
-                    app:strokeWidth="1dp">
+                    <ImageButton
+                        android:id="@+id/menuButton"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="4dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/menu"
+                        android:src="@drawable/ic_menu"
+                        app:tint="@color/text_primary" />
 
                     <EditText
                         android:id="@+id/searchInput"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:background="@android:color/transparent"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:background="@null"
                         android:hint="@string/search_hint"
                         android:imeOptions="actionSearch"
                         android:inputType="text"
                         android:maxLines="1"
-                        android:paddingHorizontal="16dp"
+                        android:paddingHorizontal="8dp"
                         android:textColor="@color/text_primary"
-                        android:textColorHint="@color/text_secondary" />
-                </com.google.android.material.card.MaterialCardView>
+                        android:textColorHint="@color/text_secondary"
+                        android:textSize="16sp" />
 
-                <LinearLayout
-                    android:id="@+id/offlineStatusPill"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_glass_pill"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingHorizontal="10dp"
-                    android:paddingVertical="6dp">
-
-                    <TextView
-                        android:id="@+id/offlineStatusIcon"
+                    <LinearLayout
+                        android:id="@+id/offlineStatusPill"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="4dp"
-                        android:text="🌐"
-                        android:textSize="11sp" />
+                        android:layout_marginEnd="12dp"
+                        android:background="@drawable/bg_glass_pill"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="6dp">
 
-                    <TextView
-                        android:id="@+id/offlineStatusText"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/online"
-                        android:textColor="@color/brand_cyan"
-                        android:textSize="10sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/offlineStatusIcon"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="4dp"
+                            android:text="🌐"
+                            android:textSize="14sp" />
+
+                        <TextView
+                            android:id="@+id/offlineStatusText"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/online"
+                            android:textColor="@color/brand_cyan"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                 </LinearLayout>
-            </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
+            <!-- Quick Suggestions (Empty State) & Search Results Card -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/searchResultsCard"
                 android:layout_width="match_parent"
@@ -105,14 +106,51 @@
                 android:layout_marginBottom="8dp"
                 android:visibility="gone"
                 app:cardBackgroundColor="@color/surface"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="4dp">
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/searchResultsList"
+                app:cardCornerRadius="16dp"
+                app:cardElevation="6dp">
+                
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:maxHeight="400dp" />
+                    android:orientation="vertical">
+
+                    <!-- Standard Search Results List -->
+                    <androidx.recyclerview.widget.RecyclerView
+                        android:id="@+id/searchResultsList"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:maxHeight="350dp" />
+
+                    <!-- Quick Suggestions Grid (shown when search is focused but empty) -->
+                    <GridLayout
+                        android:id="@+id/quickSuggestionsGrid"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:columnCount="1"
+                        android:padding="8dp"
+                        android:visibility="gone">
+                        
+                        <!-- These will be populated dynamically or styled as distinct items -->
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:padding="12dp"
+                            android:text="🏥 Top Medical: Ruby Hall Clinic, Sassoon Hospital"
+                            android:textColor="@color/text_primary" />
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:padding="12dp"
+                            android:text="🎓 Top Engineering: COEP, MIT Pune"
+                            android:textColor="@color/text_primary" />
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:padding="12dp"
+                            android:text="🏛️ Top Landmarks: Pune Railway Station, Shaniwar Wada"
+                            android:textColor="@color/text_primary" />
+                    </GridLayout>
+                </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
             <!-- Driver card: speed chip + status/heading + language/diagnostics
@@ -406,15 +444,37 @@
 
         <!-- Offline map pack button — hidden while a route is active,
              matching App.tsx's OfflinePackButton placement. -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/offlinePackButton"
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/offlinePackButtonCard"
             android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_height="48dp"
             android:layout_gravity="bottom|center_horizontal"
             android:layout_marginBottom="72dp"
-            android:backgroundTint="@color/surface_elevated"
-            android:textColor="@color/text_primary"
-            android:text="@string/download_offline_map" />
+            android:clickable="true"
+            android:focusable="true"
+            android:foreground="?attr/selectableItemBackground"
+            app:cardBackgroundColor="@color/surface_elevated"
+            app:cardCornerRadius="24dp"
+            app:cardElevation="4dp">
+
+            <View
+                android:id="@+id/offlinePackProgressFill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/status_success"
+                android:transformPivotX="0dp"
+                android:scaleX="0" />
+
+            <TextView
+                android:id="@+id/offlinePackButton"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:paddingHorizontal="24dp"
+                android:text="@string/download_offline_map"
+                android:textColor="@color/text_primary"
+                android:textStyle="bold" />
+        </com.google.android.material.card.MaterialCardView>
 
         <!-- Animated launch splash — port of SplashScreen.tsx
              (tech/UI-engineer branch): logo fade+scale in, 2s hold, fade
