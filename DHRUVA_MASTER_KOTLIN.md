@@ -605,8 +605,9 @@ Yes. AVNet/DMDVDR (Qian et al., *Satellite Navigation*, June 2025) is the closes
 | `DHRUVA_PRIOR_ART_AND_COMPETITIVE_ANALYSIS.md` | Full literature map backing §7 — verified 2026-09-09; extended by Perplexity research pass 2026-09-11 |
 | `DHRUVA_PERPLEXITY_MASTER_PROMPT.md` | The reusable research prompt used to generate the prior-art analysis |
 | `README.md` (ml/) | ML pipeline documentation — **accurate and current** |
-| `TEST_COVERAGE_REPORT.md` | Claims ~215 tests / ~98% coverage — **disputed**, see Discrepancy Log |
-| `dhruva_ppt_final.pptx` | Presentation deck — slide 3 has known inaccuracies (see §2 above) |
+| `_TO_BE_DELETED/TEST_COVERAGE_REPORT.md` | **Archived 2026-09-26** (repo cleanup, not deleted). Claimed ~215 tests / ~98% coverage — disputed and superseded; the real, current, live-verifiable count (91 tests) is in this doc's Discrepancy Log. Kept only for historical record. |
+| `_TO_BE_DELETED/dhruva_ppt_final.pptx` | **Archived 2026-09-26** (repo cleanup, not deleted) — superseded by `finalppt.pptx`, the current official SIH idea-submission deck. Slide 3 had known inaccuracies; not the active pitch material. |
+| `finalppt.pptx` | **Current** official SIH idea-submission deck (added 2026-09-26) — source of the USPs discussed in the top-of-document status section. Tech-stack slide still needs correcting (React Native/Node.js/MongoDB claims don't match the actual Kotlin, no-backend build). |
 | `dhruva_explained (1).html` | Plain-language project explainer |
 | `dhruva_code_ownership_guide.html` | Code ownership reference |
 | `dhruva_master_kotlin.html` | HTML render of this document, with clickable DOI/arXiv/GitHub citation links |
