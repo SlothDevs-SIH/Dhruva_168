@@ -154,6 +154,37 @@ class MainActivity : AppCompatActivity() {
     private var isFollowingUser = true
     private var showDiagnostics = false
 
+    // Display-only heading smoothing for the course-up camera bearing and
+    // the position-arrow rotation — separate from (and never feeding back
+    // into) fusion/OrientationFilter's own smoothing. That filter's output
+    // is still reasonably noisy tick-to-tick (fine for the numeric compass
+    // readout), but here it drives an *instant, non-animated* map bearing
+    // and icon-rotate update every ~100ms with zero interpolation, so any
+    // residual noise shows up as visible on-screen shake. A deadband plus a
+    // slower circular low-pass here fixes that without touching the shared,
+    // tested fusion filter other consumers (diagnostics panel) depend on.
+    private var displayHeadingDeg: Double? = null
+
+    private fun smoothedDisplayHeading(rawHeadingDeg: Double?): Double? {
+        val raw = rawHeadingDeg ?: return displayHeadingDeg
+        val current = displayHeadingDeg
+        if (current == null) {
+            displayHeadingDeg = raw
+            return raw
+        }
+        val diffRad = Math.atan2(
+            Math.sin((raw - current) * (Math.PI / 180.0)),
+            Math.cos((raw - current) * (Math.PI / 180.0)),
+        )
+        val diffDeg = diffRad * (180.0 / Math.PI)
+        if (Math.abs(diffDeg) < 1.5) {
+            return current // deadband — ignore sub-1.5-degree sensor noise
+        }
+        val smoothed = (current + 0.2 * diffDeg + 360.0) % 360.0
+        displayHeadingDeg = smoothed
+        return smoothed
+    }
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as TrackingService.LocalBinder
@@ -187,7 +218,8 @@ class MainActivity : AppCompatActivity() {
         binding.mapView.onCreate(savedInstanceState)
         binding.mapView.getMapAsync { map ->
             maplibreMap = map
-            map.uiSettings.setCompassMargins(16, 250, 16, 16)
+            map.uiSettings.compassGravity = android.view.Gravity.TOP or android.view.Gravity.END
+            map.uiSettings.setCompassMargins(0, 350, 48, 0)
             
             val isDark = viewModel.uiState.value.isDarkMode
             val mapStyleUrl = if (isDark) "https://tiles.openfreemap.org/styles/dark" else "https://tiles.openfreemap.org/styles/positron"
@@ -574,6 +606,10 @@ class MainActivity : AppCompatActivity() {
             android.util.Log.i("MenuButton", "clicked")
             binding.drawerLayout.openDrawer(GravityCompat.START)
         }
+        
+        binding.layersButton.setOnClickListener {
+            binding.drawerLayout.openDrawer(GravityCompat.START)
+        }
 
         drawer.themeToggleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (!isChecked) return@addOnButtonCheckedListener
@@ -879,12 +915,23 @@ class MainActivity : AppCompatActivity() {
             ),
         )
 
-        // Route polyline first so the position marker draws on top of it.
+        // Route outline (casing)
         style.addSource(GeoJsonSource(ROUTE_SOURCE_ID))
         style.addLayer(
+            LineLayer(ROUTE_LAYER_ID + "_outline", ROUTE_SOURCE_ID).withProperties(
+                PropertyFactory.lineColor("#2A56C6"), // Darker blue outline
+                PropertyFactory.lineWidth(8f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            ),
+        )
+        // Route inner line
+        style.addLayer(
             LineLayer(ROUTE_LAYER_ID, ROUTE_SOURCE_ID).withProperties(
-                PropertyFactory.lineColor("#00D9FF"),
-                PropertyFactory.lineWidth(4f),
+                PropertyFactory.lineColor("#4285F4"), // Google Maps Blue
+                PropertyFactory.lineWidth(5f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
             ),
         )
 
@@ -930,12 +977,20 @@ class MainActivity : AppCompatActivity() {
                 PropertyFactory.circleOpacity(0f),
             ),
         )
-        // User Location Indicator: Isosceles Triangle, strictly pointing up (viewport aligned)
+        // User Location Indicator: Isosceles Triangle, rotated to true heading.
+        // "map" alignment means icon-rotate is a compass bearing that
+        // MapLibre itself keeps correctly oriented as the camera/course-up
+        // bearing changes -- NOT "viewport" with no iconRotate, which was
+        // tried here and silently freezes the arrow pointing straight up on
+        // screen regardless of actual device heading the instant the camera
+        // isn't perfectly course-up-following (manual pan, or before the
+        // first fix) -- exactly the "compass looks wrong" symptom.
         style.addImage(DIRECTION_ARROW_IMAGE_ID, drawableToBitmap(ContextCompat.getDrawable(this, R.drawable.ic_isosceles_triangle)!!))
         style.addLayer(
             SymbolLayer(POSITION_ARROW_LAYER_ID, POSITION_SOURCE_ID).withProperties(
                 PropertyFactory.iconImage(DIRECTION_ARROW_IMAGE_ID),
-                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_VIEWPORT),
+                PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+                PropertyFactory.iconRotate(Expression.get("heading")),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
                 PropertyFactory.iconSize(0.7f)
@@ -1127,8 +1182,10 @@ class MainActivity : AppCompatActivity() {
             voiceGuidance.onPositionUpdate(fusedLatLon, distToDestM)
         }
 
+        val displayHeading = smoothedDisplayHeading(s.headingDeg)
+
         val source = style.getSourceAs<GeoJsonSource>(POSITION_SOURCE_ID)
-        val properties = JsonObject().apply { addProperty("heading", s.headingDeg ?: 0.0) }
+        val properties = JsonObject().apply { addProperty("heading", displayHeading ?: 0.0) }
         source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(displayLatLon.lon, displayLatLon.lat), properties))
 
         val confidenceSource = style.getSourceAs<GeoJsonSource>(CONFIDENCE_SOURCE_ID)
@@ -1142,7 +1199,7 @@ class MainActivity : AppCompatActivity() {
                 .target(LatLng(displayLatLon.lat, displayLatLon.lon))
                 .zoom(DEFAULT_ZOOM)
                 .tilt(40.0)
-                .bearing(s.headingDeg ?: 0.0)
+                .bearing(displayHeading ?: 0.0)
                 .build()
         } else if (isFollowingUser) {
             // Course-Up Navigation Camera: a direct (non-animated) position
@@ -1157,7 +1214,7 @@ class MainActivity : AppCompatActivity() {
             map.cameraPosition = CameraPosition.Builder()
                 .target(LatLng(displayLatLon.lat, displayLatLon.lon))
                 .zoom(map.cameraPosition.zoom)
-                .bearing(s.headingDeg ?: map.cameraPosition.bearing)
+                .bearing(displayHeading ?: map.cameraPosition.bearing)
                 .tilt(40.0)
                 .build()
         }

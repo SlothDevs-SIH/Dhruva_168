@@ -338,9 +338,12 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
  */
 suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): RouteData {
     try {
-        val osrmUrl = "https://router.project-osrm.org/route/v1/driving/" +
-            "$startLon,$startLat;${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true"
-        val request = Request.Builder().url(osrmUrl).build()
+        // instructionsType=text is required -- without it TomTom omits the
+        // "guidance" object entirely, so `steps` below silently ends up
+        // empty (verified against a live response) and turn-by-turn/voice
+        // guidance has nothing to announce.
+        val tomtomUrl = "https://api.tomtom.com/routing/1/calculateRoute/$startLat,$startLon:${dest.lat},${dest.lon}/json?instructionsType=text&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
+        val request = Request.Builder().url(tomtomUrl).build()
         val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
         response.use { r ->
             if (r.isSuccessful) {
@@ -350,35 +353,38 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
                     val routes = json.optJSONArray("routes")
                     if (routes != null && routes.length() > 0) {
                         val route = routes.getJSONObject(0)
-                        val coordsJson = route.getJSONObject("geometry").getJSONArray("coordinates")
-                        val coordinates = (0 until coordsJson.length()).map { i ->
-                            val pair = coordsJson.getJSONArray(i)
-                            pair.getDouble(0) to pair.getDouble(1) // (lon, lat)
+                        val summary = route.getJSONObject("summary")
+                        val legs = route.getJSONArray("legs")
+                        val points = legs.getJSONObject(0).getJSONArray("points")
+                        
+                        val coordinates = (0 until points.length()).map { i ->
+                            val pt = points.getJSONObject(i)
+                            pt.getDouble("longitude") to pt.getDouble("latitude")
                         }
+                        
                         val steps = mutableListOf<RouteStep>()
-                        val legs = route.optJSONArray("legs")
-                        if (legs != null) {
-                            for (legIdx in 0 until legs.length()) {
-                                val stepsJson = legs.getJSONObject(legIdx).optJSONArray("steps") ?: continue
-                                for (i in 0 until stepsJson.length()) {
-                                    val stepJson = stepsJson.getJSONObject(i)
-                                    val maneuver = stepJson.getJSONObject("maneuver")
-                                    val loc = maneuver.getJSONArray("location")
-                                    steps.add(
-                                        RouteStep(
-                                            type = maneuver.getString("type"),
-                                            modifier = maneuver.optString("modifier").takeIf { it.isNotBlank() },
-                                            streetName = stepJson.optString("name"),
-                                            location = LatLon(lat = loc.getDouble(1), lon = loc.getDouble(0)),
-                                        ),
+                        // TomTom returns instructions under 'guidance.instructions'
+                        val guidance = route.optJSONObject("guidance")
+                        val instructions = guidance?.optJSONArray("instructions")
+                        if (instructions != null) {
+                            for (i in 0 until instructions.length()) {
+                                val inst = instructions.getJSONObject(i)
+                                val pt = inst.getJSONObject("point")
+                                steps.add(
+                                    RouteStep(
+                                        type = inst.optString("maneuver"),
+                                        modifier = null,
+                                        streetName = inst.optString("street"),
+                                        location = LatLon(lat = pt.getDouble("latitude"), lon = pt.getDouble("longitude"))
                                     )
-                                }
+                                )
                             }
                         }
+                        
                         return RouteData(
                             destination = dest,
-                            distanceKm = round(route.getDouble("distance") / 100) / 10,
-                            durationMin = max(1, round(route.getDouble("duration") / 60).toInt()),
+                            distanceKm = round(summary.getDouble("lengthInMeters") / 100) / 10,
+                            durationMin = max(1, round(summary.getDouble("travelTimeInSeconds") / 60).toInt()),
                             coordinates = coordinates,
                             steps = steps,
                         )
@@ -387,7 +393,7 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
             }
         }
     } catch (e: Exception) {
-        Log.i(TAG, "OSRM route fetch failed, using direct waypoint route: ${e.message}")
+        Log.i(TAG, "TomTom route fetch failed, using direct waypoint route: ${e.message}")
     }
 
     // Fallback: interpolated waypoints connecting start and destination.

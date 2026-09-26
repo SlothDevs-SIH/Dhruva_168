@@ -330,19 +330,35 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- Recenter button — port of App.tsx's rightControls/mapControlBtn. -->
-        <ImageButton
-            android:id="@+id/recenterButton"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
+        <!-- Google Maps style FABs -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
             android:layout_gravity="end|bottom"
             android:layout_marginEnd="16dp"
             android:layout_marginBottom="160dp"
-            android:background="@drawable/bg_glass_pill_active"
-            android:contentDescription="@string/recenter"
-            android:padding="12dp"
-            android:src="@drawable/ic_recenter"
-            app:tint="@color/brand_cyan" />
+            android:orientation="vertical">
+
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
+                android:id="@+id/layersButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="16dp"
+                android:contentDescription="Map Layers"
+                android:src="@drawable/ic_menu"
+                app:backgroundTint="@color/surface"
+                app:tint="@color/text_primary"
+                app:fabSize="mini" />
+
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
+                android:id="@+id/recenterButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/recenter"
+                android:src="@drawable/ic_recenter"
+                app:backgroundTint="@color/surface"
+                app:tint="@color/brand_cyan" />
+        </LinearLayout>
 
         <!-- Turn-by-turn / route-info bottom sheet (replaces BottomSheet.tsx). -->
         <com.google.android.material.card.MaterialCardView
@@ -351,22 +367,32 @@
             android:layout_height="wrap_content"
             android:visibility="gone"
             app:cardBackgroundColor="@color/surface"
-            app:cardCornerRadius="0dp"
-            app:cardElevation="8dp"
+            app:cardCornerRadius="24dp"
+            app:cardElevation="16dp"
             app:layout_behavior="com.google.android.material.bottomsheet.BottomSheetBehavior">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="20dp">
+                android:paddingTop="8dp"
+                android:paddingBottom="20dp"
+                android:paddingHorizontal="20dp">
+                
+                <!-- Drag Handle -->
+                <View
+                    android:layout_width="32dp"
+                    android:layout_height="4dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginBottom="12dp"
+                    android:background="#D1D5DB" />
 
                 <TextView
                     android:id="@+id/routeDestinationName"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:textColor="@color/text_primary"
-                    android:textSize="17sp"
+                    android:textSize="20sp"
                     android:textStyle="bold" />
 
                 <TextView
