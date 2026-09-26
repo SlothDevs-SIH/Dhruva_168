@@ -99,13 +99,13 @@ class TestRunUkfPipeline:
         v_ms = 10.0
         true_y = v_ms * (t_ms / 1000.0)
         true_x = np.zeros(n)
-        gps_speed_kmh = np.full(n, v_ms * 3.6)
+        gps_speed_ms = np.full(n, v_ms)
         gps_acc_m = np.full(n, 5.0)
         gps_valid = np.ones(n, dtype=bool)
         centers = np.array([0])
         pred_v_kmh = np.array([v_ms * 3.6])
 
-        fx, fy = pe.run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_kmh, gps_acc_m, gps_valid,
+        fx, fy = pe.run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_ms, gps_acc_m, gps_valid,
                                       centers, pred_v_kmh, blackout_start_idx=n, blackout_end_idx=n,
                                       start_x=0.0, start_y=0.0)
         assert fx[-1] == pytest.approx(true_x[-1], abs=5.0)
@@ -125,14 +125,14 @@ class TestRunUkfPipeline:
         v_ms = 10.0
         true_y = v_ms * (t_ms / 1000.0)
         true_x = np.zeros(n)
-        gps_speed_kmh = np.full(n, v_ms * 3.6)
+        gps_speed_ms = np.full(n, v_ms)
         gps_acc_m = np.full(n, 5.0)
         gps_valid = np.ones(n, dtype=bool)
         centers = np.arange(0, n, 10)
         pred_v_kmh = np.full(len(centers), v_ms * 3.6)
 
         blackout_start, blackout_end = 100, 200
-        fx, fy = pe.run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_kmh, gps_acc_m, gps_valid,
+        fx, fy = pe.run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_ms, gps_acc_m, gps_valid,
                                       centers, pred_v_kmh, blackout_start, blackout_end, 0.0, 0.0)
 
         err_at_blackout_end = np.hypot(fx[blackout_end] - true_x[blackout_end], fy[blackout_end] - true_y[blackout_end])
@@ -205,3 +205,24 @@ class TestCliSmoke:
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+class TestGpsSpeedUnits:
+    """The IO-VNBD column says km/h but holds m/s on real files; detection is by data, not header."""
+
+    def _track(self, v_ms, n=3000):
+        t_ms = np.arange(n, dtype=np.float64) * 100.0
+        y = v_ms * t_ms / 1000.0
+        return t_ms, np.zeros(n), y, np.ones(n, dtype=bool)
+
+    def test_column_in_ms_is_kept(self):
+        t_ms, x, y, valid = self._track(8.0)
+        out, units = pe.gps_speed_column_to_ms(np.full(len(t_ms), 8.0), t_ms, x, y, valid)
+        assert units.startswith("m/s")
+        assert out[0] == pytest.approx(8.0)
+
+    def test_column_in_kmh_is_converted(self):
+        t_ms, x, y, valid = self._track(8.0)
+        out, units = pe.gps_speed_column_to_ms(np.full(len(t_ms), 8.0 * 3.6), t_ms, x, y, valid)
+        assert units.startswith("km/h")
+        assert out[0] == pytest.approx(8.0)

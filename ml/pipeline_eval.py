@@ -197,6 +197,30 @@ def along_cross_track_error(fx: float, fy: float, tx: float, ty: float, tangent:
     return along, cross
 
 
+def gps_speed_column_to_ms(speed_col: np.ndarray, t_ms: np.ndarray, gps_x: np.ndarray, gps_y: np.ndarray,
+                           gps_valid: np.ndarray) -> tuple[np.ndarray, str]:
+    """IO-VNBD's S-files label this column "GPS SPEED (Kmh)", but on S-M.csv
+    it is actually m/s: it matches speed derived from the GPS positions
+    themselves with a median ratio of ~1.1 (would be ~3.6 if it were km/h).
+    Treating it as km/h made every GPS velocity observation 3.6x too slow,
+    so the UKF's bias state "learned" a ~20 km/h model bias that didn't
+    exist and subtracted it during the blackout. Decide per file from the
+    data instead of trusting the header."""
+    step = 100  # 10 s at 10 Hz — long enough to span several real GPS fixes
+    idx = np.arange(0, len(t_ms) - step, step)
+    idx = idx[gps_valid[idx] & gps_valid[idx + step]]
+    dt = (t_ms[idx + step] - t_ms[idx]) / 1000.0
+    pos_speed = np.hypot(gps_x[idx + step] - gps_x[idx], gps_y[idx + step] - gps_y[idx]) / np.where(dt > 0, dt, np.nan)
+    col = np.array([np.nanmean(speed_col[i:i + step]) for i in idx])
+    ok = np.isfinite(pos_speed) & np.isfinite(col) & (pos_speed > 0.5) & (pos_speed < 60) & (col > 0.5)
+    if ok.sum() < 10:
+        return speed_col / 3.6, "km/h (assumed: too little moving data to check)"
+    ratio = float(np.median(col[ok] / pos_speed[ok]))
+    if ratio < 2.0:  # ~1 => m/s, ~3.6 => km/h
+        return speed_col.astype(float), f"m/s (column/position-derived ratio {ratio:.2f})"
+    return speed_col / 3.6, f"km/h (column/position-derived ratio {ratio:.2f})"
+
+
 def run_inertial_only(t_ms: np.ndarray, yaw_deg: np.ndarray, centers: np.ndarray, pred_v_kmh: np.ndarray,
                        start_idx: int, end_idx: int, start_x: float, start_y: float) -> tuple[np.ndarray, np.ndarray]:
     """Ablation A: open-loop dead reckoning from (start_x, start_y),
@@ -229,7 +253,7 @@ def run_inertial_only(t_ms: np.ndarray, yaw_deg: np.ndarray, centers: np.ndarray
 
 
 def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, gps_y: np.ndarray,
-                      gps_speed_kmh: np.ndarray, gps_acc_m: np.ndarray, gps_valid: np.ndarray,
+                      gps_speed_ms: np.ndarray, gps_acc_m: np.ndarray, gps_valid: np.ndarray,
                       centers: np.ndarray, pred_v_kmh: np.ndarray,
                       blackout_start_idx: int, blackout_end_idx: int,
                       start_x: float, start_y: float) -> tuple[np.ndarray, np.ndarray]:
@@ -274,7 +298,7 @@ def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, g
             # callback, which fires once per real fix, not once per UI
             # tick). Velocity, like the app's held currentSpeedMs, is still
             # fed every live tick from the last-known reading.
-            ukf.update_velocity_observation(gps_speed_kmh[i] / 3.6, GPS_VELOCITY_NOISE)
+            ukf.update_velocity_observation(gps_speed_ms[i], GPS_VELOCITY_NOISE)
             # Bias calibration: with the unbiased GPS speed above already
             # pinning v tightly, feeding the model's own (biased) reading
             # here attributes most of the residual to the bias state, not
@@ -392,13 +416,15 @@ def main():
     yaw_deg = s_df["orient_1"].to_numpy()
     gps_lat = s_df["gps_lat_deg"].to_numpy()
     gps_lon = s_df["gps_lon_deg"].to_numpy()
-    gps_speed_kmh = s_df["gps_speed_kmh"].to_numpy()
+    gps_speed_col = s_df["gps_speed_kmh"].to_numpy()
     gps_acc_m = s_df["gps_accuracy_m"].to_numpy()
     gps_valid = np.isfinite(gps_lat) & np.isfinite(gps_lon) & (gps_lat != 0) & (gps_lon != 0)
 
     origin_idx = int(np.argmax(gps_valid))
     lat0, lon0 = gps_lat[origin_idx], gps_lon[origin_idx]
     true_x, true_y = latlon_to_local_xy(gps_lat, gps_lon, lat0, lon0)
+    gps_speed_ms, speed_units = gps_speed_column_to_ms(gps_speed_col, t_ms, true_x, true_y, gps_valid)
+    print(f"GPS speed column units detected: {speed_units}")
 
     total_seconds = (t_ms[-1] - t_ms[0]) / 1000.0
     if args.blackout_start_sec is not None:
@@ -426,7 +452,7 @@ def main():
                                 blackout_start_idx, n - 1, true_x[blackout_start_idx], true_y[blackout_start_idx])
 
     # --- Ablation B: model + UKF, GPS-aided outside the blackout ---
-    bx_full, by_full = run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_kmh, gps_acc_m, gps_valid,
+    bx_full, by_full = run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_ms, gps_acc_m, gps_valid,
                                          centers, pred_v_kmh, blackout_start_idx, blackout_end_idx,
                                          true_x[blackout_start_idx], true_y[blackout_start_idx])
     bx, by = bx_full[blackout_start_idx:], by_full[blackout_start_idx:]
