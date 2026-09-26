@@ -31,4 +31,42 @@
     <string name="tap_to_retry">tap to retry</string>
     <string name="tap_to_redownload">tap to re-download</string>
     <string name="tiles">tiles</string>
+<<<<<<< Updated upstream
+=======
+    <string name="no_gps_signal_title">No GPS Signal</string>
+    <string name="tap_map_to_set_location">Tap the map to set your starting location</string>
+    <string name="speed_unit">km/h</string>
+    <string name="stopped">Stopped</string>
+    <string name="driving">Driving</string>
+    <string name="calibrated">Calibrated</string>
+    <string name="aligning">Aligning…</string>
+    <string name="gnss_lost_inertial">GNSS LOST · inertial only</string>
+    <string name="gnss_live">GNSS</string>
+    <string name="recenter">Recenter</string>
+    <string name="info">Info</string>
+    <string name="hide">Hide</string>
+    <string name="online">Online</string>
+    <string name="offline_mode">Offline Mode</string>
+    <string name="search_offline_hint">Offline — search unavailable</string>
+    <string name="search_offline_toast">Search is unavailable offline. Reconnect to search destinations.</string>
+    <string name="search_offline_title">Offline — Connect to internet to search</string>
+    <string name="search_offline_description">Search and live destination suggestions require an internet connection.</string>
+    <string name="monument_label">Historical Landmark</string>
+    <string name="attraction_label">Tourist Attraction</string>
+    <string name="station_label">Transit Station</string>
+    <string name="airport_label">Airport</string>
+    <string name="hospital_label">Hospital</string>
+    <string name="restaurant_label">Restaurant</string>
+    <string-array name="cardinal_directions">
+        <item>N</item>
+        <item>NE</item>
+        <item>E</item>
+        <item>SE</item>
+        <item>S</item>
+        <item>SW</item>
+        <item>W</item>
+        <item>NW</item>
+    </string-array>
+    <string name="diagnostics_title">DIAGNOSTICS — live speed model + fusion</string>
+>>>>>>> Stashed changes
 </resources>

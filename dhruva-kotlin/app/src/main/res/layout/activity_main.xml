@@ -35,6 +35,77 @@
             android:layout_marginEnd="16dp"
             android:orientation="vertical">
 
+<<<<<<< Updated upstream
+=======
+            <!-- Turn-by-Turn Navigation Header Banner (Google Maps style top card) -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/navManeuverBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:visibility="gone"
+                app:cardBackgroundColor="#0D652D"
+                app:cardCornerRadius="20dp"
+                app:cardElevation="8dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="16dp"
+                    android:paddingVertical="12dp">
+
+                    <ImageView
+                        android:id="@+id/navManeuverIcon"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
+                        android:layout_marginEnd="14dp"
+                        android:contentDescription="Next Turn"
+                        android:src="@drawable/ic_turn_right"
+                        app:tint="@android:color/white" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/navManeuverDistance"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="In 250 m"
+                            android:textColor="@android:color/white"
+                            android:textSize="22sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/navManeuverInstruction"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="Turn right"
+                            android:textColor="#E2E8F0"
+                            android:textSize="15sp" />
+                    </LinearLayout>
+
+                    <ImageButton
+                        android:id="@+id/navBannerExitButton"
+                        android:layout_width="40dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="8dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/exit_navigation"
+                        android:src="@drawable/ic_close"
+                        app:tint="@android:color/white" />
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- Header row: Google Maps style FloatingSearchBar. -->
+>>>>>>> Stashed changes
             <com.google.android.material.card.MaterialCardView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -84,12 +155,27 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
+<<<<<<< Updated upstream
                 android:padding="20dp">
+=======
+                android:paddingTop="8dp"
+                android:paddingBottom="20dp"
+                android:paddingHorizontal="18dp">
 
-                <TextView
-                    android:id="@+id/routeDestinationName"
+                <!-- Drag Handle -->
+                <View
+                    android:layout_width="32dp"
+                    android:layout_height="4dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginBottom="10dp"
+                    android:background="#D1D5DB" />
+>>>>>>> Stashed changes
+
+                <!-- Header Row: Destination info on left, Prominent Exit Button on right -->
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+<<<<<<< Updated upstream
                     android:textSize="17sp"
                     android:textStyle="bold" />
 
@@ -99,27 +185,68 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:textSize="14sp" />
+=======
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <!-- Parity note: BottomSheet.tsx's currentInstruction prop
-                     is always the static string "Proceed to route" in the
-                     RN source (App.tsx never computes real per-maneuver
-                     turn-by-turn text from OSRM's route steps), so this
-                     isn't a feature gap to port, it's already at parity. -->
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginEnd="12dp"
+                        android:orientation="vertical">
+>>>>>>> Stashed changes
+
+                        <TextView
+                            android:id="@+id/routeDestinationName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text_primary"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/routeSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:textColor="@color/route_eta"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/exitRouteButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="44dp"
+                        android:paddingHorizontal="14dp"
+                        android:text="@string/exit_navigation"
+                        android:textAllCaps="false"
+                        android:textColor="@android:color/white"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        app:backgroundTint="#EF4444"
+                        app:cornerRadius="22dp"
+                        app:icon="@drawable/ic_close"
+                        app:iconTint="@android:color/white" />
+                </LinearLayout>
+
+                <!-- Maneuver instruction -->
                 <TextView
                     android:id="@+id/routeInstruction"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
+                    android:layout_marginTop="10dp"
                     android:text="@string/proceed_to_route"
+<<<<<<< Updated upstream
                     android:textSize="20sp"
+=======
+                    android:textColor="@color/text_primary"
+                    android:textSize="17sp"
+>>>>>>> Stashed changes
                     android:textStyle="bold" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/exitRouteButton"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    android:text="@string/exit_navigation" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -139,12 +266,202 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom"
+<<<<<<< Updated upstream
             android:background="#AA000000"
             android:fontFamily="monospace"
             android:padding="8dp"
             android:text="starting…"
             android:textColor="#FFFFFF"
             android:textSize="12sp" />
+=======
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/search_panel_bg"
+            app:cardCornerRadius="24dp"
+            app:cardElevation="16dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="28dp">
+
+                <View
+                    android:layout_width="32dp"
+                    android:layout_height="4dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/divider" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="bottom"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/previewDuration"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/route_eta"
+                        android:textSize="24sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/previewDistance"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginBottom="2dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="16sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/previewSubtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/startNavigationButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="16dp"
+                    android:paddingHorizontal="28dp"
+                    android:text="@string/start_navigation"
+                    android:textAllCaps="false"
+                    android:textColor="@android:color/white"
+                    android:textSize="16sp"
+                    app:backgroundTint="@color/start_button"
+                    app:cornerRadius="26dp"
+                    app:icon="@drawable/ic_navigation"
+                    app:iconTint="@android:color/white" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Manual-location bootstrap prompt — shown only when GPS never
+             gets a fix within TrackingService's 15s timeout and no fused
+             position exists yet; tapping the map (wired in MainActivity)
+             sets a manual origin. Parity with App.tsx's noGpsPromptContainer. -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/noGpsPromptCard"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:clickable="false"
+            android:focusable="false"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/glass_primary"
+            app:cardCornerRadius="16dp"
+            app:cardElevation="6dp">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:id="@+id/noGpsPromptTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/no_gps_signal_title"
+                    android:textColor="@color/text_primary"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="@string/tap_map_to_set_location"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Offline map pack button — hidden while a route is active or while
+             splash/loading screen is displaying. Revealed after splash completes. -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/offlinePackButtonCard"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="72dp"
+            android:clickable="true"
+            android:focusable="true"
+            android:visibility="gone"
+            android:foreground="?attr/selectableItemBackground"
+            app:cardBackgroundColor="@color/surface_elevated"
+            app:cardCornerRadius="24dp"
+            app:cardElevation="4dp">
+
+            <View
+                android:id="@+id/offlinePackProgressFill"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="@color/status_success"
+                android:transformPivotX="0dp"
+                android:scaleX="0" />
+
+            <TextView
+                android:id="@+id/offlinePackButton"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:paddingHorizontal="24dp"
+                android:text="@string/download_offline_map"
+                android:textColor="@color/text_primary"
+                android:textStyle="bold" />
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Animated launch splash — port of SplashScreen.tsx
+             (tech/UI-engineer branch): logo fade+scale in, 2s hold, fade
+             out into the map. Elevated to 100dp so it strictly covers all
+             underlying elevated cards, map, and buttons on cold start. -->
+        <LinearLayout
+            android:id="@+id/splashOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/background_primary"
+            android:clickable="true"
+            android:elevation="100dp"
+            android:focusable="true"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/splashLogo"
+                android:layout_width="120dp"
+                android:layout_height="120dp"
+                android:src="@mipmap/ic_launcher"
+                android:contentDescription="@string/app_name" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:fontFamily="sans-serif"
+                android:text="@string/app_name"
+                android:textColor="@color/text_primary"
+                android:textSize="30sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:letterSpacing="0.15"
+                android:text="@string/splash_subtitle"
+                android:textAllCaps="true"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+>>>>>>> Stashed changes
 
     </androidx.coordinatorlayout.widget.CoordinatorLayout>
 
