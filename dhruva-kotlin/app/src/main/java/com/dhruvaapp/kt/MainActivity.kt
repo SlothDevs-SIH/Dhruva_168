@@ -281,7 +281,10 @@ class MainActivity : AppCompatActivity() {
         binding.mapView.getMapAsync { map ->
             maplibreMap = map
             map.uiSettings.compassGravity = android.view.Gravity.TOP or android.view.Gravity.END
-            map.uiSettings.setCompassMargins(0, 350, 48, 0)
+            // Below the driver card (and the turn banner while navigating);
+            // at 350 px it sat half-hidden behind the banner.
+            val density = resources.displayMetrics.density
+            map.uiSettings.setCompassMargins(0, (300 * density).toInt(), (20 * density).toInt(), 0)
             
             val isDark = viewModel.uiState.value.isDarkMode
             val mapStyleUrl = if (isDark) "https://tiles.openfreemap.org/styles/dark" else "https://tiles.openfreemap.org/styles/positron"
@@ -313,7 +316,14 @@ class MainActivity : AppCompatActivity() {
         setUpDriverCardActions()
         setUpRecenterButton()
         requestLocationPermissionsAndStart()
-        playSplashAnimation()
+        // Only on a real launch: switching theme/language recreates the
+        // activity (savedInstanceState != null) and replayed the splash.
+        if (savedInstanceState == null) {
+            playSplashAnimation()
+        } else {
+            binding.splashOverlay.visibility = android.view.View.GONE
+            showOfflinePackButtonIfIdle()
+        }
     }
 
     /** Port of SplashScreen.tsx: logo fades/scales in (800ms), holds
@@ -1190,6 +1200,8 @@ class MainActivity : AppCompatActivity() {
                 binding.directionsPanelContent.paddingBottom,
             )
             binding.routePreviewSheet.setContentPadding(0, 0, 0, navBarHeight)
+            // Keep the Exit button clear of the gesture/navigation bar.
+            binding.routeSheet.setContentPadding(0, 0, 0, navBarHeight)
             // Search panel content starts below the floating search bar.
             val density = resources.displayMetrics.density
             binding.searchPanel.setPadding(
@@ -1294,10 +1306,18 @@ class MainActivity : AppCompatActivity() {
         // once here with visibility=none; applyMapImagery() toggles
         // visibility per uiState rather than adding/removing the
         // source/layer repeatedly.
-        style.addSource(RasterSource(SATELLITE_SOURCE_ID, TileSet("2.1.0", SATELLITE_TILE_URL), 256))
+        // Max zoom = last zoom with real Esri tiles (checked for Pune
+        // 2026-09-27): beyond it Esri serves a grey "Map data not yet
+        // available" placeholder, so MapLibre must over-zoom the last real
+        // level instead of requesting those.
+        style.addSource(
+            RasterSource(SATELLITE_SOURCE_ID, TileSet("2.1.0", SATELLITE_TILE_URL).apply { maxZoom = 19f }, 256),
+        )
         style.addLayer(RasterLayer(SATELLITE_LAYER_ID, SATELLITE_SOURCE_ID).withProperties(PropertyFactory.visibility("none")))
 
-        style.addSource(RasterSource(TERRAIN_SOURCE_ID, TileSet("2.1.0", TERRAIN_TILE_URL), 256))
+        style.addSource(
+            RasterSource(TERRAIN_SOURCE_ID, TileSet("2.1.0", TERRAIN_TILE_URL).apply { maxZoom = 16f }, 256),
+        )
         style.addLayer(RasterLayer(TERRAIN_LAYER_ID, TERRAIN_SOURCE_ID).withProperties(PropertyFactory.visibility("none")))
 
         val trafficTileUrl = "https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=$TOMTOM_API_KEY"
