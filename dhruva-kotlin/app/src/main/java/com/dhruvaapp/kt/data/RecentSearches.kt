@@ -30,7 +30,10 @@ private fun Destination.isSamePlace(other: Destination): Boolean =
 
 internal fun encodeRecents(items: List<Destination>): String = JSONArray().apply {
     items.forEach { d ->
-        put(JSONObject().put("id", d.id).put("name", d.name).put("address", d.address).put("lat", d.lat).put("lon", d.lon))
+        put(
+            JSONObject().put("id", d.id).put("name", d.name).put("address", d.address).put("lat", d.lat).put("lon", d.lon)
+                .apply { d.category?.let { put("category", it) } },
+        )
     }
 }.toString()
 
@@ -40,7 +43,10 @@ internal fun decodeRecents(json: String?): List<Destination> {
         val arr = JSONArray(json)
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
-            Destination(o.getString("id"), o.getString("name"), o.optString("address"), o.getDouble("lat"), o.getDouble("lon"))
+            Destination(
+                o.getString("id"), o.getString("name"), o.optString("address"), o.getDouble("lat"), o.getDouble("lon"),
+                category = o.optString("category").takeIf { it.isNotBlank() },
+            )
         }
     } catch (e: org.json.JSONException) {
         emptyList()

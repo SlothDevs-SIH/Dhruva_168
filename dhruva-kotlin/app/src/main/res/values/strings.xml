@@ -46,6 +46,11 @@
     <string name="voice_unavailable">Voice search isn\'t available on this device</string>
     <string name="recent">Recent</string>
     <string name="nearby">Nearby</string>
+    <string name="category_petrol">Petrol</string>
+    <string name="category_restaurants">Restaurants</string>
+    <string name="category_hospitals">Hospitals</string>
+    <string name="category_atms">ATMs</string>
+    <string name="map_layers">Map layers</string>
     <string name="search_offline_hint">Offline — search unavailable</string>
     <string name="search_offline_toast">Search is unavailable offline. Reconnect to search destinations.</string>
     <string name="search_offline_title">Offline — Connect to internet to search</string>

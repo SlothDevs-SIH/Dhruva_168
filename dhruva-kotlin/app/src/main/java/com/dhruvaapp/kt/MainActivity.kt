@@ -36,7 +36,9 @@ import com.dhruvaapp.kt.navigation.Destination
 import com.dhruvaapp.kt.navigation.HmmMapMatcher
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.RouteData
+import com.dhruvaapp.kt.navigation.PlaceCategory
 import com.dhruvaapp.kt.navigation.TravelMode
+import com.dhruvaapp.kt.navigation.searchNearbyPois
 import com.dhruvaapp.kt.navigation.fetchRoute
 import com.dhruvaapp.kt.navigation.searchDestinations
 import com.dhruvaapp.kt.navigation.snapToRoute
@@ -58,6 +60,7 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillExtrusionLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
@@ -88,6 +91,8 @@ private const val ROUTE_LAYER_ID = "dhruva-route-layer"
 private const val CONFIDENCE_SOURCE_ID = "dhruva-confidence-source"
 private const val CONFIDENCE_LAYER_ID = "dhruva-confidence-layer"
 private const val SEARCH_DEBOUNCE_MS = 180L
+private const val DISPLAY_STOPPED_BELOW_MS = 0.7
+private const val BUILDINGS_3D_LAYER_ID = "dhruva-3d-buildings"
 private const val POSITION_DOT_RADIUS = 8f
 private const val DEFAULT_ZOOM = 17.0
 
@@ -178,6 +183,7 @@ class MainActivity : AppCompatActivity() {
 
     // Full-screen search panel state (Google Maps' focused search).
     private var inSearchMode = false
+    private var activeCategory: PlaceCategory? = null // category chip results showing
     private val recentSearches by lazy { com.dhruvaapp.kt.data.RecentSearches(applicationContext) }
     private val searchBackCallback = object : androidx.activity.OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -281,11 +287,8 @@ class MainActivity : AppCompatActivity() {
         binding.mapView.getMapAsync { map ->
             maplibreMap = map
             map.uiSettings.compassGravity = android.view.Gravity.TOP or android.view.Gravity.END
-            // Below the driver card (and the turn banner while navigating);
-            // at 350 px it sat half-hidden behind the banner.
-            val density = resources.displayMetrics.density
-            map.uiSettings.setCompassMargins(0, (300 * density).toInt(), (20 * density).toInt(), 0)
-            
+            repositionCompass()
+
             val isDark = viewModel.uiState.value.isDarkMode
             val mapStyleUrl = if (isDark) "https://tiles.openfreemap.org/styles/dark" else "https://tiles.openfreemap.org/styles/positron"
             
@@ -300,14 +303,21 @@ class MainActivity : AppCompatActivity() {
                         buildingsLayer.minZoom = 13f
                         style.addLayer(buildingsLayer)
                 }
+                // Before setUpPositionLayer so the route line, imagery and
+                // position arrow all draw above the extruded buildings.
+                setUp3DBuildings(style, isDark)
                 setUpPositionLayer(style)
                 styleReady = true
+                // The (persisted) map mode may have arrived before the style
+                // finished loading, when applyMapImagery had nothing to show.
+                applyMapImagery(viewModel.uiState.value)
             }
             setUpManualOriginBootstrap(map)
             setUpCameraFollowTracking(map)
             startRoadQueryLoop(map)
         }
 
+        binding.topBarContainer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> repositionCompass() }
         setUpDrawer()
         setUpSearch()
         setUpRouteSheet()
@@ -364,6 +374,37 @@ class MainActivity : AppCompatActivity() {
                 }, 1800)
             }
             .start()
+    }
+
+    /** Google-Maps-style 3D buildings from zoom 15, using the vector tiles'
+     * own building heights (15 m where a building has none). */
+    private fun setUp3DBuildings(style: Style, isDark: Boolean) {
+        if (style.getLayer(BUILDINGS_3D_LAYER_ID) != null || style.getSource("openmaptiles") == null) return
+        val layer = FillExtrusionLayer(BUILDINGS_3D_LAYER_ID, "openmaptiles")
+        layer.sourceLayer = "building"
+        layer.minZoom = 15f
+        layer.setProperties(
+            PropertyFactory.fillExtrusionColor(if (isDark) "#2D3748" else "#D1D5DB"),
+            PropertyFactory.fillExtrusionHeight(Expression.coalesce(Expression.get("render_height"), Expression.literal(15f))),
+            PropertyFactory.fillExtrusionBase(Expression.coalesce(Expression.get("render_min_height"), Expression.literal(0f))),
+            PropertyFactory.fillExtrusionOpacity(0.85f),
+        )
+        style.addLayer(layer)
+    }
+
+    /** Keep the map compass just below whatever the top overlay currently
+     * is (search bar + chips + driver card, or the turn banner while
+     * navigating) instead of a fixed margin that goes stale. */
+    private fun repositionCompass() {
+        binding.topBarContainer.post {
+            val density = resources.displayMetrics.density
+            maplibreMap?.uiSettings?.setCompassMargins(
+                0,
+                binding.topBarContainer.bottom + (12 * density).toInt(),
+                (20 * density).toInt(),
+                0,
+            )
+        }
     }
 
     /** Offline-pack button: only on the plain map screen, never over the
@@ -592,12 +633,25 @@ class MainActivity : AppCompatActivity() {
         }
         binding.searchInput.setOnClickListener { if (!inSearchMode && searchAllowedOrWarn()) enterSearchMode() }
 
+        binding.chipPetrol.setOnClickListener { runCategorySearch(PlaceCategory.PETROL, R.string.category_petrol, R.drawable.ic_gas_station) }
+        binding.chipRestaurants.setOnClickListener { runCategorySearch(PlaceCategory.RESTAURANT, R.string.category_restaurants, R.drawable.ic_restaurant) }
+        binding.chipHospitals.setOnClickListener { runCategorySearch(PlaceCategory.HOSPITAL, R.string.category_hospitals, R.drawable.ic_hospital) }
+        binding.chipAtms.setOnClickListener { runCategorySearch(PlaceCategory.ATM, R.string.category_atms, R.drawable.ic_atm) }
+        // Directions (Google Maps' teal button): choose a destination, which
+        // then opens the route preview with travel modes.
+        binding.directionsFab.setOnClickListener {
+            if (searchAllowedOrWarn()) binding.searchInput.requestFocus()
+        }
+
         binding.searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
                 val query = s?.toString() ?: ""
-                val runnable = Runnable { if (query.isBlank()) showRecentsOrNearby() else runSearch(query) }
+                if (query.isNotBlank()) activeCategory = null // typing replaces chip results
+                val runnable = Runnable {
+                    if (query.isBlank()) { if (activeCategory == null) showRecentsOrNearby() } else runSearch(query)
+                }
                 searchDebounceRunnable = runnable
                 searchDebounceHandler.postDelayed(runnable, SEARCH_DEBOUNCE_MS)
             }
@@ -616,6 +670,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun currentSearchText(): String = binding.searchInput.text?.toString() ?: ""
+
+    /** Category chip tapped: open the search panel with the nearest places
+     * of that type (TomTom category IDs, see PlaceCategory). */
+    private fun runCategorySearch(category: PlaceCategory, labelRes: Int, iconRes: Int) {
+        if (!searchAllowedOrWarn()) return
+        activeCategory = category
+        if (!inSearchMode) enterSearchMode(showDefaultList = false)
+        hideKeyboard()
+        binding.searchSectionLabel.visibility = android.view.View.VISIBLE
+        binding.searchSectionLabel.setText(labelRes)
+        searchAdapter.submitList(emptyList())
+        val current = trackingService?.state?.value?.fusedLatLon ?: return
+        lifecycleScope.launch {
+            val places = searchNearbyPois(current.lat, current.lon, category, radiusM = 5000, limit = 15) ?: emptyList()
+            if (!inSearchMode || activeCategory != category || currentSearchText().isNotBlank()) return@launch
+            searchAdapter.submitList(places, iconRes, current)
+        }
+    }
 
     /** Search needs the network; when offline, explain instead of opening
      * an empty panel. */
@@ -642,6 +714,7 @@ class MainActivity : AppCompatActivity() {
     /** Empty query: recent picks first (like Google Maps); with no history
      * yet, real nearby places instead of hard-coded suggestions. */
     private fun showRecentsOrNearby() {
+        if (activeCategory != null) return
         if (!inSearchMode) return
         val current = trackingService?.state?.value?.fusedLatLon
         val recents = recentSearches.load()
@@ -663,10 +736,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun enterSearchMode() {
+    private fun enterSearchMode(showDefaultList: Boolean = true) {
         inSearchMode = true
         searchBackCallback.isEnabled = true
         binding.searchPanel.visibility = android.view.View.VISIBLE
+        binding.categoryChipScroll.visibility = android.view.View.GONE
         binding.driverCard.visibility = android.view.View.GONE
         binding.diagnosticsPanel.visibility = android.view.View.GONE
         binding.mapFabColumn.visibility = android.view.View.GONE
@@ -681,15 +755,18 @@ class MainActivity : AppCompatActivity() {
         // While navigating, the bar shows the destination name — start from
         // a clean slate rather than re-searching it.
         if (activeRoute != null && text == activeRoute?.destination?.name) setSearchTextSilently("")
+        if (!showDefaultList) return
         if (currentSearchText().isBlank()) showRecentsOrNearby() else runSearch(currentSearchText())
     }
 
     private fun exitSearchMode() {
         inSearchMode = false
+        activeCategory = null
         searchBackCallback.isEnabled = false
         searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
         hideKeyboard()
         binding.searchPanel.visibility = android.view.View.GONE
+        if (activeRoute == null) binding.categoryChipScroll.visibility = android.view.View.VISIBLE
         binding.driverCard.visibility = android.view.View.VISIBLE
         binding.diagnosticsPanel.visibility = if (showDiagnostics) android.view.View.VISIBLE else android.view.View.GONE
         binding.mapFabColumn.visibility = android.view.View.VISIBLE
@@ -916,6 +993,8 @@ class MainActivity : AppCompatActivity() {
         binding.menuButton.setImageResource(R.drawable.ic_close)
         binding.menuButton.contentDescription = getString(R.string.exit_navigation)
         binding.floatingSearchBar.visibility = android.view.View.GONE
+        binding.categoryChipScroll.visibility = android.view.View.GONE
+        binding.directionsFab.visibility = android.view.View.GONE
         binding.navManeuverBanner.visibility = android.view.View.VISIBLE
         binding.navManeuverDistance.text = ""
         binding.navManeuverInstruction.text = getString(R.string.proceed_to_route)
@@ -949,6 +1028,8 @@ class MainActivity : AppCompatActivity() {
         binding.menuButton.contentDescription = getString(R.string.menu)
         binding.navManeuverBanner.visibility = android.view.View.GONE
         binding.floatingSearchBar.visibility = android.view.View.VISIBLE
+        binding.categoryChipScroll.visibility = android.view.View.VISIBLE
+        binding.directionsFab.visibility = android.view.View.VISIBLE
         showOfflinePackButtonIfIdle()
         clearRouteLine()
         clearDestinationPin()
@@ -997,10 +1078,17 @@ class MainActivity : AppCompatActivity() {
                 drawer.mapModeTerrainButton.id -> MapViewMode.TERRAIN
                 else -> MapViewMode.DEFAULT
             }
-            viewModel.setMapViewMode(mode)
+            // Ignore the app syncing the toggle to the shown mode (e.g. forced
+            // to Map while offline) — saving that would overwrite the user's
+            // persisted Satellite/Terrain choice.
+            if (mode != viewModel.uiState.value.mapViewMode) viewModel.setMapViewMode(mode)
         }
 
-        drawer.trafficSwitch.setOnCheckedChangeListener { _, _ -> viewModel.toggleTraffic() }
+        // Explicit value, not a toggle: the switch is also set from state
+        // (restored preference / offline), and a toggle would flip it back.
+        drawer.trafficSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (isChecked != viewModel.uiState.value.showTraffic) viewModel.setShowTraffic(isChecked)
+        }
 
         drawer.languageRow.setOnClickListener { showLanguagePicker() }
 
@@ -1011,6 +1099,10 @@ class MainActivity : AppCompatActivity() {
                     if (state.isDarkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO,
                 )
                 drawer.trafficStatus.text = getString(if (state.showTraffic) R.string.on else R.string.off)
+                // Keep the switch in sync with persisted/offline-forced state.
+                if (drawer.trafficSwitch.isChecked != state.showTraffic) {
+                    drawer.trafficSwitch.isChecked = state.showTraffic
+                }
                 drawer.languageValue.text = state.languageCode.uppercase()
                 binding.languageQuickButton.text = "🌐 ${state.languageCode.uppercase()}"
                 // Offline status pill — port of App.tsx's headerRow pill
@@ -1536,7 +1628,10 @@ class MainActivity : AppCompatActivity() {
      * diagnostics panel above). */
     private fun renderDriverCard(s: DhruvaFusionState) {
         val fused = s.fused
-        val isStationary = fused == null || fused.v < 0.25
+        // Display only (the fusion filter is untouched): a still phone's
+        // fused speed jitters around 0.3-0.8 m/s, which showed as
+        // "Driving 1-3 km/h". Below 2.5 km/h (under walking pace) show 0.
+        val isStationary = fused == null || fused.v < DISPLAY_STOPPED_BELOW_MS
         val liveSpeedKmh = if (fused != null) fused.v * 3.6 else 0.0
 
         binding.speedNumber.text = if (isStationary) "0" else Math.round(liveSpeedKmh).toString()

@@ -209,6 +209,48 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
+            <!-- Google Maps style category chips: nearest places of a type. -->
+            <HorizontalScrollView
+                android:id="@+id/categoryChipScroll"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="-4dp"
+                android:layout_marginBottom="8dp"
+                android:clipToPadding="false"
+                android:scrollbars="none">
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/categoryChipGroup"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    app:singleLine="true">
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipPetrol"
+                        style="@style/DhruvaCategoryChip"
+                        android:text="@string/category_petrol"
+                        app:chipIcon="@drawable/ic_gas_station" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipRestaurants"
+                        style="@style/DhruvaCategoryChip"
+                        android:text="@string/category_restaurants"
+                        app:chipIcon="@drawable/ic_restaurant" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipHospitals"
+                        style="@style/DhruvaCategoryChip"
+                        android:text="@string/category_hospitals"
+                        app:chipIcon="@drawable/ic_hospital" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipAtms"
+                        style="@style/DhruvaCategoryChip"
+                        android:text="@string/category_atms"
+                        app:chipIcon="@drawable/ic_atm" />
+                </com.google.android.material.chip.ChipGroup>
+            </HorizontalScrollView>
+
             <!-- Driver card: speed chip + status/heading + language/diagnostics
                  actions. Port of App.tsx's DriverTopCard. -->
             <com.google.android.material.card.MaterialCardView
@@ -401,8 +443,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="16dp"
-                android:contentDescription="Map Layers"
-                android:src="@drawable/ic_menu"
+                android:contentDescription="@string/map_layers"
+                android:src="@drawable/ic_layers"
                 app:backgroundTint="@color/surface"
                 app:tint="@color/text_primary"
                 app:fabSize="mini" />
@@ -415,6 +457,17 @@
                 android:src="@drawable/ic_recenter"
                 app:backgroundTint="@color/surface"
                 app:tint="@color/brand_cyan" />
+
+            <!-- Google Maps style Directions button: pick a destination. -->
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
+                android:id="@+id/directionsFab"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:contentDescription="@string/directions"
+                android:src="@drawable/ic_directions"
+                app:backgroundTint="@color/start_button"
+                app:tint="@android:color/white" />
         </LinearLayout>
 
         <!-- Turn-by-turn / route-info bottom sheet (replaces BottomSheet.tsx). -->
