@@ -9,4 +9,27 @@
     <string name="exit_navigation">નેવિગેશન સમાપ્ત કરો</string>
     <string name="no_gps_signal_title">જીપીએસ સિગ્નલ નથી</string>
     <string name="tap_map_to_set_location">તમારું પ્રારંભિક સ્થાન સેટ કરવા માટે નકશા પર ટેપ કરો</string>
+    <string name="speed_unit">કિમી/ક</string>
+    <string name="stopped">અટકેલ</string>
+    <string name="driving">ડ્રાઇવિંગ</string>
+    <string name="calibrated">કેલિબ્રેટેડ</string>
+    <string name="aligning">ગોઠવી રહ્યું છે…</string>
+    <string name="gnss_lost_inertial">GNSS બંધ · માત્ર જડત્વીય ટ્રેકિંગ</string>
+    <string name="gnss_live">GNSS લાઈવ</string>
+    <string name="recenter">ફરી કેન્દ્રિત કરો</string>
+    <string name="info">માહિતી</string>
+    <string name="hide">છુપાવો</string>
+    <string name="online">ઓનલાઇન</string>
+    <string name="offline_mode">ઑફલાઇન મોડ</string>
+    <string-array name="cardinal_directions">
+        <item>ઉત્તર</item>
+        <item>ઉ-પૂ</item>
+        <item>પૂર્વ</item>
+        <item>દ-પૂ</item>
+        <item>દક્ષિણ</item>
+        <item>દ-પ</item>
+        <item>પશ્ચિમ</item>
+        <item>ઉ-પ</item>
+    </string-array>
+    <string name="diagnostics_title">ડાયગ્નોસ્ટિક્સ — સ્પીડ મોડેલ + ફ્યુઝન</string>
 </resources>

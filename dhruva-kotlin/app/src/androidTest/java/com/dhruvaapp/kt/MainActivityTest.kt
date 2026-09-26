@@ -150,19 +150,46 @@ class MainActivityTest {
 
     @Test
     fun offlinePackButton_click_startsDownload() {
-        // Button label is "Downloading… N% (M tiles)" once a region download
-        // starts (see MainActivity's offlinePackRepository.state.collect) —
-        // check the prefix, not an exact match against the bare string res.
+        // Button label is "Downloading… N% (M tiles)" once a region
+        // download starts, then "Offline map ready..." on completion (see
+        // MainActivity's offlinePackRepository.state.collect). On a device
+        // that already has this demo area's pack cached from earlier
+        // testing (real bug found running this on a physical device with
+        // a fast connection: OfflineMapPackRepository.download() deletes
+        // the existing region and re-fetches it, and on a fast network
+        // that whole cycle can complete inside this test's poll window,
+        // so "Downloading" is never observed as a stable state) — accept
+        // either the in-flight or completed label as evidence the click
+        // triggered a real download, rather than requiring the transient
+        // one specifically.
         val downloadingPrefix = instrumentationTargetContext().getString(R.string.downloading)
-        onView(withId(R.id.offlinePackButton)).perform(click())
-        waitUntil(
-            read = { (it.findViewById<android.widget.Button>(R.id.offlinePackButton)).text.toString() },
-            until = { it.startsWith(downloadingPrefix) },
-        )
+        val readyPrefix = instrumentationTargetContext().getString(R.string.offline_ready)
+        // MainActivity's click handler silently no-ops if there's no fused
+        // GPS position yet (`if (center != null) download(center)`), which
+        // on a real device can still be true a few seconds after launch —
+        // a single click right after activity start can race a fix that
+        // hasn't arrived. Retry the click itself, not just the wait, so
+        // this isn't racing GPS acquisition timing on real hardware.
+        var started = false
+        repeat(10) {
+            if (started) return@repeat
+            onView(withId(R.id.offlinePackButton)).perform(click())
+            waitUntil(
+                timeoutMs = 2000,
+                read = { (it.findViewById<android.widget.Button>(R.id.offlinePackButton)).text.toString() },
+                until = { it.startsWith(downloadingPrefix) || it.startsWith(readyPrefix) },
+            )
+            activityRule.scenario.onActivity { activity ->
+                val text = activity.findViewById<android.widget.Button>(R.id.offlinePackButton).text.toString()
+                started = text.startsWith(downloadingPrefix) || text.startsWith(readyPrefix)
+            }
+        }
         onView(withId(R.id.offlinePackButton)).check { view, _ ->
             val button = view as android.widget.Button
-            assert(button.text.toString().startsWith(downloadingPrefix)) {
-                "expected offlinePackButton text to start with '$downloadingPrefix', was '${button.text}'"
+            val text = button.text.toString()
+            assert(text.startsWith(downloadingPrefix) || text.startsWith(readyPrefix)) {
+                "expected offlinePackButton text to start with '$downloadingPrefix' or '$readyPrefix', was '$text' " +
+                    "(never got a fused GPS position to click with, after 10 retries)"
             }
         }
     }

@@ -5,8 +5,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.RectF
 import android.graphics.drawable.Drawable
 import android.os.Build
 import android.os.Bundle
@@ -35,6 +37,8 @@ import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.RouteData
 import com.dhruvaapp.kt.navigation.fetchRoute
 import com.dhruvaapp.kt.navigation.searchDestinations
+import com.dhruvaapp.kt.navigation.snapToNearestRoad
+import com.dhruvaapp.kt.navigation.snapToRoute
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.TrackingService
 import com.dhruvaapp.kt.tracking.localXYToLatLon
@@ -58,7 +62,9 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
 import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
+import org.maplibre.geojson.MultiLineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
 import kotlin.math.PI
@@ -77,6 +83,7 @@ private const val CONFIDENCE_SOURCE_ID = "dhruva-confidence-source"
 private const val CONFIDENCE_LAYER_ID = "dhruva-confidence-layer"
 private const val SEARCH_DEBOUNCE_MS = 300L
 private const val POSITION_DOT_RADIUS = 8f
+private const val DEFAULT_ZOOM = 17.0
 
 // Free, no-API-key raster tile sources — same Esri public endpoints the
 // RN app used (App.tsx), online-only (gated behind isOnline).
@@ -90,6 +97,22 @@ private const val TERRAIN_SOURCE_ID = "dhruva-terrain-source"
 private const val TERRAIN_LAYER_ID = "dhruva-terrain-layer"
 private const val TRAFFIC_SOURCE_ID = "dhruva-traffic-source"
 private const val TRAFFIC_LAYER_ID = "dhruva-traffic-layer"
+private const val DESTINATION_SOURCE_ID = "dhruva-destination-source"
+private const val DESTINATION_LAYER_ID = "dhruva-destination-layer"
+
+// Non-casing, non-rail road layers from the OpenFreeMap Liberty style's
+// "transportation" source layer — port of App.tsx's ROAD_LAYER_IDS, used
+// to pull real road geometry off the already-rendered map for "snap the
+// marker to the nearest road" display when no route is active.
+private val ROAD_LAYER_IDS = arrayOf(
+    "road_motorway_link", "road_service_track", "road_link", "road_minor",
+    "road_secondary_tertiary", "road_trunk_primary", "road_motorway", "road_path_pedestrian",
+    "bridge_motorway_link", "bridge_service_track", "bridge_link", "bridge_street",
+    "bridge_secondary_tertiary", "bridge_trunk_primary", "bridge_motorway", "bridge_path_pedestrian",
+    "tunnel_motorway_link", "tunnel_service_track", "tunnel_link", "tunnel_minor",
+    "tunnel_secondary_tertiary", "tunnel_trunk_primary", "tunnel_motorway", "tunnel_path_pedestrian",
+)
+private const val ROAD_QUERY_INTERVAL_MS = 3000L
 
 /**
  * Day 2-3: MapLibre map (plain View, not Compose — per the migration
@@ -114,6 +137,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var routeSheetBehavior: BottomSheetBehavior<*>
     private val offlinePackRepository by lazy { OfflineMapPackRepository(applicationContext, MAP_STYLE_URL) }
 
+    // Display-only road-snapping state (port of App.tsx's nearbyRoadLines/
+    // lastRouteSegmentRef/wasSnappedRef/wasSnappedToRoadRef) — never
+    // mutates the actual fusion filter, only what's rendered.
+    private var nearbyRoadLines: List<List<Pair<Double, Double>>> = emptyList()
+    private var lastRouteSegmentHint: Int? = null
+    private var wasSnappedToRoute = false
+    private var wasSnappedToRoad = false
+    private val roadQueryHandler = Handler(Looper.getMainLooper())
+    private var roadQueryRunnable: Runnable? = null
+
+    // Camera-follow state — port of App.tsx's isFollowingUser: disabled by
+    // any manual map touch, re-enabled by the recenter button.
+    private var isFollowingUser = true
+    private var showDiagnostics = false
+
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val binder = service as TrackingService.LocalBinder
@@ -134,7 +172,7 @@ class MainActivity : AppCompatActivity() {
         if (fineOrCoarseGranted) {
             startAndBindTrackingService()
         } else {
-            binding.statusText.text = "location permission denied"
+            android.widget.Toast.makeText(this, "Location permission denied", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -152,13 +190,133 @@ class MainActivity : AppCompatActivity() {
                 styleReady = true
             }
             setUpManualOriginBootstrap(map)
+            setUpCameraFollowTracking(map)
+            startRoadQueryLoop(map)
         }
 
         setUpDrawer()
         setUpSearch()
         setUpRouteSheet()
         setUpOfflinePackButton()
+        setUpDriverCardActions()
+        setUpRecenterButton()
         requestLocationPermissionsAndStart()
+    }
+
+    /** Port of App.tsx's onTouchStart -> setIsFollowingUser(false): any
+     * manual map gesture disengages camera-follow until the user taps
+     * recenter again. */
+    private fun setUpCameraFollowTracking(map: MapLibreMap) {
+        map.addOnCameraMoveStartedListener { reason ->
+            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                isFollowingUser = false
+                updateRecenterButtonAppearance()
+            }
+        }
+    }
+
+    private fun setUpRecenterButton() {
+        binding.recenterButton.setOnClickListener {
+            isFollowingUser = true
+            updateRecenterButtonAppearance()
+            val latLon = trackingService?.state?.value?.fusedLatLon ?: return@setOnClickListener
+            maplibreMap?.let { map ->
+                map.cameraPosition = CameraPosition.Builder()
+                    .target(LatLng(latLon.lat, latLon.lon))
+                    .zoom(DEFAULT_ZOOM)
+                    .tilt(map.cameraPosition.tilt)
+                    .build()
+            }
+        }
+        updateRecenterButtonAppearance()
+    }
+
+    /** Recenter button styling depends on both isFollowingUser (this file's
+     * own state) and isDarkMode (MainViewModel's) — route both changes
+     * through the same applyThemeColors() so the two never fight over the
+     * view's background/tint. */
+    private fun updateRecenterButtonAppearance() {
+        applyThemeColors(viewModel.uiState.value.isDarkMode, viewModel.uiState.value.isOnline)
+    }
+
+    /** Language quick-toggle + diagnostics toggle in the driver card — port
+     * of DriverTopCard's onOpenLanguage/onToggleDiagnostics actions. */
+    private fun setUpDriverCardActions() {
+        binding.languageQuickButton.setOnClickListener { showLanguagePicker() }
+        val toggle = {
+            showDiagnostics = !showDiagnostics
+            binding.diagnosticsPanel.visibility = if (showDiagnostics) android.view.View.VISIBLE else android.view.View.GONE
+            binding.diagnosticsToggleButton.text = "⚙ ${getString(if (showDiagnostics) R.string.hide else R.string.info)}"
+            binding.diagnosticsToggleButton.setBackgroundResource(
+                if (showDiagnostics) R.drawable.bg_diag_toggle_active else R.drawable.bg_diag_toggle,
+            )
+        }
+        binding.diagnosticsToggleButton.setOnClickListener { toggle() }
+        binding.headingText.setOnClickListener { toggle() }
+        // Set the real initial label -- the layout XML's tools:text is a
+        // design-time-only placeholder (Android doesn't resolve @string/
+        // refs embedded inline within other literal text; the actual
+        // string was showing as literal "@string/info" on-device until
+        // this was set programmatically).
+        binding.diagnosticsToggleButton.text = "⚙ ${getString(R.string.info)}"
+    }
+
+    /** Port of App.tsx's periodic queryRenderedFeatures({ layers: ROAD_LAYER_IDS })
+     * effect (every 3s): pulls real on-screen road geometry so the marker
+     * can be display-snapped to it even with no active route (see
+     * computeDisplayLatLon). Works offline too since it reads the
+     * already-rendered vector tiles, not a live request. */
+    private fun startRoadQueryLoop(map: MapLibreMap) {
+        val runnable = object : Runnable {
+            override fun run() {
+                val style = map.style
+                if (style != null) {
+                    val viewport = RectF(0f, 0f, binding.mapView.width.toFloat(), binding.mapView.height.toFloat())
+                    val features = runCatching { map.queryRenderedFeatures(viewport, *ROAD_LAYER_IDS) }.getOrDefault(emptyList())
+                    nearbyRoadLines = features.mapNotNull { feature ->
+                        when (val geometry = feature.geometry()) {
+                            is LineString -> listOf(geometry.coordinates().map { it.longitude() to it.latitude() })
+                            is MultiLineString -> geometry.lineStrings().map { line -> line.coordinates().map { it.longitude() to it.latitude() } }
+                            else -> null
+                        }
+                    }.flatten()
+                }
+                roadQueryHandler.postDelayed(this, ROAD_QUERY_INTERVAL_MS)
+            }
+        }
+        roadQueryRunnable = runnable
+        roadQueryHandler.post(runnable)
+    }
+
+    /** Port of App.tsx's displayLatLon computation: while navigating, snap
+     * onto the active route's polyline (hysteresis 35/60m); otherwise snap
+     * onto whatever real road geometry is on-screen (hysteresis 25/45m).
+     * Falls back to the raw fused position if nothing is within range —
+     * this only affects what's *rendered*, the confidence circle still
+     * uses the raw fusedLatLon so uncertainty stays honest. */
+    private fun computeDisplayLatLon(fusedLatLon: LatLon): LatLon {
+        val route = activeRoute
+        if (route != null) {
+            val threshold = if (wasSnappedToRoute) 60.0 else 35.0
+            val snapped = snapToRoute(fusedLatLon, route.coordinates, threshold, lastRouteSegmentHint)
+            return if (snapped != null) {
+                lastRouteSegmentHint = snapped.segmentIndex
+                wasSnappedToRoute = true
+                LatLon(snapped.lat, snapped.lon)
+            } else {
+                wasSnappedToRoute = false
+                fusedLatLon
+            }
+        }
+        val threshold = if (wasSnappedToRoad) 45.0 else 25.0
+        val snapped = snapToNearestRoad(fusedLatLon, nearbyRoadLines, threshold)
+        return if (snapped != null) {
+            wasSnappedToRoad = true
+            snapped
+        } else {
+            wasSnappedToRoad = false
+            fusedLatLon
+        }
     }
 
     /** Port of App.tsx's manual-location bootstrap: when GPS never gets a
@@ -250,8 +408,15 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val route = fetchRoute(origin.lat, origin.lon, destination)
             activeRoute = route
+            // Reset route-snap continuity — port of App.tsx's effect that
+            // clears lastRouteSegmentRef/wasSnappedRef whenever activeRoute
+            // changes, so a stale hint from a previous route never leaks
+            // into the next one.
+            lastRouteSegmentHint = null
+            wasSnappedToRoute = false
             trackingService?.activeRoutePolyline = route.coordinates
             drawRoute(route)
+            drawDestinationPin(route.destination)
             showRouteSheet(route)
         }
     }
@@ -261,6 +426,13 @@ class MainActivity : AppCompatActivity() {
         val source = style.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
         val points = route.coordinates.map { (lon, lat) -> Point.fromLngLat(lon, lat) }
         source?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(points)))
+    }
+
+    /** Port of App.tsx's destination pin Marker (🏁 bubble). */
+    private fun drawDestinationPin(destination: Destination) {
+        val style = maplibreMap?.style ?: return
+        val source = style.getSourceAs<GeoJsonSource>(DESTINATION_SOURCE_ID)
+        source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(destination.lon, destination.lat)))
     }
 
     private fun showRouteSheet(route: RouteData) {
@@ -276,11 +448,15 @@ class MainActivity : AppCompatActivity() {
         routeSheetBehavior.peekHeight = 220
         binding.exitRouteButton.setOnClickListener {
             activeRoute = null
+            lastRouteSegmentHint = null
+            wasSnappedToRoute = false
             trackingService?.activeRoutePolyline = null
             binding.routeSheet.visibility = android.view.View.GONE
             binding.offlinePackButton.visibility = android.view.View.VISIBLE
-            maplibreMap?.style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+            val style = maplibreMap?.style
+            style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
                 ?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(emptyList())))
+            style?.getSourceAs<GeoJsonSource>(DESTINATION_SOURCE_ID)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
         }
     }
 
@@ -329,6 +505,17 @@ class MainActivity : AppCompatActivity() {
                 )
                 drawer.trafficStatus.text = getString(if (state.showTraffic) R.string.on else R.string.off)
                 drawer.languageValue.text = state.languageCode.uppercase()
+                binding.languageQuickButton.text = "🌐 ${state.languageCode.uppercase()}"
+                // Offline status pill — port of App.tsx's headerRow pill
+                // (🌐 Online / 📡 Offline Mode, warn-tinted when offline).
+                binding.offlineStatusIcon.text = if (state.isOnline) "🌐" else "📡"
+                binding.offlineStatusText.text = getString(if (state.isOnline) R.string.online else R.string.offline_mode)
+                binding.offlineStatusText.setTextColor(
+                    ContextCompat.getColor(this@MainActivity, if (state.isOnline) R.color.brand_cyan else R.color.status_warning),
+                )
+                binding.offlineStatusPill.setBackgroundResource(
+                    if (state.isOnline) R.drawable.bg_glass_pill else R.drawable.bg_offline_pill_warn,
+                )
                 // Keep the theme toggle group in sync with the persisted
                 // preference on cold start too, not just interactive taps —
                 // same class of gap as the mapModeToggleGroup sync below,
@@ -364,6 +551,7 @@ class MainActivity : AppCompatActivity() {
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(state.languageCode))
                 }
                 applyMapImagery(state)
+                applyThemeColors(state.isDarkMode, state.isOnline)
             }
         }
     }
@@ -397,6 +585,73 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    /** Port of App.tsx's "LIGHT MODE OVERRIDES" style block — applied
+     * programmatically rather than via Android's day/night resource
+     * qualifiers, since these are custom-styled views, not standard
+     * Material widgets that'd pick up a day/night theme automatically.
+     * Real gap found live on a physical device: before this, toggling
+     * "Light" in the sidebar changed the toggle's own checked state (and
+     * AppCompatDelegate's night mode, which nothing here actually reads)
+     * but left the header/driver card fully dark -- a visibly broken
+     * toggle, not just an unimplemented one. */
+    private fun applyThemeColors(isDarkMode: Boolean, isOnline: Boolean) {
+        binding.menuButton.setBackgroundResource(if (isDarkMode) R.drawable.bg_glass_pill else R.drawable.bg_glass_pill_light)
+        binding.menuButton.imageTintList = ColorStateList.valueOf(
+            ContextCompat.getColor(this, if (isDarkMode) R.color.text_primary else R.color.light_hamburger_icon),
+        )
+
+        // Offline-warn styling always wins over the dark/light base style,
+        // matching App.tsx's style-array precedence
+        // ([base, !isDarkMode && Light, !isOnline && Warn]).
+        binding.offlineStatusPill.setBackgroundResource(
+            when {
+                !isOnline -> R.drawable.bg_offline_pill_warn
+                isDarkMode -> R.drawable.bg_glass_pill
+                else -> R.drawable.bg_glass_pill_light
+            },
+        )
+        binding.offlineStatusText.setTextColor(
+            ContextCompat.getColor(
+                this,
+                when {
+                    !isOnline -> R.color.status_warning
+                    isDarkMode -> R.color.brand_cyan
+                    else -> R.color.light_offline_text
+                },
+            ),
+        )
+
+        binding.driverCard.setCardBackgroundColor(
+            ContextCompat.getColor(this, if (isDarkMode) R.color.surface else android.R.color.white),
+        )
+
+        binding.speedBox.setBackgroundResource(if (isDarkMode) R.drawable.bg_speed_box else R.drawable.bg_speed_box_light)
+        binding.speedNumber.setTextColor(
+            ContextCompat.getColor(this, if (isDarkMode) R.color.surface else android.R.color.white),
+        )
+        binding.statusBadgeText.setTextColor(
+            ContextCompat.getColor(this, if (isDarkMode) R.color.text_primary else R.color.light_status_badge_text),
+        )
+        binding.headingText.setTextColor(
+            ContextCompat.getColor(this, if (isDarkMode) R.color.text_secondary else R.color.light_heading_text),
+        )
+
+        val followingRecenter = isFollowingUser
+        binding.recenterButton.setBackgroundResource(
+            when {
+                followingRecenter -> R.drawable.bg_glass_pill_active
+                isDarkMode -> R.drawable.bg_glass_pill
+                else -> R.drawable.bg_glass_pill_light
+            },
+        )
+        binding.recenterButton.imageTintList = ColorStateList.valueOf(
+            ContextCompat.getColor(
+                this,
+                if (followingRecenter) R.color.brand_cyan else if (isDarkMode) R.color.text_primary else R.color.light_map_control_icon,
+            ),
+        )
+    }
+
     /** Real bug found during live testing (2026-09-24): the app renders
      * edge-to-edge (map extends full screen, which is what we want), but
      * the menu FAB and search bar's fixed 16dp top margin put their
@@ -410,9 +665,13 @@ class MainActivity : AppCompatActivity() {
     private fun applyStatusBarInsets() {
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(binding.drawerLayout) { _, insets ->
             val statusBarHeight = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars()).top
-            binding.menuButton.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
-                topMargin = statusBarHeight + resources.getDimensionPixelSize(R.dimen.top_overlay_margin)
-            }
+            // menuButton no longer gets its own inset here -- it's nested
+            // inside topBarContainer's header row now (not a standalone
+            // top-level FAB), so topBarContainer's own inset below already
+            // covers it. A second topMargin applied directly to menuButton
+            // while it's inside a 44dp-tall horizontal row pushed it well
+            // below the row's visible bounds -- a real bug found live on
+            // a physical device (the hamburger button was invisible).
             binding.topBarContainer.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
                 topMargin = statusBarHeight + resources.getDimensionPixelSize(R.dimen.top_overlay_margin)
             }
@@ -490,6 +749,20 @@ class MainActivity : AppCompatActivity() {
             LineLayer(ROUTE_LAYER_ID, ROUTE_SOURCE_ID).withProperties(
                 PropertyFactory.lineColor("#00D9FF"),
                 PropertyFactory.lineWidth(4f),
+            ),
+        )
+
+        // Destination pin — port of App.tsx's destination Marker.
+        style.addSource(GeoJsonSource(DESTINATION_SOURCE_ID))
+        style.addImage(
+            "dhruva-destination-pin",
+            drawableToBitmap(ContextCompat.getDrawable(this, R.drawable.ic_destination_pin)!!),
+        )
+        style.addLayer(
+            SymbolLayer(DESTINATION_LAYER_ID, DESTINATION_SOURCE_ID).withProperties(
+                PropertyFactory.iconImage("dhruva-destination-pin"),
+                PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+                PropertyFactory.iconAllowOverlap(true),
             ),
         )
 
@@ -621,7 +894,8 @@ class MainActivity : AppCompatActivity() {
     private fun observeState() {
         lifecycleScope.launch {
             trackingService?.state?.collect { s ->
-                renderDebugText(s)
+                renderDiagnosticsPanel(s)
+                renderDriverCard(s)
                 renderMapPosition(s)
                 renderNoGpsPrompt(s)
             }
@@ -633,9 +907,13 @@ class MainActivity : AppCompatActivity() {
             if (s.gpsNeverFixedTimeout && s.fusedLatLon == null) android.view.View.VISIBLE else android.view.View.GONE
     }
 
-    private fun renderDebugText(s: DhruvaFusionState) {
+    /** Port of App.tsx's SensorHud — full raw diagnostics, only rendered
+     * (and only visible) while showDiagnostics is toggled on. */
+    private fun renderDiagnosticsPanel(s: DhruvaFusionState) {
+        if (!showDiagnostics) return
         val fused = s.fused
-        binding.statusText.text = buildString {
+        binding.diagnosticsPanel.text = buildString {
+            appendLine(getString(R.string.diagnostics_title))
             appendLine("gpsStatus: ${s.gpsStatus}")
             appendLine("hasGyroscope: ${s.hasGyroscope}")
             appendLine("headingDeg: ${s.headingDeg?.let { "%.1f".format(it) }}")
@@ -649,28 +927,90 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Compass bearing -> 8-point cardinal, port of LanguageContext.tsx's
+     * cardinalDirection (index via `((x % n) + n) % n` for negative-safety,
+     * though Kotlin's Double.mod already behaves that way). */
+    private fun cardinalDirection(deg: Double?): String {
+        if (deg == null) return "—"
+        val cardinals = resources.getStringArray(R.array.cardinal_directions)
+        val index = ((Math.round(deg / 45.0) % 8 + 8) % 8).toInt()
+        return cardinals.getOrElse(index) { "—" }
+    }
+
+    /** Port of App.tsx's DriverTopCard — the persistent, always-visible
+     * speed/status/heading summary (distinct from the toggleable
+     * diagnostics panel above). */
+    private fun renderDriverCard(s: DhruvaFusionState) {
+        val fused = s.fused
+        val isStationary = fused == null || fused.v < 0.25
+        val liveSpeedKmh = if (fused != null) fused.v * 3.6 else 0.0
+
+        binding.speedNumber.text = if (isStationary) "0" else Math.round(liveSpeedKmh).toString()
+
+        binding.statusIndicatorDot.backgroundTintList = ColorStateList.valueOf(
+            ContextCompat.getColor(this, if (isStationary) R.color.status_warning else R.color.status_success),
+        )
+        binding.statusBadgeText.text = getString(if (isStationary) R.string.stopped else R.string.driving)
+
+        binding.headingText.text = if (s.headingDeg != null) {
+            "🧭 ${Math.round(s.headingDeg)}° ${cardinalDirection(s.headingDeg)} · ${getString(R.string.calibrated)}"
+        } else {
+            "🧭 ${getString(R.string.aligning)}"
+        }
+
+        binding.gnssStatusText.text = if (s.isInertialOnly) {
+            buildString {
+                append(getString(R.string.gnss_lost_inertial))
+                s.gnssAgeSec?.let { append(" · ${Math.round(it)}s") }
+                s.uncertaintyM?.let { append(" · ±${Math.round(it)}m") }
+                if (s.hasGyroscope == false) {
+                    append(if (activeRoute != null) " · NO GYRO · road-constrained heading" else " · NO GYRO · heading may be stale")
+                }
+            }
+        } else {
+            // App.tsx uses the raw GPS fix's own accuracy here
+            // (gps?.accuracy), which TrackingService doesn't currently
+            // expose on DhruvaFusionState — uncertaintyM (the filter's own
+            // covariance-derived confidence) is the closest available
+            // substitute, and arguably more meaningful since it reflects
+            // the actual filtered confidence rather than the raw fix alone.
+            val accuracyM = s.uncertaintyM?.toInt() ?: 10
+            "${getString(R.string.gnss_live)} · ${if (s.gpsStatus == "live") "±${accuracyM}m" else s.gpsStatus}"
+        }
+        binding.gnssStatusText.setTextColor(
+            ContextCompat.getColor(this, if (s.isInertialOnly) R.color.status_warning else R.color.text_muted),
+        )
+
+        binding.languageQuickButton.text = "🌐 ${viewModel.uiState.value.languageCode.uppercase()}"
+    }
+
     private fun renderMapPosition(s: DhruvaFusionState) {
         val map = maplibreMap ?: return
         if (!styleReady) return
-        val latLon = s.fusedLatLon ?: return
+        val fusedLatLon = s.fusedLatLon ?: return
         val style = map.style ?: return
+
+        // Display-only road snapping (App.tsx's displayLatLon) — the
+        // confidence circle still uses the raw fusedLatLon below so
+        // uncertainty stays honest; only the marker/camera are snapped.
+        val displayLatLon = computeDisplayLatLon(fusedLatLon)
 
         val source = style.getSourceAs<GeoJsonSource>(POSITION_SOURCE_ID)
         val properties = JsonObject().apply { addProperty("heading", s.headingDeg ?: 0.0) }
-        source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(latLon.lon, latLon.lat), properties))
+        source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(displayLatLon.lon, displayLatLon.lat), properties))
 
         val confidenceSource = style.getSourceAs<GeoJsonSource>(CONFIDENCE_SOURCE_ID)
         confidenceSource?.setGeoJson(
-            Feature.fromGeometry(buildConfidenceCirclePolygon(latLon, s.uncertaintyM ?: 5.0)),
+            Feature.fromGeometry(buildConfidenceCirclePolygon(fusedLatLon, s.uncertaintyM ?: 5.0)),
         )
 
         if (!hasCenteredCamera) {
             hasCenteredCamera = true
             map.cameraPosition = CameraPosition.Builder()
-                .target(LatLng(latLon.lat, latLon.lon))
-                .zoom(16.0)
+                .target(LatLng(displayLatLon.lat, displayLatLon.lon))
+                .zoom(DEFAULT_ZOOM)
                 .build()
-        } else {
+        } else if (isFollowingUser) {
             // Real bug found live (2026-09-24): easeCamera(..., 300) was
             // called on every state emission from a 10Hz tick loop -- a
             // new 300ms animation started every 100ms, so the camera was
@@ -680,9 +1020,12 @@ class MainActivity : AppCompatActivity() {
             // swipe stopped responding entirely). A direct, non-animated
             // position set has no such "always animating" state and
             // still looks smooth at 10Hz since the position deltas
-            // between ticks are small.
+            // between ticks are small. Only applied while isFollowingUser
+            // (App.tsx's camera `center` prop is similarly conditional) —
+            // a manual pan/zoom (setUpCameraFollowTracking) suspends this
+            // until the user taps recenter again.
             map.cameraPosition = CameraPosition.Builder()
-                .target(LatLng(latLon.lat, latLon.lon))
+                .target(LatLng(displayLatLon.lat, displayLatLon.lon))
                 .zoom(map.cameraPosition.zoom)
                 .bearing(map.cameraPosition.bearing)
                 .tilt(map.cameraPosition.tilt)

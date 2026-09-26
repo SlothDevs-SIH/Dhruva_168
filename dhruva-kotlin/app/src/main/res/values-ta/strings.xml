@@ -9,4 +9,27 @@
     <string name="exit_navigation">வெளியேறு</string>
     <string name="no_gps_signal_title">ஜிபிஎஸ் சிக்னல் இல்லை</string>
     <string name="tap_map_to_set_location">உங்கள் தொடக்க இருப்பிடத்தை அமைக்க வரைபடத்தில் தட்டவும்</string>
+    <string name="speed_unit">கிமீ/ம</string>
+    <string name="stopped">நிறுத்தப்பட்டது</string>
+    <string name="driving">இயங்குகிறது</string>
+    <string name="calibrated">அளவீடு செய்யப்பட்டது</string>
+    <string name="aligning">சீரமைக்கிறது…</string>
+    <string name="gnss_lost_inertial">GNSS இழந்தது · நிலைம வழிசெலுத்தல் மட்டுமே</string>
+    <string name="gnss_live">GNSS</string>
+    <string name="recenter">மீண்டும் மையப்படுத்து</string>
+    <string name="info">தகவல்</string>
+    <string name="hide">மறை</string>
+    <string name="online">ஆன்லைன்</string>
+    <string name="offline_mode">ஆஃப்லைன் பயன்முறை</string>
+    <string-array name="cardinal_directions">
+        <item>வடக்கு</item>
+        <item>வ-கி</item>
+        <item>கிழக்கு</item>
+        <item>தெ-கி</item>
+        <item>தெற்கு</item>
+        <item>தெ-மே</item>
+        <item>மேற்கு</item>
+        <item>வ-மே</item>
+    </string-array>
+    <string name="diagnostics_title">கண்டறிதல் — வேக மாதிரி + இணைவு</string>
 </resources>

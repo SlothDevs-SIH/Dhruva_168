@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain white oval — tinted at runtime (statusIndicatorDot.backgroundTintList)
+     to status_warning (stopped) or status_success (driving), matching
+     App.tsx's inline backgroundColor swap. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="oval">
+    <solid android:color="#FFFFFF" />
+</shape>

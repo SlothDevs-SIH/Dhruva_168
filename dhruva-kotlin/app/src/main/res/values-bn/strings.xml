@@ -9,4 +9,27 @@
     <string name="exit_navigation">প্রস্থান করুন</string>
     <string name="no_gps_signal_title">কোনো জিপিএস সংকেত নেই</string>
     <string name="tap_map_to_set_location">আপনার প্রাথমিক অবস্থান নির্ধারণ করতে মানচিত্রে ট্যাপ করুন</string>
+    <string name="speed_unit">কিমি/ঘণ্টা</string>
+    <string name="stopped">থেমেছে</string>
+    <string name="driving">চলছে</string>
+    <string name="calibrated">ক্যালিব্রেটেড</string>
+    <string name="aligning">সারিবদ্ধ হচ্ছে…</string>
+    <string name="gnss_lost_inertial">GNSS বিচ্ছিন্ন · শুধুমাত্র জড়তা ন্যাভিগেশন</string>
+    <string name="gnss_live">GNSS লাইভ</string>
+    <string name="recenter">পুনরায় কেন্দ্রে আনুন</string>
+    <string name="info">তথ্য</string>
+    <string name="hide">লুকান</string>
+    <string name="online">অনলাইন</string>
+    <string name="offline_mode">অফলাইন মোড</string>
+    <string-array name="cardinal_directions">
+        <item>উত্তর</item>
+        <item>উ-পূ</item>
+        <item>পূর্ব</item>
+        <item>দ-পূ</item>
+        <item>দক্ষিণ</item>
+        <item>দ-প</item>
+        <item>পশ্চিম</item>
+        <item>উ-প</item>
+    </string-array>
+    <string name="diagnostics_title">ডায়াগনস্টিকস — স্পিড মডেল + ফিউশন</string>
 </resources>

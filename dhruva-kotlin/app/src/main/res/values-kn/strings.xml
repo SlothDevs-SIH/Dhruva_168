@@ -9,4 +9,27 @@
     <string name="exit_navigation">ನಿರ್ಗಮಿಸಿ</string>
     <string name="no_gps_signal_title">ಜಿಪಿಎಸ್ ಸಿಗ್ನಲ್ ಇಲ್ಲ</string>
     <string name="tap_map_to_set_location">ನಿಮ್ಮ ಆರಂಭಿಕ ಸ್ಥಳವನ್ನು ಹೊಂದಿಸಲು ನಕ್ಷೆಯನ್ನು ಟ್ಯಾಪ್ ಮಾಡಿ</string>
+    <string name="speed_unit">ಕಿಮೀ/ಗಂ</string>
+    <string name="stopped">ನಿಲ್ಲಿಸಲಾಗಿದೆ</string>
+    <string name="driving">ಚಲಿಸುತ್ತಿದೆ</string>
+    <string name="calibrated">ಕ್ಯಾಲಿಬ್ರೇಟೆಡ್</string>
+    <string name="aligning">ಹೊಂದಿಸಲಾಗುತ್ತಿದೆ…</string>
+    <string name="gnss_lost_inertial">GNSS ಸಿಗ್ನಲ್ ಕಳೆದುಹೋಗಿದೆ · ಜಡತ್ವ ಮಾತ್ರ</string>
+    <string name="gnss_live">GNSS ಲೈವ್</string>
+    <string name="recenter">ಮರುಕೇಂದ್ರೀಕರಿಸಿ</string>
+    <string name="info">ಮಾಹಿತಿ</string>
+    <string name="hide">ಮರೆಮಾಡಿ</string>
+    <string name="online">ಆನ್‌ಲೈನ್</string>
+    <string name="offline_mode">ಆಫ್‌ಲೈನ್ ಮೋಡ್</string>
+    <string-array name="cardinal_directions">
+        <item>ಉತ್ತರ</item>
+        <item>ಉ-ಪೂ</item>
+        <item>ಪೂರ್ವ</item>
+        <item>ದ-ಪೂ</item>
+        <item>ದಕ್ಷಿಣ</item>
+        <item>ದ-ಪ</item>
+        <item>ಪಶ್ಚಿಮ</item>
+        <item>ಉ-ಪ</item>
+    </string-array>
+    <string name="diagnostics_title">ಡಯಾಗ್ನೋಸ್ಟಿಕ್ಸ್ — ವೇಗ ಮಾದರಿ + ಫ್ಯೂಷನ್</string>
 </resources>
