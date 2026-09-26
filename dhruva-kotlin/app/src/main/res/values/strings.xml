@@ -31,8 +31,6 @@
     <string name="tap_to_retry">tap to retry</string>
     <string name="tap_to_redownload">tap to re-download</string>
     <string name="tiles">tiles</string>
-<<<<<<< Updated upstream
-=======
     <string name="no_gps_signal_title">No GPS Signal</string>
     <string name="tap_map_to_set_location">Tap the map to set your starting location</string>
     <string name="speed_unit">km/h</string>
@@ -68,5 +66,4 @@
         <item>NW</item>
     </string-array>
     <string name="diagnostics_title">DIAGNOSTICS — live speed model + fusion</string>
->>>>>>> Stashed changes
 </resources>

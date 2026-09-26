@@ -87,8 +87,6 @@ data class Destination(
     val category: String? = null,
 )
 
-<<<<<<< Updated upstream
-=======
 /** Travel modes offered in the route preview (public transport deliberately
  * excluded). [fallbackKmh] is only used for the offline straight-line
  * fallback route's ETA. */
@@ -98,13 +96,38 @@ enum class TravelMode(val tomTomValue: String, val fallbackKmh: Double) {
     WALK("pedestrian", 4.5),
 }
 
->>>>>>> Stashed changes
 data class RouteData(
     val destination: Destination,
+    val mode: TravelMode = TravelMode.CAR,
     val distanceKm: Double,
     val durationMin: Int,
     val coordinates: List<Pair<Double, Double>>, // (lon, lat)
+    val steps: List<RouteStep> = emptyList(),
+    /** True when this is the offline straight-line estimate, not a real road route. */
+    val isFallback: Boolean = false,
 )
+
+data class RouteStep(
+    val type: String,
+    val modifier: String?,
+    val streetName: String,
+    val location: LatLon,
+)
+
+internal fun tomTomManeuverToStepType(maneuver: String): Pair<String, String?> = when (maneuver) {
+    "DEPART" -> "depart" to null
+    "ARRIVE", "ARRIVE_LEFT", "ARRIVE_RIGHT", "WAYPOINT_REACHED" -> "arrive" to null
+    "TURN_LEFT" -> "turn" to "left"
+    "TURN_RIGHT" -> "turn" to "right"
+    "BEAR_LEFT", "MOTORWAY_EXIT_LEFT", "WAYPOINT_LEFT" -> "turn" to "slight left"
+    "BEAR_RIGHT", "MOTORWAY_EXIT_RIGHT", "TAKE_EXIT", "WAYPOINT_RIGHT" -> "turn" to "slight right"
+    "SHARP_LEFT" -> "turn" to "sharp left"
+    "SHARP_RIGHT" -> "turn" to "sharp right"
+    "KEEP_LEFT" -> "fork" to "slight left"
+    "KEEP_RIGHT" -> "fork" to "slight right"
+    "ROUNDABOUT", "ENTER_ROUNDABOUT" -> "roundabout" to null
+    else -> "continue" to null
+}
 
 data class SnapResult(val lat: Double, val lon: Double, val segmentIndex: Int)
 data class HeadingResult(val headingDeg: Double, val segmentIndex: Int)
@@ -272,16 +295,17 @@ suspend fun fetchNearbyPlaces(lat: Double, lon: Double): List<Destination> {
     }
 }
 
+/** Category chips under the search bar, as TomTom POI category IDs
+ * (verified 2026-09-27 to return real Pune results; the text query "atm"
+ * returns nothing, the ID does). */
+enum class PlaceCategory(val tomTomCategorySet: String) {
+    PETROL("7311"),
+    RESTAURANT("7315"),
+    HOSPITAL("7321"),
+    ATM("7397"),
+}
+
 /**
-<<<<<<< Updated upstream
- * Search destinations via Nominatim when online. With no query typed, or
- * when Nominatim finds nothing, falls back to fetchNearbyPlaces.
- */
-suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?): List<Destination> {
-    val trimmed = query.trim().lowercase()
-    if (trimmed.isEmpty()) {
-        return if (userLat != null && userLon != null) fetchNearbyPlaces(userLat, userLon) else emptyList()
-=======
  * TomTom Nearby Search: POIs around the user, nearest first, optionally
  * limited to one category. Null on any failure so callers can fall back.
  * Replaces Overpass as the primary "Nearby" source — from the phone both
@@ -348,7 +372,6 @@ suspend fun searchTomTomTypeahead(
         "&lat=$userLat&lon=$userLon&radius=50000"
     } else {
         ""
->>>>>>> Stashed changes
     }
     val url = "https://api.tomtom.com/search/2/search/$encoded.json?" +
         "limit=$limit&language=en-GB&typeahead=true&idxSet=POI,PAD,Str,Geo$locationBias" +
@@ -595,21 +618,16 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
  * trajectory instead (a sine-curve nudge to loosely simulate a road,
  * haversine distance, duration estimated at 35km/h average city speed).
  */
-suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): RouteData {
+suspend fun fetchRoute(
+    startLat: Double,
+    startLon: Double,
+    dest: Destination,
+    mode: TravelMode = TravelMode.CAR,
+): RouteData {
     try {
-<<<<<<< Updated upstream
-        val osrmUrl = "https://router.project-osrm.org/route/v1/driving/" +
-            "$startLon,$startLat;${dest.lon},${dest.lat}?overview=full&geometries=geojson"
-        val request = Request.Builder().url(osrmUrl).build()
-=======
-        // instructionsType=text is required -- without it TomTom omits the
-        // "guidance" object entirely, so `steps` below silently ends up
-        // empty (verified against a live response) and turn-by-turn/voice
-        // guidance has nothing to announce.
         val tomtomUrl = "https://api.tomtom.com/routing/1/calculateRoute/$startLat,$startLon:${dest.lat},${dest.lon}/json" +
             "?instructionsType=text&traffic=true&routeType=fastest&computeTravelTimeFor=all&travelMode=${mode.tomTomValue}&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
         val request = Request.Builder().url(tomtomUrl).build()
->>>>>>> Stashed changes
         val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
         response.use { r ->
             if (r.isSuccessful) {
@@ -619,20 +637,16 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
                     val routes = json.optJSONArray("routes")
                     if (routes != null && routes.length() > 0) {
                         val route = routes.getJSONObject(0)
-                        val coordsJson = route.getJSONObject("geometry").getJSONArray("coordinates")
-                        val coordinates = (0 until coordsJson.length()).map { i ->
-                            val pair = coordsJson.getJSONArray(i)
-                            pair.getDouble(0) to pair.getDouble(1) // (lon, lat)
+                        val summary = route.getJSONObject("summary")
+                        val legs = route.getJSONArray("legs")
+                        val points = legs.getJSONObject(0).getJSONArray("points")
+                        
+                        val coordinates = (0 until points.length()).map { i ->
+                            val pt = points.getJSONObject(i)
+                            pt.getDouble("longitude") to pt.getDouble("latitude")
                         }
-<<<<<<< Updated upstream
-                        return RouteData(
-                            destination = dest,
-                            distanceKm = round(route.getDouble("distance") / 100) / 10,
-                            durationMin = max(1, round(route.getDouble("duration") / 60).toInt()),
-=======
                         
                         val steps = mutableListOf<RouteStep>()
-                        // TomTom returns instructions under 'guidance.instructions'
                         val guidance = route.optJSONObject("guidance")
                         val instructions = guidance?.optJSONArray("instructions")
                         if (instructions != null) {
@@ -658,17 +672,13 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
                         val adjustedDurationSec = when (mode) {
                             TravelMode.CAR -> travelTimeSec
                             TravelMode.TWO_WHEELER -> {
-                                // Two-wheelers have a much smaller vehicle footprint, allowing them to
-                                // lane-filter through standstill traffic, bypass jams at intersections,
-                                // and navigate urban streets with higher agility. In heavy traffic,
-                                // two-wheelers avoid ~65% of congestion delay.
                                 val baseSec = if (noTrafficSec > 0) noTrafficSec * 0.90 else travelTimeSec * 0.75
                                 val delaySec = trafficDelaySec * 0.35
                                 baseSec + delaySec
                             }
                             TravelMode.WALK -> {
                                 val lengthM = summary.getDouble("lengthInMeters")
-                                lengthM / 1.25 // ~4.5 km/h walking speed
+                                lengthM / 1.25
                             }
                         }
 
@@ -677,15 +687,15 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
                             mode = mode,
                             distanceKm = round(summary.getDouble("lengthInMeters") / 100) / 10,
                             durationMin = max(1, round(adjustedDurationSec / 60).toInt()),
->>>>>>> Stashed changes
                             coordinates = coordinates,
+                            steps = steps,
                         )
                     }
                 }
             }
         }
     } catch (e: Exception) {
-        Log.i(TAG, "OSRM route fetch failed, using direct waypoint route: ${e.message}")
+        Log.i(TAG, "TomTom route fetch failed, using direct waypoint route: ${e.message}")
     }
 
     // Fallback: interpolated waypoints connecting start and destination.
@@ -708,9 +718,11 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
 
     return RouteData(
         destination = dest,
+        mode = mode,
         distanceKm = distKm,
-        durationMin = max(1, round((distKm / 35) * 60).toInt()),
+        durationMin = max(1, round((distKm / mode.fallbackKmh) * 60).toInt()),
         coordinates = coordinates,
+        isFallback = true,
     )
 }
 

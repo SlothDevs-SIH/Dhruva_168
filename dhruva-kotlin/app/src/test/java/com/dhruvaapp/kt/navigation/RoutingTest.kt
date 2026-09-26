@@ -59,8 +59,7 @@ class RoutingTest {
         assertTrue("segmentIndex should be > 12, got ${result!!.segmentIndex}", result!!.segmentIndex > 12)
         assertEquals(90.0, result.headingDeg, 1.0) // still heading east
     }
-<<<<<<< Updated upstream
-=======
+
 
     // --- snapToRoute ---------------------------------------------------
 
@@ -206,5 +205,4 @@ class RoutingTest {
         assertEquals(22.0, TravelMode.CAR.fallbackKmh, 0.1)
         assertEquals(4.5, TravelMode.WALK.fallbackKmh, 0.1)
     }
->>>>>>> Stashed changes
 }
