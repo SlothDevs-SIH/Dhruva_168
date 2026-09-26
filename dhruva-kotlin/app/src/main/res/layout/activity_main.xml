@@ -236,6 +236,7 @@
                             android:id="@+id/diagnosticsToggleButton"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginBottom="6dp"
                             android:background="@drawable/bg_diag_toggle"
                             android:clickable="true"
                             android:focusable="true"
@@ -244,6 +245,30 @@
                             android:paddingHorizontal="10dp"
                             android:paddingVertical="7dp"
                             tools:text="⚙ Info"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <!-- Share-location button — the honest, buildable
+                             substitute for finalppt.pptx's "live location
+                             visibility for family/emergency contacts" USP:
+                             a one-tap manual share of the current fused
+                             position via Android's native share sheet
+                             (SMS/WhatsApp/etc.), not continuous tracking,
+                             since that would need a backend that doesn't
+                             exist. See ShareLocation.kt. -->
+                        <TextView
+                            android:id="@+id/shareLocationButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_diag_toggle"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:minWidth="54dp"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="7dp"
+                            android:text="@string/share_location_button"
                             android:textColor="@color/text_secondary"
                             android:textSize="10sp"
                             android:textStyle="bold" />

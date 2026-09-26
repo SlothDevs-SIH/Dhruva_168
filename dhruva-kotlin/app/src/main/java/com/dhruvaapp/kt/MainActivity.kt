@@ -292,6 +292,30 @@ class MainActivity : AppCompatActivity() {
         // string was showing as literal "@string/info" on-device until
         // this was set programmatically).
         binding.diagnosticsToggleButton.text = "⚙ ${getString(R.string.info)}"
+        binding.shareLocationButton.setOnClickListener { shareCurrentLocation() }
+    }
+
+    /** Honest, buildable substitute for finalppt.pptx's "live location
+     * visibility for family/emergency contacts" USP: a one-tap manual
+     * share of the current fused position via Android's native share
+     * sheet (SMS/WhatsApp/email/etc.), not continuous live tracking —
+     * that would need a backend that has never existed in either the RN
+     * or Kotlin app (see DHRUVA_MASTER_KOTLIN.md's backend audit). This
+     * is a real, working feature standing in for one that can't honestly
+     * be built by tonight. */
+    private fun shareCurrentLocation() {
+        val latLon = trackingService?.state?.value?.fusedLatLon
+        if (latLon == null) {
+            android.widget.Toast.makeText(this, R.string.share_location_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        val timestamp = java.text.SimpleDateFormat("d MMM, h:mm a", java.util.Locale.getDefault()).format(java.util.Date())
+        val shareText = getString(R.string.share_location_text, timestamp, latLon.lat, latLon.lon)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, shareText)
+        }
+        startActivity(Intent.createChooser(intent, getString(R.string.share_location_title)))
     }
 
     /** Port of App.tsx's periodic queryRenderedFeatures({ layers: ROAD_LAYER_IDS })

@@ -2,6 +2,10 @@
 <resources>
     <string name="app_name">DHRUVA</string>
     <string name="splash_subtitle">Advanced Navigation System</string>
+    <string name="share_location_button">📍 Share</string>
+    <string name="share_location_text">My current location: %1$s\n\nhttps://www.google.com/maps?q=%2$f,%3$f</string>
+    <string name="share_location_title">Share your location</string>
+    <string name="share_location_unavailable">No GPS fix yet — can\'t share a location</string>
     <string name="scaffold_placeholder">DHRUVA (Kotlin) — Day 1 scaffold</string>
     <string name="menu">Menu</string>
 
