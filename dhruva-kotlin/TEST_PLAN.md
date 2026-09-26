@@ -511,6 +511,94 @@ if it visually regresses, since nothing will catch it automatically.
 
 ---
 
+## Part: driver-UI parity (theme, driver card, road-snapping, recenter, diagnostics)
+
+Closes the visual/UX parity gap an audit flagged: the Kotlin app only
+carried the sidebar's dark styling over from RN, not `App.tsx`'s actual
+"Google Maps-style driver UI" (top status bar, `DriverTopCard`
+speed/status/heading chip, toggleable diagnostics panel, recenter
+button) or its color palette everywhere else. Also closes two dead-code
+gaps found the same way: `snapToRoute`/`snapToNearestRoad` already
+existed in `Routing.kt` but were never called from `MainActivity`, and
+the manual-GPS-bootstrap UI (`TrackingService` already had the 15s
+timeout + `setManualOrigin()`, just no map-tap listener or prompt card).
+
+No new Espresso tests were written for this part — most of it (driver
+card colors, theme toggle visuals, recenter button, road-snapping
+display) has no clean Espresso assertion surface (colors/drawables
+aren't queryable the way text is, and road-snapping only visibly
+differs with a real or mocked GPS track in motion). Verified instead by
+live testing on a physical device (Nothing Phone, Android 16) —
+screenshots not saved, but the process caught 3 real bugs no emulator
+run had surfaced:
+
+1. **Invisible hamburger button** — `applyStatusBarInsets()` was still
+   applying its own `topMargin` directly to `menuButton` from when it
+   was a standalone FAB; now nested inside `topBarContainer`'s header
+   row (which already gets the correct inset), the double margin pushed
+   it below its own 44dp row, off-screen. Fixed by removing the
+   redundant per-view inset.
+2. **Diagnostics toggle showed literal `"@string/info"`** — Android
+   doesn't resolve `@string/` refs embedded inline within other text in
+   a layout attribute (`android:text="⚙ @string/info"`). Fixed by
+   setting the label programmatically instead.
+3. **Light-mode toggle changed nothing visually** — the sidebar's
+   Light/Dark switch updated its own checked state and
+   `AppCompatDelegate`'s night mode (which nothing read), but the whole
+   header/driver card stayed dark regardless. Fixed with
+   `applyThemeColors()`, a programmatic light/dark branch for every
+   custom-styled view, since these aren't standard Material widgets
+   that'd pick up day/night resource qualifiers automatically.
+
+**Status**: builds clean, all 3 bugs above fixed and re-verified live on
+the physical device, 2026-09-26. Full regression pass (51 tests at the
+time) green on the same device afterward.
+
+---
+
+## Part: fusion/routing test-coverage expansion (JUnit)
+
+Closes most of a coverage gap an audit found versus RN's Jest suite —
+added 40 bounded (pure math, zero Android/network dependency) JUnit
+tests:
+
+- **`UnscentedFusionFilterTest`** (23 cases) — per-method UKF coverage,
+  port of `unscentedKalmanFilter.test.ts`. Previously the UKF only had
+  `FusionSelfTestKt`'s 5 scenario-level self-tests; this adds
+  input-validation guards, the non-finite-state rollback, the
+  model-velocity bias-state calibration scenarios (6-9), and more.
+- **`RoutingTest` +8 cases** — `snapToRoute`/`snapToNearestRoad`
+  windowed-hint-search and `maxSnapDistance` rejection cases. The
+  display-only road-snapping wired into `MainActivity`'s
+  `computeDisplayLatLon()` (see the driver-UI part above) had no
+  dedicated test coverage until now — only `routeHeadingNear` did.
+- **`TrackingGeoHelpersTest`** (9 cases) — `localXYToLatLon`,
+  `haversineDistanceM`, `calculateBearing`, `angleDiffDeg`. The only
+  part of `useDhruvaFusion.test.tsx`'s 37 cases portable without RN's
+  full `jest.mock()` harness (`react-native-sensors`,
+  `@react-native-community/geolocation`, `react-native-nitro-modules`).
+
+**Explicitly not attempted**: the other ~28 cases in
+`useDhruvaFusion.test.tsx` test the tick loop's behavior against mocked
+sensor/GPS streams via `renderHook()`. `TrackingService.kt` has no
+equivalent seam — it constructs `FusedLocationProviderClient`/
+`SensorManager`/`SpeedModel` directly rather than through injectable
+interfaces, so there's no way to substitute fakes without a real
+architectural refactor (extract `LocationRepository`/
+`SensorRepository`/`SpeedModel` interfaces, inject them). Not attempted:
+`TrackingService` is the single most safety-critical, already
+field-validated code path in the app — refactoring it for testability
+under deadline pressure risks the thing it's supposed to protect more
+than the missing coverage costs. Same reasoning as the NHC/bias-state/
+map-matching deferrals in `DHRUVA_MASTER.md`. Network-mocked routing
+tests (`searchDestinations`/`fetchRoute`/`fetchNearbyPlaces` — would
+need MockWebServer) are also still open.
+
+**Status**: 74 JUnit + 17 instrumented = 91 tests, all green, verified
+on the physical device, 2026-09-26.
+
+---
+
 ## Known gap: route flow (search → select → route sheet) not yet covered
 
 `onDestinationSelected()` requires `trackingService.state.value.fusedLatLon`
