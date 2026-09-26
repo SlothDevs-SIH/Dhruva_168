@@ -85,6 +85,23 @@ data class RouteData(
     val distanceKm: Double,
     val durationMin: Int,
     val coordinates: List<Pair<Double, Double>>, // (lon, lat)
+    val steps: List<RouteStep> = emptyList(),
+)
+
+/**
+ * One turn-by-turn maneuver from OSRM's `steps=true` response — backs
+ * VoiceGuidance's tunnel/underpass-proof announcements (the DHRUVA_MASTER
+ * "uninterrupted voice guidance" USP from finalppt.pptx). `location` is
+ * the maneuver's point on the route; VoiceGuidance triggers off the
+ * fused/dead-reckoned position, not raw GPS, which is the actual
+ * differentiator — a normal nav app's voice guidance stalls or jumps in a
+ * GNSS blackout because its position does, DHRUVA's doesn't.
+ */
+data class RouteStep(
+    val type: String, // OSRM maneuver.type: "depart"/"turn"/"continue"/"arrive"/"merge"/"roundabout"/"fork"/"end of road"/"new name"/etc.
+    val modifier: String?, // "left"/"right"/"slight left"/"sharp right"/"straight"/"uturn"/null
+    val streetName: String,
+    val location: LatLon,
 )
 
 data class SnapResult(val lat: Double, val lon: Double, val segmentIndex: Int)
@@ -322,7 +339,7 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
 suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): RouteData {
     try {
         val osrmUrl = "https://router.project-osrm.org/route/v1/driving/" +
-            "$startLon,$startLat;${dest.lon},${dest.lat}?overview=full&geometries=geojson"
+            "$startLon,$startLat;${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true"
         val request = Request.Builder().url(osrmUrl).build()
         val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
         response.use { r ->
@@ -338,11 +355,32 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
                             val pair = coordsJson.getJSONArray(i)
                             pair.getDouble(0) to pair.getDouble(1) // (lon, lat)
                         }
+                        val steps = mutableListOf<RouteStep>()
+                        val legs = route.optJSONArray("legs")
+                        if (legs != null) {
+                            for (legIdx in 0 until legs.length()) {
+                                val stepsJson = legs.getJSONObject(legIdx).optJSONArray("steps") ?: continue
+                                for (i in 0 until stepsJson.length()) {
+                                    val stepJson = stepsJson.getJSONObject(i)
+                                    val maneuver = stepJson.getJSONObject("maneuver")
+                                    val loc = maneuver.getJSONArray("location")
+                                    steps.add(
+                                        RouteStep(
+                                            type = maneuver.getString("type"),
+                                            modifier = maneuver.optString("modifier").takeIf { it.isNotBlank() },
+                                            streetName = stepJson.optString("name"),
+                                            location = LatLon(lat = loc.getDouble(1), lon = loc.getDouble(0)),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
                         return RouteData(
                             destination = dest,
                             distanceKm = round(route.getDouble("distance") / 100) / 10,
                             durationMin = max(1, round(route.getDouble("duration") / 60).toInt()),
                             coordinates = coordinates,
+                            steps = steps,
                         )
                     }
                 }

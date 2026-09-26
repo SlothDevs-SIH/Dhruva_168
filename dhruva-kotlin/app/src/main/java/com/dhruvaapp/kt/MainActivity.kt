@@ -43,6 +43,7 @@ import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.TrackingService
 import com.dhruvaapp.kt.tracking.localXYToLatLon
 import com.dhruvaapp.kt.ui.SearchResultsAdapter
+import com.dhruvaapp.kt.voice.VoiceGuidance
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.gson.JsonObject
 import kotlinx.coroutines.launch
@@ -136,6 +137,7 @@ class MainActivity : AppCompatActivity() {
     private var pulseAnimator: ValueAnimator? = null
     private lateinit var routeSheetBehavior: BottomSheetBehavior<*>
     private val offlinePackRepository by lazy { OfflineMapPackRepository(applicationContext, MAP_STYLE_URL) }
+    private val voiceGuidance by lazy { VoiceGuidance(applicationContext) }
 
     // Display-only road-snapping state (port of App.tsx's nearbyRoadLines/
     // lastRouteSegmentRef/wasSnappedRef/wasSnappedToRoadRef) — never
@@ -443,6 +445,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun onDestinationSelected(destination: Destination) {
         binding.searchResultsCard.visibility = android.view.View.GONE
+        // setText() below fires the search TextWatcher same as any manual
+        // edit would, re-scheduling a debounced re-search for the
+        // destination's own name — found live on the emulator: without
+        // cancelling it, the results card silently reappeared on top of
+        // the route sheet ~SEARCH_DEBOUNCE_MS after a route was already
+        // selected.
+        searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
         binding.searchInput.setText(destination.name)
         val origin = trackingService?.state?.value?.fusedLatLon ?: return
         lifecycleScope.launch {
@@ -456,6 +465,7 @@ class MainActivity : AppCompatActivity() {
             wasSnappedToRoute = false
             hmmMapMatcher.reset() // switching to route-snapping; free-roam trellis is now stale
             trackingService?.activeRoutePolyline = route.coordinates
+            voiceGuidance.startRoute(route.steps, route.destination.name)
             drawRoute(route)
             drawDestinationPin(route.destination)
             showRouteSheet(route)
@@ -493,6 +503,7 @@ class MainActivity : AppCompatActivity() {
             wasSnappedToRoute = false
             hmmMapMatcher.reset() // returning to free-roam HMM matching with a clean trellis
             trackingService?.activeRoutePolyline = null
+            voiceGuidance.stopRoute()
             binding.routeSheet.visibility = android.view.View.GONE
             binding.offlinePackButton.visibility = android.view.View.VISIBLE
             val style = maplibreMap?.style
@@ -1042,6 +1053,13 @@ class MainActivity : AppCompatActivity() {
         // uncertainty stays honest; only the marker/camera are snapped.
         val displayLatLon = computeDisplayLatLon(fusedLatLon)
 
+        activeRoute?.let { route ->
+            val distToDestM = com.dhruvaapp.kt.navigation.haversineM(
+                fusedLatLon.lat, fusedLatLon.lon, route.destination.lat, route.destination.lon,
+            )
+            voiceGuidance.onPositionUpdate(fusedLatLon, distToDestM)
+        }
+
         val source = style.getSourceAs<GeoJsonSource>(POSITION_SOURCE_ID)
         val properties = JsonObject().apply { addProperty("heading", s.headingDeg ?: 0.0) }
         source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(displayLatLon.lon, displayLatLon.lat), properties))
@@ -1114,6 +1132,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         pulseAnimator?.cancel()
         binding.mapView.onDestroy()
+        voiceGuidance.shutdown()
         if (bound) {
             unbindService(connection)
             bound = false
