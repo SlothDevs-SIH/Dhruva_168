@@ -97,10 +97,9 @@ private val ROAD_LAYER_IDS = arrayOf("road", "highway", "transportation")
 // Online raster tile sources
 private const val SATELLITE_TILE_URL =
     "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"
+// Google Terrain raster tiles work globally without "Map data not yet available" cutoffs
 private const val TERRAIN_TILE_URL =
-    "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}"
-private const val TRAFFIC_TILE_URL =
-    "https://api.tomtom.com/traffic/map/4/tile/flow/relative/{z}/{x}/{y}.png?key=$TOMTOM_API_KEY&thickness=10"
+    "https://mt1.google.com/vt/lyrs=p&x={x}&y={y}&z={z}"
 private const val SATELLITE_SOURCE_ID = "dhruva-satellite-source"
 private const val SATELLITE_LAYER_ID = "dhruva-satellite-layer"
 private const val TERRAIN_SOURCE_ID = "dhruva-terrain-source"
@@ -913,16 +912,7 @@ class MainActivity : AppCompatActivity() {
             viewModel.setMapViewMode(mode)
         }
 
-        drawer.trafficRow.setOnClickListener {
-            if (drawer.trafficSwitch.isEnabled) {
-                drawer.trafficSwitch.toggle()
-            }
-        }
-        drawer.trafficSwitch.setOnCheckedChangeListener { _, isChecked ->
-            if (isChecked != viewModel.uiState.value.showTraffic) {
-                viewModel.toggleTraffic()
-            }
-        }
+        drawer.trafficSwitch.setOnCheckedChangeListener { _, _ -> viewModel.toggleTraffic() }
         drawer.languageRow.setOnClickListener { showLanguagePicker() }
 
         lifecycleScope.launch {
@@ -931,13 +921,7 @@ class MainActivity : AppCompatActivity() {
                 AppCompatDelegate.setDefaultNightMode(
                     if (state.isDarkMode) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO,
                 )
-                if (drawer.trafficSwitch.isChecked != state.showTraffic) {
-                    drawer.trafficSwitch.isChecked = state.showTraffic
-                }
                 drawer.trafficStatus.text = getString(if (state.showTraffic) R.string.on else R.string.off)
-                val trafficAvailable = state.isOnline && TOMTOM_API_KEY.isNotEmpty()
-                drawer.trafficSwitch.isEnabled = trafficAvailable
-                drawer.trafficRow.isEnabled = trafficAvailable
                 drawer.languageValue.text = state.languageCode.uppercase()
 
                 binding.languageQuickButton.text = "🌐 ${state.languageCode.uppercase()}"
@@ -968,6 +952,7 @@ class MainActivity : AppCompatActivity() {
                 for (i in 0 until drawer.mapModeToggleGroup.childCount) {
                     drawer.mapModeToggleGroup.getChildAt(i).isEnabled = state.isOnline
                 }
+                drawer.trafficSwitch.isEnabled = state.isOnline && TOMTOM_API_KEY.isNotEmpty()
 
                 val expectedButtonId = when (state.mapViewMode) {
                     MapViewMode.SATELLITE -> drawer.mapModeSatelliteButton.id
@@ -1004,11 +989,30 @@ class MainActivity : AppCompatActivity() {
                 if (state.isOnline && state.mapViewMode == MapViewMode.TERRAIN) "visible" else "none",
             ),
         )
-        style.getLayer(TRAFFIC_LAYER_ID)?.setProperties(
-            PropertyFactory.visibility(
-                if (state.isOnline && state.showTraffic && TOMTOM_API_KEY.isNotEmpty()) "visible" else "none",
-            ),
-        )
+
+        // Dynamic TomTom Traffic Flow raster layer
+        val trafficTileUrl = "https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=$TOMTOM_API_KEY"
+        if (state.isOnline && state.showTraffic && TOMTOM_API_KEY.isNotEmpty()) {
+            if (style.getSource(TRAFFIC_SOURCE_ID) == null) {
+                style.addSource(RasterSource(TRAFFIC_SOURCE_ID, TileSet("2.1.0", trafficTileUrl), 256))
+            }
+            if (style.getLayer(TRAFFIC_LAYER_ID) == null) {
+                val trafficLayer = RasterLayer(TRAFFIC_LAYER_ID, TRAFFIC_SOURCE_ID).withProperties(
+                    PropertyFactory.visibility("visible"),
+                    PropertyFactory.rasterOpacity(0.75f),
+                )
+                if (style.getLayer(ROUTE_LAYER_ID) != null) {
+                    style.addLayerBelow(trafficLayer, ROUTE_LAYER_ID)
+                } else {
+                    style.addLayer(trafficLayer)
+                }
+            } else {
+                style.getLayer(TRAFFIC_LAYER_ID)?.setProperties(PropertyFactory.visibility("visible"))
+            }
+        } else {
+            style.getLayer(TRAFFIC_LAYER_ID)?.let { style.removeLayer(it) }
+            style.getSource(TRAFFIC_SOURCE_ID)?.let { style.removeSource(it) }
+        }
     }
 
     private fun applyStatusBarInsets() {
@@ -1051,44 +1055,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setUpPositionLayer(style: Style) {
-        // Satellite layer: overzooms cleanly past level 18
-        val satelliteTileSet = TileSet("2.1.0", SATELLITE_TILE_URL).apply {
-            minZoom = 0f
-            maxZoom = 18f
-        }
-        style.addSource(RasterSource(SATELLITE_SOURCE_ID, satelliteTileSet, 256))
-        style.addLayer(
-            RasterLayer(SATELLITE_LAYER_ID, SATELLITE_SOURCE_ID).withProperties(
-                PropertyFactory.visibility("none"),
-                PropertyFactory.rasterResampling(Property.RASTER_RESAMPLING_LINEAR),
-            ),
-        )
+        // Satellite layer
+        style.addSource(RasterSource(SATELLITE_SOURCE_ID, TileSet("2.1.0", SATELLITE_TILE_URL), 256))
+        style.addLayer(RasterLayer(SATELLITE_LAYER_ID, SATELLITE_SOURCE_ID).withProperties(PropertyFactory.visibility("none")))
 
-        // Terrain layer: clamp maxZoom to 14 so MapLibre overzooms tiles rather than querying server beyond level 14
-        val terrainTileSet = TileSet("2.1.0", TERRAIN_TILE_URL).apply {
-            minZoom = 0f
-            maxZoom = 14f
-        }
-        style.addSource(RasterSource(TERRAIN_SOURCE_ID, terrainTileSet, 256))
-        style.addLayer(
-            RasterLayer(TERRAIN_LAYER_ID, TERRAIN_SOURCE_ID).withProperties(
-                PropertyFactory.visibility("none"),
-                PropertyFactory.rasterResampling(Property.RASTER_RESAMPLING_LINEAR),
-            ),
-        )
-
-        // Live traffic layer: TomTom flow overlay with thickness=10
-        val trafficTileSet = TileSet("2.1.0", TRAFFIC_TILE_URL).apply {
-            minZoom = 0f
-            maxZoom = 22f
-        }
-        style.addSource(RasterSource(TRAFFIC_SOURCE_ID, trafficTileSet, 256))
-        style.addLayer(
-            RasterLayer(TRAFFIC_LAYER_ID, TRAFFIC_SOURCE_ID).withProperties(
-                PropertyFactory.visibility("none"),
-                PropertyFactory.rasterOpacity(0.85f),
-            ),
-        )
+        // Terrain layer
+        style.addSource(RasterSource(TERRAIN_SOURCE_ID, TileSet("2.1.0", TERRAIN_TILE_URL), 256))
+        style.addLayer(RasterLayer(TERRAIN_LAYER_ID, TERRAIN_SOURCE_ID).withProperties(PropertyFactory.visibility("none")))
 
         // Destination pin
         style.addSource(GeoJsonSource(DESTINATION_SOURCE_ID))

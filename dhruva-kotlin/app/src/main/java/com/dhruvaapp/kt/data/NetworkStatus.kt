@@ -15,13 +15,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
  * gating online-only features (satellite/terrain imagery, live traffic),
  * separate from GNSS availability which already drives dead reckoning
  * regardless of network state.
+ *
+ * Starts optimistic (true) like the TS source, and only flips to false
+ * on an explicit signal that the network lacks internet capability —
+ * never flashes an "offline" state before the first callback fires.
  */
 fun observeIsOnline(context: Context): Flow<Boolean> = callbackFlow {
     val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     fun hasInternet(network: Network): Boolean {
         val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     val callback = object : ConnectivityManager.NetworkCallback() {
@@ -43,9 +48,9 @@ fun observeIsOnline(context: Context): Flow<Boolean> = callbackFlow {
         .build()
     connectivityManager.registerNetworkCallback(request, callback)
 
-    val activeNetwork = connectivityManager.activeNetwork
-    val initial = if (activeNetwork != null) hasInternet(activeNetwork) else true
-    trySend(initial)
+    // Optimistic initial value — matches the TS source's useState(true)
+    // default rather than waiting for the first callback.
+    trySend(true)
 
     awaitClose { connectivityManager.unregisterNetworkCallback(callback) }
 }.distinctUntilChanged()

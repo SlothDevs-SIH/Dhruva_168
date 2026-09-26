@@ -144,13 +144,9 @@
 
         <!-- Traffic toggle row -->
         <LinearLayout
-            android:id="@+id/trafficRow"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:clickable="true"
-            android:focusable="true"
-            android:background="?attr/selectableItemBackground"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingVertical="14dp">
