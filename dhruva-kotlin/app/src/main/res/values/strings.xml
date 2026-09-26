@@ -101,5 +101,11 @@
     <string name="recording_started">Recording drive to %1$s. GPS tests run automatically while driving.</string>
     <string name="recording_failed">Could not start recording</string>
     <string name="recording_stopped">Recording saved: %1$s</string>
+    <string name="recording_uploading">Saved \"%1$s\". Uploading the CSV and screen video to Google Drive in the background.</string>
+    <string name="recording_name_title">Name this drive test</string>
+    <string name="recording_name_hint">e.g. baner_road_evening</string>
+    <string name="record_screen_too">Also record the screen (proof video)</string>
+    <string name="start_recording">Start</string>
+    <string name="screen_record_declined">Screen recording not allowed: recording sensor data only.</string>
     <string name="diagnostics_title">DIAGNOSTICS — live speed model + fusion</string>
 </resources>

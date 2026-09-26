@@ -10,9 +10,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.view.Display
 import androidx.core.app.NotificationCompat
 import com.dhruvaapp.kt.fusion.EulerAngles
 import com.dhruvaapp.kt.fusion.FusionState
@@ -275,6 +277,22 @@ class TrackingService : Service(), SensorEventListener {
     private var latestRotationVectorHeadingDeg: Double? = null
     private var latestRotationVectorTimeMs = 0L
     private var magneticAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
+
+    // Screen rotation (Surface.ROTATION_*): the arrow follows the top of the
+    // screen as shown, which in landscape is a side edge of the phone.
+    @Volatile private var displayRotation = 0
+    private var displayManager: DisplayManager? = null
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) readDisplayRotation()
+        }
+    }
+
+    private fun readDisplayRotation() {
+        displayRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+    }
     private var fusedHeadingDeg: Double? = null
     private var originLatLon: LatLon? = null
     private var targetLatLon: LatLon? = null
@@ -297,12 +315,11 @@ class TrackingService : Service(), SensorEventListener {
     private var latestRealFix: LatLon? = null
 
     /** Starts logging raw sensors, every GPS fix and the app's own output
-     * to Android/data/<app>/files/drives/drive_<time>.csv, with automatic
-     * GPS blackout tests. Returns the file name, or null if it failed. */
-    fun startRecording(): String? {
+     * to recordingsDir()/<baseName>.csv, with automatic GPS blackout tests.
+     * Returns the file name, or null if it failed. */
+    fun startRecording(baseName: String): String? {
         if (recorder != null) return recorder?.file?.name
-        val dir = File(getExternalFilesDir(null) ?: filesDir, "drives")
-        val rec = runCatching { DriveRecorder(dir) }.getOrElse {
+        val rec = runCatching { DriveRecorder(recordingsDir(this), baseName) }.getOrElse {
             android.util.Log.e("TrackingService", "drive recorder failed to open", it)
             return null
         }
@@ -373,6 +390,10 @@ class TrackingService : Service(), SensorEventListener {
     override fun onCreate() {
         super.onCreate()
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        displayManager = (getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).also {
+            it.registerDisplayListener(displayListener, android.os.Handler(android.os.Looper.getMainLooper()))
+        }
+        readDisplayRotation()
         locationRepository = LocationRepository(applicationContext)
         speedModel = SpeedModel(applicationContext)
         _state.value = _state.value.copy(modelStatus = "loaded, filling window…")
@@ -457,6 +478,7 @@ class TrackingService : Service(), SensorEventListener {
         gyroAvailabilityTimeoutJob?.cancel()
         gpsNeverFixedTimeoutJob?.cancel()
         sensorManager.unregisterListener(this)
+        displayManager?.unregisterDisplayListener(displayListener)
         locationRepository.stop()
         speedModel?.close()
     }
@@ -490,7 +512,7 @@ class TrackingService : Service(), SensorEventListener {
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-            latestRotationVectorHeadingDeg = azimuthFromRotationMatrix(rotationMatrix)
+            latestRotationVectorHeadingDeg = azimuthFromRotationMatrix(rotationMatrix, displayRotation)
             latestRotationVectorTimeMs = System.currentTimeMillis()
             return
         }
@@ -639,6 +661,7 @@ class TrackingService : Service(), SensorEventListener {
                 "ukf_v" to s.fused?.v, "ukf_b" to s.fused?.b,
                 "app_lat" to s.fusedLatLon?.lat, "app_lon" to s.fusedLatLon?.lon,
                 "gnss_age_s" to s.gnssAgeSec, "inertial" to s.isInertialOnly, "blackout" to (blackoutEndsAtMs != 0L),
+                "display_rot" to displayRotation,
             ),
         )
     }

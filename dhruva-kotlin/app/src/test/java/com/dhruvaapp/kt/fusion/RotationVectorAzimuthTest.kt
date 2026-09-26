@@ -51,6 +51,40 @@ class RotationVectorAzimuthTest {
         }
     }
 
+    /** Phone whose portrait top edge points `topDeg`, lifted by `tiltDeg`
+     * about its own y axis (landscape: raises the +X edge). */
+    private fun landscapeMatrix(topDeg: Double, tiltDeg: Double): FloatArray {
+        val base = matrix(topDeg, 0.0)
+        val t = Math.toRadians(tiltDeg)
+        val rotY = arrayOf(
+            doubleArrayOf(cos(t), 0.0, -sin(t)),
+            doubleArrayOf(0.0, 1.0, 0.0),
+            doubleArrayOf(sin(t), 0.0, cos(t)),
+        )
+        val out = FloatArray(9)
+        for (i in 0..2) for (j in 0..2) {
+            out[i * 3 + j] = (0..2).sumOf { k -> base[i * 3 + k] * rotY[k][j] }.toFloat()
+        }
+        return out
+    }
+
+    @Test
+    fun `landscape screen - heading of the screen's top, not the phone's`() {
+        // Top edge west, phone turned counter-clockwise: the screen's top
+        // (the phone's right edge) points north.
+        assertHeading(0.0, azimuthFromRotationMatrix(matrix(270.0, 0.0), displayRotation = 1))
+        assertHeading(180.0, azimuthFromRotationMatrix(matrix(90.0, 0.0), displayRotation = 1))
+        assertHeading(180.0, azimuthFromRotationMatrix(matrix(270.0, 0.0), displayRotation = 3))
+        assertHeading(90.0, azimuthFromRotationMatrix(matrix(270.0, 0.0), displayRotation = 2))
+    }
+
+    @Test
+    fun `landscape car mount - tilting upright keeps the heading`() {
+        for (tilt in listOf(0.0, 30.0, 44.0, 46.0, 80.0, 90.0)) {
+            assertHeading(30.0, azimuthFromRotationMatrix(landscapeMatrix(300.0, tilt), displayRotation = 1))
+        }
+    }
+
     @Test
     fun `tilting the phone does not change the heading`() {
         for (pitch in listOf(0.0, 20.0, 44.0, 46.0, 70.0, 90.0)) {

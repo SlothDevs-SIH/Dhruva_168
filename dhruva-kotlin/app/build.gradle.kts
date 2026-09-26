@@ -20,6 +20,16 @@ if (hasReleaseSigning) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
 }
 
+// Drive-recording upload endpoint (tools/drive_upload): a Google Apps Script
+// web app URL + shared token, kept in local.properties (gitignored) so the
+// repo never lets strangers write into the team's Drive. Blank = the app
+// falls back to Android's share sheet.
+val localProperties = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+fun localProp(name: String): String = (localProperties.getProperty(name) ?: "").replace("\"", "")
+
 android {
     namespace = "com.dhruvaapp.kt"
     // compileSdk/targetSdk/minSdk/ndkVersion match app/android/build.gradle exactly —
@@ -39,6 +49,8 @@ android {
         versionCode = 1
         versionName = "0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "DRIVE_UPLOAD_URL", "\"${localProp("DRIVE_UPLOAD_URL")}\"")
+        buildConfigField("String", "DRIVE_UPLOAD_TOKEN", "\"${localProp("DRIVE_UPLOAD_TOKEN")}\"")
     }
 
     signingConfigs {
@@ -72,6 +84,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 
     packaging {
@@ -118,6 +131,9 @@ dependencies {
 
     // Persistence — new (RN app has none today, see plan's scope-cut table)
     implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // Background, resumable upload of drive recordings (DriveUploadWorker).
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     testImplementation("junit:junit:4.13.2")
     // Real org.json for JVM unit tests (android.jar's copy is a throwing stub).

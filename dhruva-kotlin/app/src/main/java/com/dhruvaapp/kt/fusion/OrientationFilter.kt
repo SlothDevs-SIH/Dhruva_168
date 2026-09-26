@@ -111,14 +111,28 @@ fun verticalYawRateRadS(gyro: Vector3, gravity: Vector3?): Double {
  * held upright. Both lie in the same vertical plane as the phone tilts, so
  * the switch is continuous; it avoids the +Y projection degenerating into
  * noise near vertical.
+ *
+ * "Top edge" means the top of the *screen as displayed*: displayRotation is
+ * Display.getRotation() (0..3 = Surface.ROTATION_0..270). Found 2026-09-27:
+ * with auto-rotate on, a landscape screen kept using the phone's portrait top
+ * edge, so the arrow was 90 deg off. The back camera direction does not
+ * depend on screen rotation.
  */
-fun azimuthFromRotationMatrix(r: FloatArray): Double {
-    val yEast = r[1].toDouble()
-    val yNorth = r[4].toDouble()
+fun azimuthFromRotationMatrix(r: FloatArray, displayRotation: Int = 0): Double {
+    // Screen-up in device axes: ROTATION_90 (turned counter-clockwise) puts
+    // the device's +X edge on top, ROTATION_270 its -X edge, 180 its -Y.
+    val (upX, upY) = when (displayRotation and 3) {
+        1 -> 1.0 to 0.0
+        2 -> 0.0 to -1.0
+        3 -> -1.0 to 0.0
+        else -> 0.0 to 1.0
+    }
+    val upEast = r[0] * upX + r[1] * upY
+    val upNorth = r[3] * upX + r[4] * upY
     val backEast = -r[2].toDouble()
     val backNorth = -r[5].toDouble()
-    val useTopEdge = yEast * yEast + yNorth * yNorth >= backEast * backEast + backNorth * backNorth
-    val az = if (useTopEdge) atan2(yEast, yNorth) else atan2(backEast, backNorth)
+    val useTopEdge = upEast * upEast + upNorth * upNorth >= backEast * backEast + backNorth * backNorth
+    val az = if (useTopEdge) atan2(upEast, upNorth) else atan2(backEast, backNorth)
     return (az * RAD2DEG + 360.0) % 360.0
 }
 

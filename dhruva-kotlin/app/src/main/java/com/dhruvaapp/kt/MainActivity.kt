@@ -43,8 +43,14 @@ import com.dhruvaapp.kt.navigation.fetchRoute
 import com.dhruvaapp.kt.navigation.searchDestinations
 import com.dhruvaapp.kt.navigation.snapToRoute
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
+import com.dhruvaapp.kt.tracking.DriveUpload
+import com.dhruvaapp.kt.tracking.ScreenRecordService
 import com.dhruvaapp.kt.tracking.TrackingService
+import com.dhruvaapp.kt.tracking.defaultRecordingName
 import com.dhruvaapp.kt.tracking.localXYToLatLon
+import com.dhruvaapp.kt.tracking.recordingsDir
+import com.dhruvaapp.kt.tracking.sanitizeRecordingName
+import com.dhruvaapp.kt.tracking.uniqueRecordingBase
 import com.dhruvaapp.kt.ui.SearchResultsAdapter
 import com.dhruvaapp.kt.voice.VoiceGuidance
 import com.google.android.material.bottomsheet.BottomSheetBehavior
@@ -479,30 +485,102 @@ class MainActivity : AppCompatActivity() {
         binding.recordDriveButton.setOnClickListener { toggleDriveRecording() }
     }
 
+    /** Recording name chosen in the dialog, waiting for the screen-capture
+     * consent result. */
+    private var pendingRecordingBase: String? = null
+
+    private val screenCaptureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val base = pendingRecordingBase ?: return@registerForActivityResult
+        pendingRecordingBase = null
+        val data = result.data
+        if (result.resultCode == RESULT_OK && data != null) {
+            val video = java.io.File(recordingsDir(this), "$base.mp4")
+            val intent = Intent(this, ScreenRecordService::class.java)
+                .setAction(ScreenRecordService.ACTION_START)
+                .putExtra(ScreenRecordService.EXTRA_RESULT_CODE, result.resultCode)
+                .putExtra(ScreenRecordService.EXTRA_RESULT_DATA, data)
+                .putExtra(ScreenRecordService.EXTRA_OUTPUT_PATH, video.absolutePath)
+            ContextCompat.startForegroundService(this, intent)
+        } else {
+            android.widget.Toast.makeText(this, R.string.screen_record_declined, android.widget.Toast.LENGTH_LONG).show()
+        }
+        beginDriveRecording(base)
+    }
+
     private fun toggleDriveRecording() {
         val service = trackingService ?: return
         if (service.state.value.recording) {
-            val file = service.stopRecording()
-            if (file != null) {
-                android.widget.Toast.makeText(this, getString(R.string.recording_stopped, file.name), android.widget.Toast.LENGTH_LONG).show()
-                uploadRecordingToDrive(file)
-            }
+            stopDriveRecording(service)
         } else {
-            val name = service.startRecording()
-            val msg = if (name != null) getString(R.string.recording_started, name) else getString(R.string.recording_failed)
-            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
-        }
-        // Keep the screen on while recording: a dozing phone throttles
-        // sensors and GPS, which would spoil the test data.
-        if (service.state.value.recording) {
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            showRecordingNameDialog()
         }
     }
 
-    /** Opens Google Drive's own "Upload to Drive" screen (account + folder
-     * picker) for the recording; falls back to the share sheet without it. */
+    /** Asks for the recording's name (used for the CSV and the video) and
+     * whether to also record the screen as proof. */
+    private fun showRecordingNameDialog() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val input = android.widget.EditText(this).apply {
+            setText(defaultRecordingName())
+            setSelectAllOnFocus(true)
+            isSingleLine = true
+            hint = getString(R.string.recording_name_hint)
+        }
+        val withVideo = android.widget.CheckBox(this).apply {
+            text = getString(R.string.record_screen_too)
+            isChecked = true
+        }
+        val box = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+            addView(withVideo)
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.recording_name_title)
+            .setView(box)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.start_recording) { _, _ ->
+                val base = uniqueRecordingBase(recordingsDir(this), sanitizeRecordingName(input.text?.toString()))
+                if (withVideo.isChecked) {
+                    pendingRecordingBase = base
+                    val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                    screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+                } else {
+                    beginDriveRecording(base)
+                }
+            }
+            .show()
+    }
+
+    private fun beginDriveRecording(base: String) {
+        val service = trackingService ?: return
+        val name = service.startRecording(base)
+        val msg = if (name != null) getString(R.string.recording_started, name) else getString(R.string.recording_failed)
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+        // Keep the screen on while recording: a dozing phone throttles
+        // sensors and GPS, which would spoil the test data.
+        if (name != null) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun stopDriveRecording(service: TrackingService) {
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // The video service finishes the MP4 and queues its own upload.
+        if (ScreenRecordService.isRecording) {
+            startService(Intent(this, ScreenRecordService::class.java).setAction(ScreenRecordService.ACTION_STOP))
+        }
+        val file = service.stopRecording() ?: return
+        if (DriveUpload.isConfigured()) {
+            DriveUpload.enqueue(applicationContext, file, DriveUpload.KIND_CSV)
+            android.widget.Toast.makeText(this, getString(R.string.recording_uploading, file.nameWithoutExtension), android.widget.Toast.LENGTH_LONG).show()
+        } else {
+            android.widget.Toast.makeText(this, getString(R.string.recording_stopped, file.name), android.widget.Toast.LENGTH_LONG).show()
+            uploadRecordingToDrive(file)
+        }
+    }
+
+    /** Fallback when no upload endpoint is built in: Google Drive's own
+     * "Upload to Drive" screen for the CSV (or the share sheet). */
     private fun uploadRecordingToDrive(file: java.io.File) {
         val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).apply {
