@@ -79,6 +79,28 @@ internal const val MIN_DOPPLER_COURSE_SPEED_MS = 0.8
  * Trust the receiver's Doppler speed + bearing, or a displacement clearly
  * larger than the fix's own accuracy.
  */
+/**
+ * GPS speed fed to the filter. The receiver's own (Doppler) speed wins
+ * whenever it reports one; "distance jumped / time" is only a fallback, and
+ * only when the jump is bigger than both fixes' accuracy combined. Found on
+ * the phone indoors (2026-09-27): the first Wi-Fi/cell fix and the first GPS
+ * fix can be 10-40 m apart ~1 s apart, which the old max(displacement,
+ * Doppler) rule turned into 36-144 km/h, so the speedometer read ~30 km/h
+ * at app start and the filter dead-reckoned the position off the building.
+ */
+internal fun effectiveGpsSpeedMs(
+    dopplerSpeedMs: Double?,
+    displacementM: Double?,
+    dtSec: Double?,
+    accuracyM: Double,
+    prevAccuracyM: Double?,
+): Double? {
+    if (dopplerSpeedMs != null) return dopplerSpeedMs
+    if (displacementM == null || dtSec == null || dtSec <= 0) return null
+    val noiseM = max(5.0, accuracyM + (prevAccuracyM ?: accuracyM))
+    return if (displacementM > noiseM) displacementM / dtSec else null
+}
+
 internal fun isGpsCourseReliable(
     dopplerSpeedMs: Double?,
     hasBearing: Boolean,
@@ -215,9 +237,11 @@ class TrackingService : Service(), SensorEventListener {
     private lateinit var locationRepository: LocationRepository
     private var latestGpsHeadingDeg: Double? = null
     private var prevGpsFix: Triple<Double, Double, Long>? = null // lat, lon, timeMs
+    private var prevGpsFixAccuracyM: Double? = null
     private var latestGpsSpeedMs: Double? = null
     private var lastGpsFixTimeMs = 0L
     private var hasSeenRealGpsSpeed = false
+    private var latestGpsSpeedIsMeasured = false // latest fix carried a receiver (Doppler) speed
 
     // --- Position/heading state ---
     private var compassOffsetDeg = 2.0 // calibrated: brings raw heading directly to true North
@@ -406,16 +430,14 @@ class TrackingService : Service(), SensorEventListener {
                 val distM = haversineDistanceM(prevLat, prevLon, fix.lat, fix.lon)
                 courseDistM = distM
                 courseDtSec = dtSec
-                val dispSpeed = distM / dtSec
-                if (dispSpeed >= 0.25) {
-                    effectiveGpsSpeed = max(dispSpeed, effectiveGpsSpeed ?: 0.0)
-                }
+                effectiveGpsSpeed = effectiveGpsSpeedMs(fix.speedMs, distM, dtSec, fix.accuracy, prevGpsFixAccuracyM)
                 if (distM > 0.8) {
                     latestGpsHeadingDeg = calculateBearing(prevLat, prevLon, fix.lat, fix.lon)
                 }
             }
         }
         prevGpsFix = if (fix.courseUsable) Triple(fix.lat, fix.lon, fix.timeMs) else null
+        prevGpsFixAccuracyM = if (fix.courseUsable) fix.accuracy else null
 
         // Fallback to device-provided heading if displacement didn't update it.
         fix.headingDeg?.let { heading ->
@@ -427,6 +449,7 @@ class TrackingService : Service(), SensorEventListener {
         }
 
         latestGpsSpeedMs = effectiveGpsSpeed
+        latestGpsSpeedIsMeasured = fix.speedMs != null
         latestGpsCourseReliable = isGpsCourseReliable(
             dopplerSpeedMs = fix.speedMs,
             hasBearing = fix.headingDeg?.let { it.isFinite() && it >= 0 } == true,
@@ -501,13 +524,15 @@ class TrackingService : Service(), SensorEventListener {
         val gpsFixIsFresh = gnssAge != null && gnssAge < FRESH_GPS_FIX_S
         val hasGpsMotion = gpsFixIsFresh && currentSpeedMs > 0.6 && latestGpsCourseReliable
 
-        // Android's Location speed is 0.0 when there's NO estimate, not
-        // necessarily "stopped" — only trust a zero once this session has
-        // seen a genuine nonzero speed reported.
+        // "No estimate" is now null (LocationRepository maps !hasSpeed()), so a
+        // receiver-reported speed — including 0 — is a real measurement and is
+        // trusted straight away. Before, only a speed > 0.6 m/s made GPS speed
+        // "trustworthy", so indoors (Doppler honestly 0) the app fell back to
+        // the speed model, whose first prediction after start was ~30 km/h.
         if (currentSpeedMs > 0.6) {
             hasSeenRealGpsSpeed = true
         }
-        val gpsSpeedIsTrustworthy = hasSeenRealGpsSpeed
+        val gpsSpeedIsTrustworthy = hasSeenRealGpsSpeed || (gpsFixIsFresh && latestGpsSpeedIsMeasured)
 
         val gpsHeading = latestGpsHeadingDeg
         if (hasGpsMotion && gpsHeading != null) {

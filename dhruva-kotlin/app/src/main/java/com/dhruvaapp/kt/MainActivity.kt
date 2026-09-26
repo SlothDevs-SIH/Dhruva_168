@@ -92,6 +92,7 @@ private const val CONFIDENCE_SOURCE_ID = "dhruva-confidence-source"
 private const val CONFIDENCE_LAYER_ID = "dhruva-confidence-layer"
 private const val SEARCH_DEBOUNCE_MS = 180L
 private const val DISPLAY_STOPPED_BELOW_MS = 0.7
+private const val FREE_ROAM_SNAP_MIN_SPEED_MS = 3.0 // ~11 km/h
 private const val BUILDINGS_3D_LAYER_ID = "dhruva-3d-buildings"
 private const val POSITION_DOT_RADIUS = 8f
 private const val DEFAULT_ZOOM = 17.0
@@ -155,6 +156,7 @@ class MainActivity : AppCompatActivity() {
     private var nearbyRoadLines: List<List<Pair<Double, Double>>> = emptyList()
     private var lastRouteSegmentHint: Int? = null
     private var wasSnappedToRoute = false
+    private var freeRoamSnapping = false
     private val hmmMapMatcher = HmmMapMatcher()
     private val roadQueryHandler = Handler(Looper.getMainLooper())
     private var roadQueryRunnable: Runnable? = null
@@ -548,7 +550,7 @@ class MainActivity : AppCompatActivity() {
      * Falls back to the raw fused position if nothing is within range —
      * this only affects what's *rendered*, the confidence circle still
      * uses the raw fusedLatLon so uncertainty stays honest. */
-    private fun computeDisplayLatLon(fusedLatLon: LatLon): LatLon {
+    private fun computeDisplayLatLon(fusedLatLon: LatLon, speedMs: Double?): LatLon {
         val route = activeRoute
         if (route != null) {
             val threshold = if (wasSnappedToRoute) 60.0 else 35.0
@@ -562,6 +564,17 @@ class MainActivity : AppCompatActivity() {
                 fusedLatLon
             }
         }
+        // Free roam: only snap to a road while actually moving like a
+        // vehicle. Standing or walking (e.g. indoors at home) it pulled the
+        // marker off the building onto the nearest street.
+        if ((speedMs ?: 0.0) < FREE_ROAM_SNAP_MIN_SPEED_MS) {
+            if (freeRoamSnapping) {
+                freeRoamSnapping = false
+                hmmMapMatcher.reset() // stale trellis once we stop matching
+            }
+            return fusedLatLon
+        }
+        freeRoamSnapping = true
         return hmmMapMatcher.match(fusedLatLon, nearbyRoadLines) ?: fusedLatLon
     }
 
@@ -1693,7 +1706,7 @@ class MainActivity : AppCompatActivity() {
         // Display-only road snapping (App.tsx's displayLatLon) — the
         // confidence circle still uses the raw fusedLatLon below so
         // uncertainty stays honest; only the marker/camera are snapped.
-        val displayLatLon = computeDisplayLatLon(fusedLatLon)
+        val displayLatLon = computeDisplayLatLon(fusedLatLon, s.fused?.v)
 
         activeRoute?.let { route ->
             val distToDestM = com.dhruvaapp.kt.navigation.haversineM(
