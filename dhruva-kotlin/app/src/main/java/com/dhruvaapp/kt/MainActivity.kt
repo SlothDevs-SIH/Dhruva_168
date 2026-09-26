@@ -475,6 +475,61 @@ class MainActivity : AppCompatActivity() {
         // this was set programmatically).
         binding.diagnosticsToggleButton.text = "⚙ ${getString(R.string.info)}"
         binding.shareLocationButton.setOnClickListener { shareCurrentLocation() }
+        binding.recordDriveButton.setOnClickListener { toggleDriveRecording() }
+    }
+
+    private fun toggleDriveRecording() {
+        val service = trackingService ?: return
+        if (service.state.value.recording) {
+            val name = service.state.value.recordingFileName
+            service.stopRecording()
+            android.widget.Toast.makeText(this, getString(R.string.recording_stopped, name), android.widget.Toast.LENGTH_LONG).show()
+        } else {
+            val name = service.startRecording()
+            val msg = if (name != null) getString(R.string.recording_started, name) else getString(R.string.recording_failed)
+            android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+        // Keep the screen on while recording: a dozing phone throttles
+        // sensors and GPS, which would spoil the test data.
+        if (service.state.value.recording) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private var shownBlackoutResults = 0
+
+    private fun renderRecordingStatus(s: DhruvaFusionState) {
+        binding.recordDriveButton.text = getString(if (s.recording) R.string.stop_recording else R.string.record_drive)
+        binding.recordDriveButton.setBackgroundResource(
+            if (s.recording) R.drawable.bg_diag_toggle_active else R.drawable.bg_diag_toggle,
+        )
+        if (s.blackoutResults.size > shownBlackoutResults) {
+            android.widget.Toast.makeText(this, s.blackoutResults.last(), android.widget.Toast.LENGTH_LONG).show()
+        }
+        shownBlackoutResults = s.blackoutResults.size
+        if (!s.recording) {
+            binding.recordingStatus.visibility = android.view.View.GONE
+            return
+        }
+        val now = System.currentTimeMillis()
+        fun mmss(ms: Long): String {
+            val sec = (ms.coerceAtLeast(0) / 1000).toInt()
+            return "%d:%02d".format(sec / 60, sec % 60)
+        }
+        binding.recordingStatus.visibility = android.view.View.VISIBLE
+        binding.recordingStatus.text = buildString {
+            append("● REC ").append(mmss(now - s.recordingStartedAtMs))
+            when {
+                s.testBlackoutEndsAtMs != 0L ->
+                    append(" · GPS OFF test: ").append(mmss(s.testBlackoutEndsAtMs - now)).append(" left")
+                s.nextTestBlackoutAtMs > now ->
+                    append(" · next GPS test in ").append(mmss(s.nextTestBlackoutAtMs - now))
+                else -> append(" · GPS test starts when driving")
+            }
+            s.blackoutResults.lastOrNull()?.let { append("\n").append(it) }
+        }
     }
 
     /** Honest, buildable substitute for finalppt.pptx's "live location
@@ -1598,6 +1653,7 @@ class MainActivity : AppCompatActivity() {
                 renderDriverCard(s)
                 renderMapPosition(s)
                 renderNoGpsPrompt(s)
+                renderRecordingStatus(s)
             }
         }
     }

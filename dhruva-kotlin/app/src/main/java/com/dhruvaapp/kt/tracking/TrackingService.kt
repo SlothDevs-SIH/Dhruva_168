@@ -23,6 +23,7 @@ import com.dhruvaapp.kt.fusion.azimuthFromRotationMatrix
 import com.dhruvaapp.kt.fusion.verticalYawRateRadS
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.routeHeadingNear
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +56,17 @@ const val UPDATE_INTERVAL_MS = 1000L / TARGET_UPDATE_HZ
 private const val SPEED_MODEL_MEASUREMENT_NOISE = 2.0
 
 private const val EARTH_RADIUS_M = 6371000.0
+
+// Drive-recorder GPS blackout test: while recording, GPS is ignored (but
+// still logged as ground truth) for BLACKOUT_TEST_MS, first after
+// FIRST_BLACKOUT_DELAY_MS and then BLACKOUT_GAP_MS after each one ends,
+// and only once the car is actually moving.
+private const val BLACKOUT_TEST_MS = 60_000L
+private const val FIRST_BLACKOUT_DELAY_MS = 120_000L
+private const val BLACKOUT_GAP_MS = 180_000L
+private const val BLACKOUT_MIN_START_SPEED_MS = 3.0
+/** No real fix this long after a blackout should end: give up scoring it. */
+private const val BLACKOUT_SCORE_TIMEOUT_MS = 30_000L
 
 /** Max GPS fix age for pulling heading toward GPS course / compass. Must
  * match APP_FRESH_FIX_S in ml/pipeline_eval.py. */
@@ -176,6 +188,15 @@ data class DhruvaFusionState(
     /** Android reports the magnetometer as low/unreliable accuracy (near a
      * laptop, magnet or metal): the UI asks for a figure-8 calibration. */
     val compassNeedsCalibration: Boolean = false,
+    /** Drive recorder (Info panel "Rec"): see TrackingService.startRecording. */
+    val recording: Boolean = false,
+    val recordingFileName: String? = null,
+    val recordingStartedAtMs: Long = 0L,
+    /** A simulated GPS blackout is running: GPS is logged but ignored. */
+    val testBlackoutEndsAtMs: Long = 0L,
+    val nextTestBlackoutAtMs: Long = 0L,
+    /** Results of finished blackouts this recording, newest last. */
+    val blackoutResults: List<String> = emptyList(),
 )
 
 /**
@@ -265,6 +286,88 @@ class TrackingService : Service(), SensorEventListener {
     private val mountedAtMs = System.currentTimeMillis()
     private var gpsNeverFixedTimeoutJob: Job? = null
 
+    // --- Drive recorder + simulated GPS blackout test ---
+    // GPS fixes arrive on the main thread, ticks on Dispatchers.Default.
+    @Volatile private var recorder: DriveRecorder? = null
+    @Volatile private var blackoutEndsAtMs = 0L // 0 = no blackout running
+    @Volatile private var nextBlackoutAtMs = 0L
+    private var blackoutStartedAtMs = 0L
+    private var blackoutTruePathM = 0.0
+    private var blackoutLastTrueFix: LatLon? = null
+    private var latestRealFix: LatLon? = null
+
+    /** Starts logging raw sensors, every GPS fix and the app's own output
+     * to Android/data/<app>/files/drives/drive_<time>.csv, with automatic
+     * GPS blackout tests. Returns the file name, or null if it failed. */
+    fun startRecording(): String? {
+        if (recorder != null) return recorder?.file?.name
+        val dir = File(getExternalFilesDir(null) ?: filesDir, "drives")
+        val rec = runCatching { DriveRecorder(dir) }.getOrElse {
+            android.util.Log.e("TrackingService", "drive recorder failed to open", it)
+            return null
+        }
+        val now = System.currentTimeMillis()
+        blackoutEndsAtMs = 0L
+        nextBlackoutAtMs = now + FIRST_BLACKOUT_DELAY_MS
+        recorder = rec
+        _state.value = _state.value.copy(
+            recording = true,
+            recordingFileName = rec.file.name,
+            recordingStartedAtMs = now,
+            testBlackoutEndsAtMs = 0L,
+            nextTestBlackoutAtMs = nextBlackoutAtMs,
+            blackoutResults = emptyList(),
+        )
+        return rec.file.name
+    }
+
+    fun stopRecording() {
+        val rec = recorder ?: return
+        recorder = null
+        blackoutEndsAtMs = 0L // a half-finished blackout is not scored
+        rec.close()
+        _state.value = _state.value.copy(recording = false, testBlackoutEndsAtMs = 0L, nextTestBlackoutAtMs = 0L)
+    }
+
+    private fun startTestBlackout(now: Long) {
+        blackoutStartedAtMs = now
+        blackoutTruePathM = 0.0
+        blackoutLastTrueFix = latestRealFix
+        blackoutEndsAtMs = now + BLACKOUT_TEST_MS
+        _state.value = _state.value.copy(testBlackoutEndsAtMs = blackoutEndsAtMs)
+    }
+
+    /** Scores the blackout against the first real fix after it: how far the
+     * app's position (what the user saw) is from where the car really was. */
+    private fun finishTestBlackout(fix: GpsFix?, now: Long) {
+        val shown = _state.value.fusedLatLon
+        val durationS = (now - blackoutStartedAtMs) / 1000.0
+        val errorM = if (fix != null && shown != null) haversineDistanceM(shown.lat, shown.lon, fix.lat, fix.lon) else null
+        val driftPct = errorM?.let { blackoutDriftPct(it, blackoutTruePathM) }
+        recorder?.row(
+            mapOf(
+                "t_ms" to now, "type" to "blackout",
+                "bo_duration_s" to durationS, "bo_true_path_m" to blackoutTruePathM,
+                "bo_error_m" to errorM, "bo_drift_pct" to driftPct,
+                "gps_lat" to fix?.lat, "gps_lon" to fix?.lon, "gps_acc" to fix?.accuracy,
+                "app_lat" to shown?.lat, "app_lon" to shown?.lon,
+            ),
+        )
+        val n = _state.value.blackoutResults.size + 1
+        val text = when {
+            errorM == null -> "GPS test $n: no GPS afterwards to score it"
+            driftPct == null -> "GPS test $n: off by %.0f m (car barely moved: %.0f m)".format(errorM, blackoutTruePathM)
+            else -> "GPS test $n: %.1f%% drift — off by %.0f m after %.0f m".format(driftPct, errorM, blackoutTruePathM)
+        }
+        blackoutEndsAtMs = 0L
+        nextBlackoutAtMs = now + BLACKOUT_GAP_MS
+        _state.value = _state.value.copy(
+            testBlackoutEndsAtMs = 0L,
+            nextTestBlackoutAtMs = nextBlackoutAtMs,
+            blackoutResults = _state.value.blackoutResults + text,
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -348,6 +451,7 @@ class TrackingService : Service(), SensorEventListener {
 
     private fun stopTracking() {
         tickJob?.cancel()
+        stopRecording()
         gyroAvailabilityTimeoutJob?.cancel()
         gpsNeverFixedTimeoutJob?.cancel()
         sensorManager.unregisterListener(this)
@@ -414,6 +518,27 @@ class TrackingService : Service(), SensorEventListener {
     // --- GPS ---
 
     private fun handleGpsFix(fix: GpsFix) {
+        val blackoutEnd = blackoutEndsAtMs
+        val inTestBlackout = blackoutEnd != 0L && fix.timeMs < blackoutEnd
+        recorder?.row(
+            mapOf(
+                "t_ms" to fix.timeMs, "type" to "gps", "blackout" to inTestBlackout,
+                "gps_lat" to fix.lat, "gps_lon" to fix.lon, "gps_acc" to fix.accuracy,
+                "gps_speed" to fix.speedMs, "gps_bearing" to fix.headingDeg, "gps_course_usable" to fix.courseUsable,
+            ),
+        )
+        if (blackoutEnd != 0L) {
+            // Ground truth path length for the drift %; very coarse fixes
+            // (tall buildings) are skipped rather than adding zig-zag.
+            if (fix.accuracy <= 25.0) {
+                blackoutLastTrueFix?.let { blackoutTruePathM += haversineDistanceM(it.lat, it.lon, fix.lat, fix.lon) }
+                blackoutLastTrueFix = LatLon(fix.lat, fix.lon)
+            }
+            if (inTestBlackout) return // the app must not see this fix
+            finishTestBlackout(fix, fix.timeMs)
+        }
+        if (fix.accuracy <= 25.0) latestRealFix = LatLon(fix.lat, fix.lon)
+
         lastGpsFixTimeMs = fix.timeMs
 
         var effectiveGpsSpeed = fix.speedMs
@@ -479,6 +604,44 @@ class TrackingService : Service(), SensorEventListener {
     // --- The fusion tick loop ---
 
     private fun tick() {
+        tickFusion()
+        val rec = recorder ?: return
+        val now = System.currentTimeMillis()
+        val blackoutEnd = blackoutEndsAtMs
+        if (blackoutEnd == 0L) {
+            val gnssAge = if (lastGpsFixTimeMs != 0L) (now - lastGpsFixTimeMs) / 1000.0 else null
+            val driving = gnssAge != null && gnssAge < FRESH_GPS_FIX_S &&
+                (latestGpsSpeedMs ?: 0.0) > BLACKOUT_MIN_START_SPEED_MS && latestRealFix != null
+            // Waits for real driving: a blackout while parked says nothing.
+            if (now >= nextBlackoutAtMs && driving) startTestBlackout(now)
+        } else if (now > blackoutEnd + BLACKOUT_SCORE_TIMEOUT_MS) {
+            finishTestBlackout(null, now)
+        }
+        recordTick(rec, now)
+    }
+
+    private fun recordTick(rec: DriveRecorder, now: Long) {
+        val s = _state.value
+        val accel = latestAccel
+        val mag = latestMag
+        val grav = latestGrav
+        rec.row(
+            mapOf(
+                "t_ms" to now, "type" to "tick",
+                "ax" to accel?.x, "ay" to accel?.y, "az" to accel?.z,
+                "gx" to latestGyro.x, "gy" to latestGyro.y, "gz" to latestGyro.z,
+                "mx" to mag?.x, "my" to mag?.y, "mz" to mag?.z,
+                "grx" to grav?.x, "gry" to grav?.y, "grz" to grav?.z,
+                "rv_heading" to latestRotationVectorHeadingDeg,
+                "app_heading" to s.headingDeg, "app_speed_kmh" to s.modelVelocityKmh,
+                "ukf_v" to s.fused?.v, "ukf_b" to s.fused?.b,
+                "app_lat" to s.fusedLatLon?.lat, "app_lon" to s.fusedLatLon?.lon,
+                "gnss_age_s" to s.gnssAgeSec, "inertial" to s.isInertialOnly, "blackout" to (blackoutEndsAtMs != 0L),
+            ),
+        )
+    }
+
+    private fun tickFusion() {
         val now = System.currentTimeMillis()
         // Clamped: if the coroutine scheduler stalls, an unclamped dt
         // would integrate one huge position jump. Under-integrating a

@@ -96,5 +96,10 @@
         <item>W</item>
         <item>NW</item>
     </string-array>
+    <string name="record_drive">⏺ Rec</string>
+    <string name="stop_recording">■ Stop</string>
+    <string name="recording_started">Recording drive to %1$s. GPS tests run automatically while driving.</string>
+    <string name="recording_failed">Could not start recording</string>
+    <string name="recording_stopped">Recording saved: %1$s</string>
     <string name="diagnostics_title">DIAGNOSTICS — live speed model + fusion</string>
 </resources>
