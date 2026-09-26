@@ -1063,8 +1063,10 @@ class MainActivity : AppCompatActivity() {
         )
 
         binding.speedBox.setBackgroundResource(R.drawable.bg_speed_box)
+        // Contrasts with bg_speed_box in both themes (dark box + white text
+        // in light mode, light box + dark text in dark mode).
         binding.speedNumber.setTextColor(
-            ContextCompat.getColor(this, R.color.text_primary),
+            ContextCompat.getColor(this, R.color.surface),
         )
         binding.statusBadgeText.setTextColor(
             ContextCompat.getColor(this, R.color.text_primary),
