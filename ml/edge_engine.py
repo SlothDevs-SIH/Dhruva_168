@@ -40,7 +40,7 @@ import matplotlib.pyplot as plt
 
 from schema import detect_s_structure, normalize_s, SPEED_MODEL_INPUT_COLUMNS
 
-WINDOW_SIZE = 20  # matches the deployed model's --window-size (see train_speed_model.py);
+WINDOW_SIZE = 100  # matches the deployed model's --window-size (see train_speed_model.py);
                    # infer_velocity_windows() reads the real value from the model file itself,
                    # this constant is only used for the length guard in main() below.
 STRIDE = 10  # denser than training's stride=50/10 — for inference we want a

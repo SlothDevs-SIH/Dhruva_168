@@ -95,8 +95,8 @@ def build_model(feature_mean, feature_std, window_size):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--epochs", type=int, default=20)
-    ap.add_argument("--window-size", type=int, default=20, help="samples per window (10Hz data, so 20 = 2s)")
-    ap.add_argument("--stride", type=int, default=10)
+    ap.add_argument("--window-size", type=int, default=100, help="samples per window (10Hz data, so 100 = 10s; see drift_benchmark.py)")
+    ap.add_argument("--stride", type=int, default=50)
     ap.add_argument("--output-name", type=str, default="speed_model",
                      help="base filename for saved artifacts, so experimental runs don't clobber the deployed model")
     ap.add_argument("--legacy-split", action="store_true",

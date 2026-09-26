@@ -131,16 +131,18 @@ class MainActivityTest {
     }
 
     @Test
-    fun searchInput_typingQuery_showsResultsCard() {
+    fun searchInput_typingQuery_showsResultsInSearchPanel() {
         onView(withId(R.id.searchInput)).perform(typeText("Pune"), closeSoftKeyboard())
-        // 300ms debounce, then a live Nominatim network round-trip — wait
-        // for it rather than asserting the instant the debounce timer posts.
+        // Focusing the bar opens the full-screen search panel; results
+        // arrive after the debounce + a live Nominatim round-trip.
+        onView(withId(R.id.searchPanel)).check(matches(isDisplayed()))
         waitUntil(
             timeoutMs = 10000,
-            read = { it.findViewById<View>(R.id.searchResultsCard).visibility },
-            until = { it == View.VISIBLE },
+            read = {
+                it.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.searchResultsList).adapter?.itemCount ?: 0
+            },
+            until = { it > 0 },
         )
-        onView(withId(R.id.searchResultsCard)).check(matches(isDisplayed()))
     }
 
     @Test
@@ -176,11 +178,11 @@ class MainActivityTest {
             onView(withId(R.id.offlinePackButton)).perform(click())
             waitUntil(
                 timeoutMs = 2000,
-                read = { (it.findViewById<android.widget.Button>(R.id.offlinePackButton)).text.toString() },
+                read = { (it.findViewById<android.widget.TextView>(R.id.offlinePackButton)).text.toString() },
                 until = { it.startsWith(downloadingPrefix) || it.startsWith(readyPrefix) },
             )
             activityRule.scenario.onActivity { activity ->
-                val text = activity.findViewById<android.widget.Button>(R.id.offlinePackButton).text.toString()
+                val text = activity.findViewById<android.widget.TextView>(R.id.offlinePackButton).text.toString()
                 started = text.startsWith(downloadingPrefix) || text.startsWith(readyPrefix)
             }
         }
