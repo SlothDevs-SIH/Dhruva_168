@@ -99,15 +99,27 @@ def main():
     ap.add_argument("--stride", type=int, default=10)
     ap.add_argument("--output-name", type=str, default="speed_model",
                      help="base filename for saved artifacts, so experimental runs don't clobber the deployed model")
+    ap.add_argument("--legacy-split", action="store_true",
+                    help="old 'first 15%% of files' validation split (only for reproducing the deployed model)")
+    ap.add_argument("--patience", type=int, default=8)
     ap.add_argument("--time-one-epoch", action="store_true",
                      help="Run exactly one epoch, print timing, and exit — for estimating total training time.")
     args = ap.parse_args()
     window_size, stride, name = args.window_size, args.stride, args.output_name
 
-    all_pairs = find_synchronised_pairs()
-    n_val = max(1, int(len(all_pairs) * VAL_FRACTION))
-    val_pairs = all_pairs[:n_val]
-    train_pairs = all_pairs[n_val:]
+    if args.legacy_split:
+        all_pairs = find_synchronised_pairs()
+        n_val = max(1, int(len(all_pairs) * VAL_FRACTION))
+        val_pairs = all_pairs[:n_val]
+        train_pairs = all_pairs[n_val:]
+    else:
+        # splits.json: stratified by driver/vehicle group, with a test set
+        # that is never seen here (not even for early stopping). The legacy
+        # split put all of Drivers A/B and Vf into validation, so the model
+        # only ever trained on Driver E.
+        from splits import load_split
+        split = load_split()
+        train_pairs, val_pairs = split["train"], split["val"]
     print(f"{len(train_pairs)} training files, {len(val_pairs)} validation files "
           f"(split by file, not by window, so no session leaks across the split)")
 
@@ -133,7 +145,7 @@ def main():
     callbacks = []
     if not args.time_one_epoch:
         callbacks = [
-            tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=8, restore_best_weights=True),
+            tf.keras.callbacks.EarlyStopping(monitor="val_loss", patience=args.patience, restore_best_weights=True),
             tf.keras.callbacks.ModelCheckpoint(f"{name}_best.keras", monitor="val_loss", save_best_only=True),
         ]
 

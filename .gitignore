@@ -21,3 +21,7 @@ local.properties
 **/local.properties
 gradle-daemon-jvm.properties
 **/gradle-daemon-jvm.properties
+
+# drift_benchmark.py prediction cache + local experiment logs
+ml/.pred_cache/
+ml/cand_*

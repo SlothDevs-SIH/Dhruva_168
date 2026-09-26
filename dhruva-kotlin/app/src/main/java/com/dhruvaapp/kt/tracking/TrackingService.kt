@@ -184,6 +184,7 @@ class TrackingService : Service(), SensorEventListener {
 
     // --- Position/heading state ---
     private var compassOffsetDeg = 2.0 // calibrated: brings raw heading directly to true North
+    private var hasGpsCourse = false // a moving-GPS heading has been seen this session
     private var fusedHeadingDeg: Double? = null
     private var originLatLon: LatLon? = null
     private var targetLatLon: LatLon? = null
@@ -435,7 +436,13 @@ class TrackingService : Service(), SensorEventListener {
         if (hasGpsMotion && gpsHeading != null) {
             val diff = angleDiffDeg(gpsHeading, fusedHeadingDeg!!)
             fusedHeadingDeg = (fusedHeadingDeg!! + 0.35 * diff + 360.0) % 360.0
-        } else if (!hasGpsMotion && gpsFixIsFresh && currentSpeedMs < 0.25) {
+            hasGpsCourse = true
+        } else if (!hasGpsCourse && !hasGpsMotion && gpsFixIsFresh && currentSpeedMs < 0.25) {
+            // Compass only until the first GPS course: inside a car it is
+            // badly distorted (IO-VNBD: ~163 deg +/- 56 deg off the real
+            // course), so pulling toward it at every red light corrupted a
+            // good GPS-derived heading (ml/drift_benchmark.py, 341 test
+            // blackouts: p90 drift 83% -> 71%).
             val diff = angleDiffDeg(rawCompassHeading, fusedHeadingDeg!!)
             if (abs(diff) > 2) {
                 fusedHeadingDeg = (fusedHeadingDeg!! + 0.08 * diff + 360.0) % 360.0

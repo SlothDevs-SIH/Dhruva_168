@@ -253,7 +253,8 @@ def dataset_gyro_xyz(s_df: pd.DataFrame) -> np.ndarray:
 def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_deg: np.ndarray,
                          gps_x: np.ndarray, gps_y: np.ndarray, gps_speed_ms: np.ndarray,
                          gps_bearing_deg: np.ndarray, gps_valid: np.ndarray,
-                         blackout_start_idx: int, blackout_end_idx: int) -> np.ndarray:
+                         blackout_start_idx: int, blackout_end_idx: int,
+                         compass_pull: float = APP_COMPASS_PULL) -> np.ndarray:
     """Line-by-line port of the heading part of TrackingService.tick() and
     handleGpsFix(): gyro integration about vertical every tick, pulled toward
     the GPS heading while moving with live GNSS, toward the compass while
@@ -268,6 +269,7 @@ def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_d
     prev_fix = None  # (x, y, t_ms)
     gps_heading = None
     gps_speed = None
+    has_gps_course = False
     for i in range(n):
         in_blackout = blackout_start_idx <= i <= blackout_end_idx
         if gps_valid[i] and not in_blackout and (prev_fix is None or (gps_x[i], gps_y[i]) != prev_fix[:2]):
@@ -305,10 +307,12 @@ def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_d
         has_motion = fix_fresh and speed > 0.6
         if has_motion and gps_heading is not None:
             fused = (fused + APP_GPS_PULL * _wrap180(gps_heading - fused)) % 360.0
-        elif not has_motion and fix_fresh and speed < 0.25 and compass is not None:
+            has_gps_course = True
+        elif not has_gps_course and not has_motion and fix_fresh and speed < 0.25 and compass is not None:
+            # compass only until the first GPS course (TrackingService.hasGpsCourse)
             diff = _wrap180(compass - fused)
             if abs(diff) > 2:
-                fused = (fused + APP_COMPASS_PULL * diff) % 360.0
+                fused = (fused + compass_pull * diff) % 360.0
         out[i] = fused
     return out
 
