@@ -224,6 +224,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val voiceSearchLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val spoken = result.data
+            ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: return@registerForActivityResult
+        setSearchTextSilently(spoken)
+        binding.searchInput.setSelection(spoken.length)
+        runSearch(spoken)
+    }
+
+    /** Android's own speech recognizer (no RECORD_AUDIO permission needed —
+     * the system UI does the recording), in the app's current language. */
+    private fun startVoiceSearch() {
+        val languageTag = when (val code = viewModel.uiState.value.languageCode) {
+            "en" -> "en-IN"
+            else -> "$code-IN"
+        }
+        val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+            putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, getString(R.string.voice_search_prompt))
+        }
+        try {
+            voiceSearchLauncher.launch(intent)
+        } catch (e: android.content.ActivityNotFoundException) {
+            android.widget.Toast.makeText(this, R.string.voice_unavailable, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -505,6 +535,7 @@ class MainActivity : AppCompatActivity() {
     private fun setUpSearch() {
         binding.searchResultsList.layoutManager = LinearLayoutManager(this)
         binding.searchResultsList.adapter = searchAdapter
+        binding.voiceSearchButton.setOnClickListener { startVoiceSearch() }
 
         binding.searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -824,6 +855,12 @@ class MainActivity : AppCompatActivity() {
                 // (🌐 Online / 📡 Offline Mode, warn-tinted when offline).
                 binding.offlineStatusIcon.text = if (state.isOnline) "🌐" else "📡"
                 binding.offlineStatusText.text = getString(if (state.isOnline) R.string.online else R.string.offline_mode)
+                // Icon-only while online keeps the search bar roomy; the
+                // "Offline Mode" label only appears when it matters.
+                binding.offlineStatusText.visibility = if (state.isOnline) android.view.View.GONE else android.view.View.VISIBLE
+                binding.offlineStatusIcon.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
+                    marginEnd = if (state.isOnline) 0 else (4 * resources.displayMetrics.density).toInt()
+                }
                 binding.offlineStatusText.setTextColor(
                     ContextCompat.getColor(this@MainActivity, if (state.isOnline) R.color.brand_cyan else R.color.status_warning),
                 )

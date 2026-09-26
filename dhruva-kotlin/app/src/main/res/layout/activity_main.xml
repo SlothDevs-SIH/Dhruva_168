@@ -67,11 +67,21 @@
                         android:textColorHint="@color/text_secondary"
                         android:textSize="16sp" />
 
+                    <ImageButton
+                        android:id="@+id/voiceSearchButton"
+                        android:layout_width="44dp"
+                        android:layout_height="44dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/voice_search"
+                        android:src="@drawable/ic_mic"
+                        app:tint="@color/text_primary" />
+
                     <LinearLayout
                         android:id="@+id/offlineStatusPill"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginEnd="12dp"
+                        android:layout_marginStart="4dp"
+                        android:layout_marginEnd="10dp"
                         android:background="@drawable/bg_glass_pill"
                         android:gravity="center_vertical"
                         android:orientation="horizontal"
