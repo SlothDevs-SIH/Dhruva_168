@@ -169,6 +169,16 @@ class MainActivity : AppCompatActivity() {
         override fun handleOnBackPressed() = exitRoutePreview()
     }
 
+    // Full-screen search panel state (Google Maps' focused search).
+    private var inSearchMode = false
+    private val recentSearches by lazy { com.dhruvaapp.kt.data.RecentSearches(applicationContext) }
+    private val searchBackCallback = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            exitSearchMode()
+            setSearchTextSilently(activeRoute?.destination?.name ?: "")
+        }
+    }
+
     // Display-only heading smoothing for the course-up camera bearing and
     // the position-arrow rotation — separate from (and never feeding back
     // into) fusion/OrientationFilter's own smoothing. That filter's output
@@ -530,19 +540,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Port of SearchBar.tsx: debounced destination search wired to
-     * routing.kt's searchDestinations, results shown in a dropdown. */
+    /** Debounced destination search (Nominatim via searchDestinations),
+     * shown in the full-screen search panel. */
     private fun setUpSearch() {
         binding.searchResultsList.layoutManager = LinearLayoutManager(this)
         binding.searchResultsList.adapter = searchAdapter
-        binding.voiceSearchButton.setOnClickListener { startVoiceSearch() }
+        binding.voiceSearchButton.setOnClickListener {
+            if (!inSearchMode) enterSearchMode()
+            startVoiceSearch()
+        }
+        onBackPressedDispatcher.addCallback(this, searchBackCallback)
+
+        binding.searchInput.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus && !inSearchMode) enterSearchMode()
+        }
+        binding.searchInput.setOnClickListener { if (!inSearchMode) enterSearchMode() }
 
         binding.searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
                 val query = s?.toString() ?: ""
-                val runnable = Runnable { runSearch(query) }
+                val runnable = Runnable { if (query.isBlank()) showRecentsOrNearby() else runSearch(query) }
                 searchDebounceRunnable = runnable
                 searchDebounceHandler.postDelayed(runnable, SEARCH_DEBOUNCE_MS)
             }
@@ -560,13 +579,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun currentSearchText(): String = binding.searchInput.text?.toString() ?: ""
+
     private fun runSearch(query: String) {
+        if (!inSearchMode) return
         val current = trackingService?.state?.value?.fusedLatLon
         lifecycleScope.launch {
             val results = searchDestinations(query, current?.lat, current?.lon)
-            searchAdapter.submitList(results)
-            binding.searchResultsCard.visibility = if (results.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+            // Drop responses that arrive after the panel closed or the text moved on.
+            if (!inSearchMode || currentSearchText().trim() != query.trim()) return@launch
+            binding.searchSectionLabel.visibility = android.view.View.GONE
+            searchAdapter.submitList(results, R.drawable.ic_place, current)
         }
+    }
+
+    /** Empty query: recent picks first (like Google Maps); with no history
+     * yet, real nearby places instead of hard-coded suggestions. */
+    private fun showRecentsOrNearby() {
+        if (!inSearchMode) return
+        val current = trackingService?.state?.value?.fusedLatLon
+        val recents = recentSearches.load()
+        binding.searchSectionLabel.visibility = android.view.View.VISIBLE
+        if (recents.isNotEmpty()) {
+            binding.searchSectionLabel.setText(R.string.recent)
+            searchAdapter.submitList(recents, R.drawable.ic_history, current)
+            return
+        }
+        binding.searchSectionLabel.setText(R.string.nearby)
+        binding.searchSectionLabel.visibility = android.view.View.GONE // until something loads
+        searchAdapter.submitList(emptyList())
+        if (current == null) return
+        lifecycleScope.launch {
+            val nearby = searchDestinations("", current.lat, current.lon)
+            if (!inSearchMode || currentSearchText().isNotBlank()) return@launch
+            binding.searchSectionLabel.visibility = if (nearby.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
+            searchAdapter.submitList(nearby, R.drawable.ic_place, current)
+        }
+    }
+
+    private fun enterSearchMode() {
+        inSearchMode = true
+        searchBackCallback.isEnabled = true
+        binding.searchPanel.visibility = android.view.View.VISIBLE
+        binding.driverCard.visibility = android.view.View.GONE
+        binding.diagnosticsPanel.visibility = android.view.View.GONE
+        binding.mapFabColumn.visibility = android.view.View.GONE
+        binding.offlinePackButtonCard.visibility = android.view.View.GONE
+        binding.routeSheet.visibility = android.view.View.GONE
+        binding.menuButton.setImageResource(R.drawable.ic_arrow_back)
+        binding.menuButton.contentDescription = getString(R.string.back)
+        if (!binding.searchInput.hasFocus()) binding.searchInput.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        imm.showSoftInput(binding.searchInput, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        val text = currentSearchText()
+        // While navigating, the bar shows the destination name — start from
+        // a clean slate rather than re-searching it.
+        if (activeRoute != null && text == activeRoute?.destination?.name) setSearchTextSilently("")
+        if (currentSearchText().isBlank()) showRecentsOrNearby() else runSearch(currentSearchText())
+    }
+
+    private fun exitSearchMode() {
+        inSearchMode = false
+        searchBackCallback.isEnabled = false
+        searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
+        hideKeyboard()
+        binding.searchPanel.visibility = android.view.View.GONE
+        binding.driverCard.visibility = android.view.View.VISIBLE
+        binding.diagnosticsPanel.visibility = if (showDiagnostics) android.view.View.VISIBLE else android.view.View.GONE
+        binding.mapFabColumn.visibility = android.view.View.VISIBLE
+        if (activeRoute != null) {
+            binding.routeSheet.visibility = android.view.View.VISIBLE
+        } else {
+            binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
+        }
+        binding.menuButton.setImageResource(R.drawable.ic_menu)
+        binding.menuButton.contentDescription = getString(R.string.menu)
     }
 
     /** setText() fires the search TextWatcher like a manual edit would,
@@ -584,8 +671,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onDestinationSelected(destination: Destination) {
-        binding.searchResultsCard.visibility = android.view.View.GONE
-        hideKeyboard()
+        recentSearches.add(destination)
+        exitSearchMode()
         setSearchTextSilently(destination.name)
         enterRoutePreview(destination)
     }
@@ -812,8 +899,13 @@ class MainActivity : AppCompatActivity() {
         val drawer = binding.navDrawerContent
 
         binding.menuButton.setOnClickListener {
-            android.util.Log.i("MenuButton", "clicked")
-            binding.drawerLayout.openDrawer(GravityCompat.START)
+            // Doubles as the search panel's back arrow while searching.
+            if (inSearchMode) {
+                exitSearchMode()
+                setSearchTextSilently(activeRoute?.destination?.name ?: "")
+            } else {
+                binding.drawerLayout.openDrawer(GravityCompat.START)
+            }
         }
         
         binding.layersButton.setOnClickListener {
@@ -864,8 +956,10 @@ class MainActivity : AppCompatActivity() {
                 binding.offlineStatusText.setTextColor(
                     ContextCompat.getColor(this@MainActivity, if (state.isOnline) R.color.brand_cyan else R.color.status_warning),
                 )
+                // Inside the search-bar card: no background while online
+                // (just the globe icon), amber warn pill when offline.
                 binding.offlineStatusPill.setBackgroundResource(
-                    if (state.isOnline) R.drawable.bg_glass_pill else R.drawable.bg_offline_pill_warn,
+                    if (state.isOnline) 0 else R.drawable.bg_offline_pill_warn,
                 )
                 // Keep the theme toggle group in sync with the persisted
                 // preference on cold start too, not just interactive taps —
@@ -946,13 +1040,16 @@ class MainActivity : AppCompatActivity() {
      * but left the header/driver card fully dark -- a visibly broken
      * toggle, not just an unimplemented one. */
     private fun applyThemeColors(isDarkMode: Boolean, isOnline: Boolean) {
-        binding.menuButton.setBackgroundResource(R.drawable.bg_glass_pill)
+        // No background here: menuButton sits inside the search-bar card and
+        // keeps the ripple from activity_main.xml. The dark glass pill it
+        // used to get was designed to float on the map and showed as a
+        // dark blob on the (white, in light mode) search bar.
         binding.menuButton.imageTintList = ColorStateList.valueOf(
             ContextCompat.getColor(this, R.color.text_primary),
         )
 
         binding.offlineStatusPill.setBackgroundResource(
-            if (!isOnline) R.drawable.bg_offline_pill_warn else R.drawable.bg_glass_pill
+            if (!isOnline) R.drawable.bg_offline_pill_warn else 0
         )
         binding.offlineStatusText.setTextColor(
             ContextCompat.getColor(
@@ -986,11 +1083,6 @@ class MainActivity : AppCompatActivity() {
                 if (followingRecenter) R.color.brand_cyan else R.color.text_primary
             )
         )
-
-        binding.searchResultsCard.setCardBackgroundColor(
-            ContextCompat.getColor(this, R.color.surface),
-        )
-        searchAdapter.setDarkMode(isDarkMode)
     }
 
     /** Real bug found during live testing (2026-09-24): the app renders
@@ -1027,6 +1119,14 @@ class MainActivity : AppCompatActivity() {
                 binding.directionsPanelContent.paddingBottom,
             )
             binding.routePreviewSheet.setContentPadding(0, 0, 0, navBarHeight)
+            // Search panel content starts below the floating search bar.
+            val density = resources.displayMetrics.density
+            binding.searchPanel.setPadding(
+                0,
+                statusBarHeight + resources.getDimensionPixelSize(R.dimen.top_overlay_margin) + (80 * density).toInt(),
+                0,
+                navBarHeight,
+            )
             insets
         }
     }

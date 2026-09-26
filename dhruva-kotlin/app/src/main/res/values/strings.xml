@@ -45,6 +45,7 @@
     <string name="voice_search_prompt">Where do you want to go?</string>
     <string name="voice_unavailable">Voice search isn\'t available on this device</string>
     <string name="recent">Recent</string>
+    <string name="nearby">Nearby</string>
     <string name="directions">Directions</string>
     <string name="search_here">Search here</string>
     <string name="download_offline_map">Download offline map</string>

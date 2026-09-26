@@ -159,7 +159,13 @@ private suspend fun Call.await(): okhttp3.Response = suspendCancellableCoroutine
     cont.invokeOnCancellation { cancel() }
 }
 
-private const val OVERPASS_URL = "https://overpass.kumi.systems/api/interpreter"
+// Tried in order. 2026-09-27: the kumi mirror stopped answering at all
+// (20s+ with no response) while the main instance answered in ~1s, which
+// left "Nearby" permanently empty.
+private val OVERPASS_URLS = listOf(
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
 
 /**
  * One single-category Overpass query with its own timeout, returning an
@@ -168,11 +174,21 @@ private const val OVERPASS_URL = "https://overpass.kumi.systems/api/interpreter"
  * down with it.
  */
 private suspend fun fetchOverpassCategory(query: String, timeoutMs: Long): List<JSONObject> {
+    val perServerTimeoutMs = timeoutMs / OVERPASS_URLS.size
+    for (url in OVERPASS_URLS) {
+        val elements = fetchOverpassFrom(url, query, perServerTimeoutMs)
+        if (elements != null) return elements
+    }
+    return emptyList()
+}
+
+/** Null on failure (so the caller tries the next server), a list otherwise. */
+private suspend fun fetchOverpassFrom(url: String, query: String, timeoutMs: Long): List<JSONObject>? {
     return try {
         withContext(Dispatchers.IO) {
             val body = "data=${URLEncoder.encode(query, "UTF-8")}".toRequestBody()
             val request = Request.Builder()
-                .url(OVERPASS_URL)
+                .url(url)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 // Real root cause (2026-09-08, ported from the RN app's
                 // fix): every request here came back HTTP 429 "Please
@@ -184,15 +200,15 @@ private suspend fun fetchOverpassCategory(query: String, timeoutMs: Long): List<
             val call = httpClient.newCall(request)
             val response = withTimeoutMs(timeoutMs) { call.await() }
             response.use { r ->
-                if (!r.isSuccessful) return@withContext emptyList()
-                val json = JSONObject(r.body?.string() ?: return@withContext emptyList())
-                val elements = json.optJSONArray("elements") ?: return@withContext emptyList()
+                if (!r.isSuccessful) return@withContext null
+                val json = JSONObject(r.body?.string() ?: return@withContext null)
+                val elements = json.optJSONArray("elements") ?: return@withContext null
                 (0 until elements.length()).map { elements.getJSONObject(it) }
             }
         }
     } catch (e: Exception) {
-        Log.i(TAG, "Overpass category query failed: ${e.message}")
-        emptyList()
+        Log.i(TAG, "Overpass query failed on $url: ${e.message}")
+        null
     }
 }
 
@@ -304,14 +320,72 @@ suspend fun fetchNearbyPlaces(lat: Double, lon: Double): List<Destination> {
     }
 }
 
+/** Category chips under the search bar, as TomTom POI category IDs
+ * (verified 2026-09-27 to return real Pune results; the text query "atm"
+ * returns nothing, the ID does). */
+enum class PlaceCategory(val tomTomCategorySet: String) {
+    PETROL("7311"),
+    RESTAURANT("7315"),
+    HOSPITAL("7321"),
+    ATM("7397"),
+}
+
 /**
- * Search destinations via Nominatim when online. With no query typed, or
- * when Nominatim finds nothing, falls back to fetchNearbyPlaces.
+ * TomTom Nearby Search: POIs around the user, nearest first, optionally
+ * limited to one category. Null on any failure so callers can fall back.
+ * Replaces Overpass as the primary "Nearby" source — from the phone both
+ * Overpass servers were timing out (2026-09-27) while this answers in ~0.5s.
+ */
+suspend fun searchNearbyPois(
+    lat: Double,
+    lon: Double,
+    category: PlaceCategory? = null,
+    radiusM: Int = 3000,
+    limit: Int = 12,
+): List<Destination>? {
+    val url = "https://api.tomtom.com/search/2/nearbySearch/.json?lat=$lat&lon=$lon&radius=$radiusM&limit=$limit&language=en-GB" +
+        (category?.let { "&categorySet=${it.tomTomCategorySet}" } ?: "") +
+        "&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
+    return try {
+        val response = withContext(Dispatchers.IO) { httpClient.newCall(Request.Builder().url(url).build()).await() }
+        response.use { r ->
+            if (!r.isSuccessful) return null
+            parseTomTomPois(r.body?.string() ?: return null)
+        }
+    } catch (e: Exception) {
+        Log.i(TAG, "TomTom nearby search failed: ${e.message}")
+        null
+    }
+}
+
+internal fun parseTomTomPois(json: String): List<Destination> {
+    val results = JSONObject(json).optJSONArray("results") ?: return emptyList()
+    return (0 until results.length()).mapNotNull { i ->
+        val item = results.getJSONObject(i)
+        val name = item.optJSONObject("poi")?.optString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val position = item.optJSONObject("position") ?: return@mapNotNull null
+        val address = item.optJSONObject("address")
+        Destination(
+            id = "tomtom-" + item.optString("id"),
+            name = name,
+            address = address?.optString("freeformAddress")?.takeIf { it.isNotBlank() }
+                ?: address?.optString("municipality").orEmpty(),
+            lat = position.getDouble("lat"),
+            lon = position.getDouble("lon"),
+        )
+    }
+}
+
+/**
+ * Search destinations via Nominatim when online. With no query typed,
+ * shows nearby places (TomTom, falling back to Overpass); when Nominatim
+ * finds nothing, filters the Overpass nearby list by the query.
  */
 suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?): List<Destination> {
     val trimmed = query.trim().lowercase()
     if (trimmed.isEmpty()) {
-        return if (userLat != null && userLon != null) fetchNearbyPlaces(userLat, userLon) else emptyList()
+        if (userLat == null || userLon == null) return emptyList()
+        return searchNearbyPois(userLat, userLon)?.takeIf { it.isNotEmpty() } ?: fetchNearbyPlaces(userLat, userLon)
     }
 
     try {

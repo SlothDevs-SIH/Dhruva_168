@@ -1,34 +1,31 @@
 package com.dhruvaapp.kt.ui
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
-import androidx.core.content.ContextCompat
+import androidx.annotation.DrawableRes
 import androidx.recyclerview.widget.RecyclerView
 import com.dhruvaapp.kt.R
 import com.dhruvaapp.kt.databinding.ItemSearchResultBinding
 import com.dhruvaapp.kt.navigation.Destination
+import com.dhruvaapp.kt.navigation.LatLon
+import com.dhruvaapp.kt.navigation.haversineM
 
-/** Backs the search-results dropdown, replacing SearchBar.tsx's results
- * FlatList. Owns its own light/dark styling (rather than leaving it to
- * item_search_result.xml's Theme.MaterialComponents.DayNight default,
- * which tracks the *device's* system setting, not the app's own isDarkMode
- * toggle state) — a real contrast bug found while porting
- * tech/UI-engineer's SearchBar.tsx light-mode colors: result text had no
- * explicit color at all, so it fell back to that mismatched default. */
+/** Google-Maps-style search rows: round leading icon (pin for results,
+ * clock for recents), name, address, and distance from the user. Colors
+ * come from values/values-night, which follow the app's own theme toggle
+ * via AppCompatDelegate.setDefaultNightMode. */
 class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
     RecyclerView.Adapter<SearchResultsAdapter.ViewHolder>() {
 
     private var items: List<Destination> = emptyList()
-    private var isDarkMode = true
+    @DrawableRes private var iconRes: Int = R.drawable.ic_place
+    private var origin: LatLon? = null
 
-    fun submitList(newItems: List<Destination>) {
+    fun submitList(newItems: List<Destination>, @DrawableRes icon: Int = R.drawable.ic_place, from: LatLon? = null) {
         items = newItems
-        notifyDataSetChanged()
-    }
-
-    fun setDarkMode(darkMode: Boolean) {
-        if (isDarkMode == darkMode) return
-        isDarkMode = darkMode
+        iconRes = icon
+        origin = from
         notifyDataSetChanged()
     }
 
@@ -41,17 +38,22 @@ class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
-        val context = holder.binding.root.context
+        holder.binding.resultIcon.setImageResource(iconRes)
         holder.binding.resultName.text = item.name
         holder.binding.resultAddress.text = item.address
-        holder.binding.resultName.setTextColor(
-            ContextCompat.getColor(context, R.color.text_primary),
-        )
-        holder.binding.resultAddress.setTextColor(
-            ContextCompat.getColor(context, R.color.text_secondary),
-        )
+        val from = origin
+        if (from != null) {
+            holder.binding.resultDistance.text = formatDistance(haversineM(from.lat, from.lon, item.lat, item.lon))
+            holder.binding.resultDistance.visibility = View.VISIBLE
+        } else {
+            holder.binding.resultDistance.visibility = View.GONE
+        }
         holder.binding.root.setOnClickListener { onSelect(item) }
     }
 
     override fun getItemCount(): Int = items.size
 }
+
+internal fun formatDistance(metres: Double): String =
+    if (metres < 1000) "${(Math.round(metres / 10.0) * 10)} m"
+    else "%.1f km".format(metres / 1000.0)
