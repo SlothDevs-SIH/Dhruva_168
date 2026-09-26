@@ -226,3 +226,40 @@ class TestGpsSpeedUnits:
         out, units = pe.gps_speed_column_to_ms(np.full(len(t_ms), 8.0 * 3.6), t_ms, x, y, valid)
         assert units.startswith("km/h")
         assert out[0] == pytest.approx(8.0)
+
+
+class TestAppHeadingPipeline:
+    """pipeline_eval's port of TrackingService's heading logic."""
+
+    def _drive(self, n=600, heading_deg=90.0, v_ms=10.0):
+        t_ms = np.arange(n, dtype=np.float64) * 100.0
+        s = v_ms * t_ms / 1000.0
+        x = s * np.sin(np.radians(heading_deg))
+        y = s * np.cos(np.radians(heading_deg))
+        # GPS fixes held for 10 rows (1 Hz), like the dataset
+        fx, fy = x.copy(), y.copy()
+        for i in range(n):
+            fx[i], fy[i] = x[i - i % 10], y[i - i % 10]
+        return t_ms, fx, fy, np.full(n, v_ms), np.full(n, heading_deg), np.ones(n, dtype=bool)
+
+    def test_locks_onto_gps_course_while_moving_even_if_compass_is_wrong(self):
+        t_ms, x, y, v, bearing, valid = self._drive()
+        compass = np.full(len(t_ms), 250.0)  # badly disturbed in-car compass
+        h = pe.app_heading_pipeline(t_ms, np.zeros(len(t_ms)), compass, x, y, v, bearing, valid, len(t_ms), len(t_ms))
+        assert abs(pe._wrap180(h[-1] - 90.0)) < 1.0
+
+    def test_blackout_carries_heading_by_gyro(self):
+        t_ms, x, y, v, bearing, valid = self._drive()
+        n = len(t_ms)
+        rate = np.zeros(n)
+        rate[300:400] = np.radians(-9.0)  # clockwise 9 deg/s for 10 s => +90 deg of heading
+        h = pe.app_heading_pipeline(t_ms, rate, np.full(n, 250.0), x, y, v, bearing, valid, 250, n - 1)
+        # 14 s of stale-but-"live" GNSS keeps pulling toward the last GPS
+        # heading (the app's hysteresis), then pure gyro: after the turn the
+        # heading must have moved clockwise from 90 by most of the 90 deg.
+        assert pe._wrap180(h[-1] - 90.0) > 45.0
+
+    def test_vertical_yaw_rate_matches_kotlin(self):
+        gyro = np.array([[0.0, 0.3, 0.0], [0.05, -0.02, 0.3]])
+        grav = np.array([[0.0, 9.81, 0.0], [0.0, 0.0, 9.81]])
+        assert pe.vertical_yaw_rate(gyro, grav) == pytest.approx([0.3, 0.3])

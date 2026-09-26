@@ -55,6 +55,10 @@ private const val SPEED_MODEL_MEASUREMENT_NOISE = 2.0
 
 private const val EARTH_RADIUS_M = 6371000.0
 
+/** Max GPS fix age for pulling heading toward GPS course / compass. Must
+ * match APP_FRESH_FIX_S in ml/pipeline_eval.py. */
+private const val FRESH_GPS_FIX_S = 3.0
+
 private fun latLonToLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
     val lat0 = originLat * PI / 180
     val lon0 = originLon * PI / 180
@@ -412,7 +416,12 @@ class TrackingService : Service(), SensorEventListener {
         }
 
         val currentSpeedMs = latestGpsSpeedMs ?: 0.0
-        val hasGpsMotion = gnssIsLive && currentSpeedMs > 0.6 // > 2.1 km/h
+        // Heading pulls use only a fresh fix. gnssIsLive keeps its 14 s
+        // hysteresis for status, but pulling toward the last (stale) GPS
+        // heading for 14 s into a tunnel erased any turn made there
+        // (ml/pipeline_eval.py: median drift 53% -> 37% over 14 windows).
+        val gpsFixIsFresh = gnssAge != null && gnssAge < FRESH_GPS_FIX_S
+        val hasGpsMotion = gpsFixIsFresh && currentSpeedMs > 0.6 // > 2.1 km/h
 
         // Android's Location speed is 0.0 when there's NO estimate, not
         // necessarily "stopped" — only trust a zero once this session has
@@ -426,7 +435,7 @@ class TrackingService : Service(), SensorEventListener {
         if (hasGpsMotion && gpsHeading != null) {
             val diff = angleDiffDeg(gpsHeading, fusedHeadingDeg!!)
             fusedHeadingDeg = (fusedHeadingDeg!! + 0.35 * diff + 360.0) % 360.0
-        } else if (!hasGpsMotion && gnssIsLive && currentSpeedMs < 0.25) {
+        } else if (!hasGpsMotion && gpsFixIsFresh && currentSpeedMs < 0.25) {
             val diff = angleDiffDeg(rawCompassHeading, fusedHeadingDeg!!)
             if (abs(diff) > 2) {
                 fusedHeadingDeg = (fusedHeadingDeg!! + 0.08 * diff + 360.0) % 360.0
