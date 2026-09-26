@@ -308,7 +308,7 @@ def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_d
         if has_motion and gps_heading is not None:
             fused = (fused + APP_GPS_PULL * _wrap180(gps_heading - fused)) % 360.0
             has_gps_course = True
-        elif not has_gps_course and not has_motion and fix_fresh and speed < 0.25 and compass is not None:
+        elif not has_gps_course and not has_motion and compass is not None:
             # compass only until the first GPS course (TrackingService.hasGpsCourse)
             diff = _wrap180(compass - fused)
             if abs(diff) > 2:

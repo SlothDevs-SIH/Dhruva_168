@@ -19,6 +19,7 @@ import com.dhruvaapp.kt.fusion.FusionState
 import com.dhruvaapp.kt.fusion.OrientationFilter
 import com.dhruvaapp.kt.fusion.UnscentedFusionFilter
 import com.dhruvaapp.kt.fusion.Vector3
+import com.dhruvaapp.kt.fusion.azimuthFromRotationMatrix
 import com.dhruvaapp.kt.fusion.verticalYawRateRadS
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.routeHeadingNear
@@ -185,6 +186,12 @@ class TrackingService : Service(), SensorEventListener {
     // --- Position/heading state ---
     private var compassOffsetDeg = 2.0 // calibrated: brings raw heading directly to true North
     private var hasGpsCourse = false // a moving-GPS heading has been seen this session
+
+    // Android's own fused orientation (TYPE_ROTATION_VECTOR), preferred over
+    // the raw accel+mag azimuth as the compass reference.
+    private val rotationMatrix = FloatArray(9)
+    private var latestRotationVectorHeadingDeg: Double? = null
+    private var latestRotationVectorTimeMs = 0L
     private var fusedHeadingDeg: Double? = null
     private var originLatLon: LatLon? = null
     private var targetLatLon: LatLon? = null
@@ -289,7 +296,10 @@ class TrackingService : Service(), SensorEventListener {
     // --- Sensors ---
 
     private fun registerSensors() {
-        val types = listOf(Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_GRAVITY)
+        val types = listOf(
+            Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_GYROSCOPE, Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_GRAVITY,
+            Sensor.TYPE_ROTATION_VECTOR,
+        )
         val samplingPeriodUs = (UPDATE_INTERVAL_MS * 1000).toInt()
         var anyRegistered = false
         for (type in types) {
@@ -310,6 +320,12 @@ class TrackingService : Service(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+            SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
+            latestRotationVectorHeadingDeg = azimuthFromRotationMatrix(rotationMatrix)
+            latestRotationVectorTimeMs = System.currentTimeMillis()
+            return
+        }
         val v = Vector3(event.values[0].toDouble(), event.values[1].toDouble(), event.values[2].toDouble())
         when (event.sensor.type) {
             Sensor.TYPE_ACCELEROMETER -> latestAccel = v
@@ -402,7 +418,11 @@ class TrackingService : Service(), SensorEventListener {
 
         val euler: EulerAngles = orientationFilter.update(latestGyro, accel, latestMag, dt)
         val rawHeading = euler.headingDeg
-        val rawCompassHeading = (rawHeading - compassOffsetDeg + 360.0) % 360.0
+        // Prefer the OS rotation-vector heading (steadier in the hand);
+        // fall back to the accel+mag azimuth if the sensor is missing/stale.
+        val rotationVectorHeading = latestRotationVectorHeadingDeg
+            ?.takeIf { now - latestRotationVectorTimeMs < 1000 }
+        val rawCompassHeading = ((rotationVectorHeading ?: rawHeading) - compassOffsetDeg + 360.0) % 360.0
 
         // Continuously integrate gyro Z into fused heading.
         val fusedHeading = fusedHeadingDeg
@@ -437,7 +457,13 @@ class TrackingService : Service(), SensorEventListener {
             val diff = angleDiffDeg(gpsHeading, fusedHeadingDeg!!)
             fusedHeadingDeg = (fusedHeadingDeg!! + 0.35 * diff + 360.0) % 360.0
             hasGpsCourse = true
-        } else if (!hasGpsCourse && !hasGpsMotion && gpsFixIsFresh && currentSpeedMs < 0.25) {
+        } else if (!hasGpsCourse && !hasGpsMotion) {
+            // No GPS course yet: the compass is the only absolute direction.
+            // Applied even with no/stale GPS (indoors, before the first fix)
+            // — requiring a fresh fix left the arrow on pure gyro there, and
+            // gyro bias made it slowly rotate on its own. Once a GPS course
+            // exists (driving), this never runs, so blackout accuracy is
+            // unaffected.
             // Compass only until the first GPS course: inside a car it is
             // badly distorted (IO-VNBD: ~163 deg +/- 56 deg off the real
             // course), so pulling toward it at every red light corrupted a
