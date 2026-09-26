@@ -25,6 +25,14 @@
     <color name="status_warning">#F59E0B</color>
     <color name="status_danger">#EF4444</color>
 
+    <!-- Directions / route preview (Google-Maps-style mode chips) -->
+    <color name="mode_chip_selected_bg">#D3E3FD</color>
+    <color name="mode_chip_selected_fg">#0B57D0</color>
+    <color name="route_eta">#188038</color>
+    <color name="start_button">#0B57D0</color>
+    <color name="search_panel_bg">#FFFFFF</color>
+    <color name="divider">#E2E8F0</color>
+
     <!-- Sidebar aliases -->
     <color name="sidebar_background">#FFFFFF</color>
     <color name="sidebar_text">#0F172A</color>

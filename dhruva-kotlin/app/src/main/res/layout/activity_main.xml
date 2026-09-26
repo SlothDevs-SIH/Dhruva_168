@@ -332,6 +332,7 @@
 
         <!-- Google Maps style FABs -->
         <LinearLayout
+            android:id="@+id/mapFabColumn"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="end|bottom"
@@ -424,6 +425,188 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
                     android:text="@string/exit_navigation" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Directions header (route preview) — Google Maps' "Your location
+             -> destination" panel with travel-mode chips. Shown after a
+             destination is picked, before navigation starts. -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/directionsPanel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/search_panel_bg"
+            app:cardCornerRadius="0dp"
+            app:cardElevation="8dp">
+
+            <LinearLayout
+                android:id="@+id/directionsPanelContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="8dp"
+                android:paddingBottom="8dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/directionsBackButton"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="@string/back"
+                        android:src="@drawable/ic_arrow_back"
+                        app:tint="@color/text_primary" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="12dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/directionsOriginField"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:background="@drawable/bg_directions_field"
+                            android:drawablePadding="10dp"
+                            android:gravity="center_vertical"
+                            android:paddingHorizontal="14dp"
+                            android:text="@string/your_location"
+                            android:textColor="@color/mode_chip_selected_fg"
+                            android:textSize="15sp"
+                            app:drawableStartCompat="@drawable/ic_recenter"
+                            app:drawableTint="@color/mode_chip_selected_fg" />
+
+                        <TextView
+                            android:id="@+id/directionsDestinationField"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_directions_field"
+                            android:drawablePadding="10dp"
+                            android:ellipsize="end"
+                            android:gravity="center_vertical"
+                            android:maxLines="1"
+                            android:paddingHorizontal="14dp"
+                            android:textColor="@color/text_primary"
+                            android:textSize="15sp"
+                            app:drawableStartCompat="@drawable/ic_place"
+                            app:drawableTint="@color/status_danger" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/travelModeGroup"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginTop="8dp"
+                    app:selectionRequired="true"
+                    app:singleLine="true"
+                    app:singleSelection="true">
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/modeCarChip"
+                        style="@style/DhruvaModeChip"
+                        android:checked="true"
+                        android:contentDescription="@string/mode_car"
+                        app:chipIcon="@drawable/ic_mode_car" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/modeTwoWheelerChip"
+                        style="@style/DhruvaModeChip"
+                        android:contentDescription="@string/mode_two_wheeler"
+                        app:chipIcon="@drawable/ic_mode_two_wheeler" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/modeWalkChip"
+                        style="@style/DhruvaModeChip"
+                        android:contentDescription="@string/mode_walk"
+                        app:chipIcon="@drawable/ic_mode_walk" />
+                </com.google.android.material.chip.ChipGroup>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- Route preview bottom card: ETA + distance + Start. -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/routePreviewSheet"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/search_panel_bg"
+            app:cardCornerRadius="24dp"
+            app:cardElevation="16dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="28dp">
+
+                <View
+                    android:layout_width="32dp"
+                    android:layout_height="4dp"
+                    android:layout_gravity="center_horizontal"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/divider" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="bottom"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/previewDuration"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textColor="@color/route_eta"
+                        android:textSize="24sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/previewDistance"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginBottom="2dp"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="16sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/previewSubtitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/startNavigationButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="16dp"
+                    android:paddingHorizontal="28dp"
+                    android:text="@string/start_navigation"
+                    android:textAllCaps="false"
+                    android:textColor="@android:color/white"
+                    android:textSize="16sp"
+                    app:backgroundTint="@color/start_button"
+                    app:cornerRadius="26dp"
+                    app:icon="@drawable/ic_navigation"
+                    app:iconTint="@android:color/white" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

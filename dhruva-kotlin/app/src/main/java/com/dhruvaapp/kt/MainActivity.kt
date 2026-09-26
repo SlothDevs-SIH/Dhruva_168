@@ -36,6 +36,7 @@ import com.dhruvaapp.kt.navigation.Destination
 import com.dhruvaapp.kt.navigation.HmmMapMatcher
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.RouteData
+import com.dhruvaapp.kt.navigation.TravelMode
 import com.dhruvaapp.kt.navigation.fetchRoute
 import com.dhruvaapp.kt.navigation.searchDestinations
 import com.dhruvaapp.kt.navigation.snapToRoute
@@ -46,9 +47,13 @@ import com.dhruvaapp.kt.ui.SearchResultsAdapter
 import com.dhruvaapp.kt.voice.VoiceGuidance
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.gson.JsonObject
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
@@ -154,6 +159,16 @@ class MainActivity : AppCompatActivity() {
     private var isFollowingUser = true
     private var showDiagnostics = false
 
+    // Route preview (destination picked, travel mode being chosen, not yet
+    // navigating) — Google Maps' directions screen.
+    private var previewDestination: Destination? = null
+    private var selectedMode = TravelMode.CAR
+    private val previewRoutes = mutableMapOf<TravelMode, RouteData>()
+    private var previewJob: Job? = null
+    private val previewBackCallback = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = exitRoutePreview()
+    }
+
     // Display-only heading smoothing for the course-up camera bearing and
     // the position-arrow rotation — separate from (and never feeding back
     // into) fusion/OrientationFilter's own smoothing. That filter's output
@@ -246,6 +261,7 @@ class MainActivity : AppCompatActivity() {
         setUpDrawer()
         setUpSearch()
         setUpRouteSheet()
+        setUpRoutePreview()
         setUpOfflinePackButton()
         setUpDriverCardActions()
         setUpRecenterButton()
@@ -522,33 +538,192 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** setText() fires the search TextWatcher like a manual edit would,
+     * scheduling a debounced search that re-opens the results card, so the
+     * pending search is cancelled *after* setting the text. */
+    private fun setSearchTextSilently(text: String) {
+        binding.searchInput.setText(text)
+        searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
+    }
+
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        imm.hideSoftInputFromWindow(binding.searchInput.windowToken, 0)
+        binding.searchInput.clearFocus()
+    }
+
     private fun onDestinationSelected(destination: Destination) {
         binding.searchResultsCard.visibility = android.view.View.GONE
-        // setText() below fires the search TextWatcher same as any manual
-        // edit would, re-scheduling a debounced re-search for the
-        // destination's own name — found live on the emulator: without
-        // cancelling it, the results card silently reappeared on top of
-        // the route sheet ~SEARCH_DEBOUNCE_MS after a route was already
-        // selected.
-        searchDebounceRunnable?.let { searchDebounceHandler.removeCallbacks(it) }
-        binding.searchInput.setText(destination.name)
-        val origin = trackingService?.state?.value?.fusedLatLon ?: return
-        lifecycleScope.launch {
-            val route = fetchRoute(origin.lat, origin.lon, destination)
-            activeRoute = route
-            // Reset route-snap continuity — port of App.tsx's effect that
-            // clears lastRouteSegmentRef/wasSnappedRef whenever activeRoute
-            // changes, so a stale hint from a previous route never leaks
-            // into the next one.
-            lastRouteSegmentHint = null
-            wasSnappedToRoute = false
-            hmmMapMatcher.reset() // switching to route-snapping; free-roam trellis is now stale
-            trackingService?.activeRoutePolyline = route.coordinates
-            voiceGuidance.startRoute(route.steps, route.destination.name)
-            drawRoute(route)
-            drawDestinationPin(route.destination)
-            showRouteSheet(route)
+        hideKeyboard()
+        setSearchTextSilently(destination.name)
+        enterRoutePreview(destination)
+    }
+
+    private fun setUpRoutePreview() {
+        onBackPressedDispatcher.addCallback(this, previewBackCallback)
+        binding.directionsBackButton.setOnClickListener { exitRoutePreview() }
+        binding.startNavigationButton.setOnClickListener { startNavigation() }
+        binding.travelModeGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            selectedMode = when (checkedIds.firstOrNull()) {
+                R.id.modeTwoWheelerChip -> TravelMode.TWO_WHEELER
+                R.id.modeWalkChip -> TravelMode.WALK
+                else -> TravelMode.CAR
+            }
+            val route = previewRoutes[selectedMode]
+            if (route != null) showPreviewRoute(route) else renderPreviewSheet()
         }
+    }
+
+    /** Destination picked: show Google-Maps-style directions (mode chips,
+     * ETA per mode, route line, Start) instead of starting navigation. */
+    private fun enterRoutePreview(destination: Destination) {
+        val origin = trackingService?.state?.value?.fusedLatLon
+        if (origin == null) {
+            android.widget.Toast.makeText(this, R.string.aligning, android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (activeRoute != null) stopActiveNavigation()
+
+        previewDestination = destination
+        previewRoutes.clear()
+        binding.directionsDestinationField.text = destination.name
+        binding.topBarContainer.visibility = android.view.View.GONE
+        binding.offlinePackButtonCard.visibility = android.view.View.GONE
+        binding.directionsPanel.visibility = android.view.View.VISIBLE
+        binding.routePreviewSheet.visibility = android.view.View.VISIBLE
+        binding.mapFabColumn.visibility = android.view.View.GONE
+        previewBackCallback.isEnabled = true
+        isFollowingUser = false
+        updateRecenterButtonAppearance()
+        clearRouteLine()
+        drawDestinationPin(destination)
+        updateModeChipLabels()
+        renderPreviewSheet()
+
+        previewJob?.cancel()
+        previewJob = lifecycleScope.launch {
+            val pending = TravelMode.values().map { mode ->
+                async { mode to fetchRoute(origin.lat, origin.lon, destination, mode) }
+            }
+            for (deferred in pending) {
+                val (mode, route) = deferred.await()
+                previewRoutes[mode] = route
+                updateModeChipLabels()
+                if (mode == selectedMode) showPreviewRoute(route)
+            }
+        }
+    }
+
+    private fun showPreviewRoute(route: RouteData) {
+        drawRoute(route)
+        renderPreviewSheet()
+        // Panels may not be measured yet on the first route — wait a frame.
+        binding.routePreviewSheet.post { fitCameraToRoute(route) }
+    }
+
+    private fun fitCameraToRoute(route: RouteData) {
+        val map = maplibreMap ?: return
+        val points = route.coordinates.map { (lon, lat) -> LatLng(lat, lon) }.distinct()
+        if (points.size < 2) return
+        val bounds = LatLngBounds.Builder().includes(points).build()
+        val side = (32 * resources.displayMetrics.density).toInt()
+        val top = binding.directionsPanel.height + side
+        val bottom = binding.routePreviewSheet.height + side
+        map.easeCamera(CameraUpdateFactory.newLatLngBounds(bounds, 0.0, 0.0, side, top, side, bottom), 600)
+    }
+
+    private fun formatDuration(minutes: Int): String =
+        if (minutes < 60) getString(R.string.duration_min, minutes)
+        else getString(R.string.duration_hr_min, minutes / 60, minutes % 60)
+
+    private fun updateModeChipLabels() {
+        val chips = mapOf(
+            TravelMode.CAR to binding.modeCarChip,
+            TravelMode.TWO_WHEELER to binding.modeTwoWheelerChip,
+            TravelMode.WALK to binding.modeWalkChip,
+        )
+        chips.forEach { (mode, chip) ->
+            chip.text = previewRoutes[mode]?.let { formatDuration(it.durationMin) } ?: "…"
+        }
+    }
+
+    private fun renderPreviewSheet() {
+        val route = previewRoutes[selectedMode]
+        if (route == null) {
+            binding.previewDuration.text = getString(R.string.route_loading)
+            binding.previewDistance.text = ""
+            binding.previewSubtitle.text = ""
+            binding.startNavigationButton.isEnabled = false
+            return
+        }
+        binding.previewDuration.text = formatDuration(route.durationMin)
+        binding.previewDistance.text = getString(R.string.distance_km, route.distanceKm)
+        binding.previewSubtitle.text = getString(
+            if (route.isFallback) R.string.route_offline_estimate else R.string.route_best,
+        )
+        binding.startNavigationButton.isEnabled = true
+    }
+
+    private fun hideRoutePreviewUi() {
+        previewJob?.cancel()
+        previewJob = null
+        previewDestination = null
+        previewBackCallback.isEnabled = false
+        binding.directionsPanel.visibility = android.view.View.GONE
+        binding.routePreviewSheet.visibility = android.view.View.GONE
+        binding.topBarContainer.visibility = android.view.View.VISIBLE
+        binding.mapFabColumn.visibility = android.view.View.VISIBLE
+    }
+
+    private fun exitRoutePreview() {
+        hideRoutePreviewUi()
+        previewRoutes.clear()
+        clearRouteLine()
+        clearDestinationPin()
+        setSearchTextSilently("")
+        binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
+        recenterOnUser()
+    }
+
+    private fun startNavigation() {
+        val route = previewRoutes[selectedMode] ?: return
+        hideRoutePreviewUi()
+        previewRoutes.clear()
+        activeRoute = route
+        // Reset route-snap continuity — port of App.tsx's effect that
+        // clears lastRouteSegmentRef/wasSnappedRef whenever activeRoute
+        // changes, so a stale hint from a previous route never leaks
+        // into the next one.
+        lastRouteSegmentHint = null
+        wasSnappedToRoute = false
+        hmmMapMatcher.reset() // switching to route-snapping; free-roam trellis is now stale
+        trackingService?.activeRoutePolyline = route.coordinates
+        voiceGuidance.startRoute(route.steps, route.destination.name)
+        drawRoute(route)
+        drawDestinationPin(route.destination)
+        showRouteSheet(route)
+        recenterOnUser()
+    }
+
+    private fun recenterOnUser() {
+        isFollowingUser = true
+        updateRecenterButtonAppearance()
+        val latLon = trackingService?.state?.value?.fusedLatLon ?: return
+        maplibreMap?.cameraPosition = CameraPosition.Builder()
+            .target(LatLng(latLon.lat, latLon.lon))
+            .zoom(DEFAULT_ZOOM)
+            .tilt(40.0)
+            .build()
+    }
+
+    private fun clearRouteLine() {
+        maplibreMap?.style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
+            ?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(emptyList())))
+    }
+
+    private fun clearDestinationPin() {
+        maplibreMap?.style?.getSourceAs<GeoJsonSource>(DESTINATION_SOURCE_ID)
+            ?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
     }
 
     private fun drawRoute(route: RouteData) {
@@ -568,7 +743,7 @@ class MainActivity : AppCompatActivity() {
     private fun showRouteSheet(route: RouteData) {
         binding.routeSheet.visibility = android.view.View.VISIBLE
         binding.routeDestinationName.text = route.destination.name
-        binding.routeSummary.text = getString(R.string.route_summary_format, route.distanceKm, route.durationMin)
+        binding.routeSummary.text = getString(R.string.distance_km, route.distanceKm) + " · " + formatDuration(route.durationMin)
         routeSheetBehavior.state = BottomSheetBehavior.STATE_COLLAPSED
         binding.offlinePackButtonCard.visibility = android.view.View.GONE
     }
@@ -577,19 +752,22 @@ class MainActivity : AppCompatActivity() {
         routeSheetBehavior = BottomSheetBehavior.from(binding.routeSheet)
         routeSheetBehavior.peekHeight = 220
         binding.exitRouteButton.setOnClickListener {
-            activeRoute = null
-            lastRouteSegmentHint = null
-            wasSnappedToRoute = false
-            hmmMapMatcher.reset() // returning to free-roam HMM matching with a clean trellis
-            trackingService?.activeRoutePolyline = null
-            voiceGuidance.stopRoute()
-            binding.routeSheet.visibility = android.view.View.GONE
-            binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
-            val style = maplibreMap?.style
-            style?.getSourceAs<GeoJsonSource>(ROUTE_SOURCE_ID)
-                ?.setGeoJson(Feature.fromGeometry(LineString.fromLngLats(emptyList())))
-            style?.getSourceAs<GeoJsonSource>(DESTINATION_SOURCE_ID)?.setGeoJson(FeatureCollection.fromFeatures(emptyList()))
+            stopActiveNavigation()
+            setSearchTextSilently("")
         }
+    }
+
+    private fun stopActiveNavigation() {
+        activeRoute = null
+        lastRouteSegmentHint = null
+        wasSnappedToRoute = false
+        hmmMapMatcher.reset() // returning to free-roam HMM matching with a clean trellis
+        trackingService?.activeRoutePolyline = null
+        voiceGuidance.stopRoute()
+        binding.routeSheet.visibility = android.view.View.GONE
+        binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
+        clearRouteLine()
+        clearDestinationPin()
     }
 
     /** Native DrawerLayout + Material toggle groups, replacing Sidebar.tsx
@@ -803,7 +981,15 @@ class MainActivity : AppCompatActivity() {
             binding.topBarContainer.updateLayoutParams<android.view.ViewGroup.MarginLayoutParams> {
                 topMargin = statusBarHeight + resources.getDimensionPixelSize(R.dimen.top_overlay_margin)
             }
-            // Also apply bottom insets to the route sheet or floating buttons if necessary (we'll return the insets)
+            // The directions panel is edge-to-edge (its background fills
+            // behind the status bar), so the inset goes on its content.
+            binding.directionsPanelContent.setPadding(
+                binding.directionsPanelContent.paddingLeft,
+                statusBarHeight,
+                binding.directionsPanelContent.paddingRight,
+                binding.directionsPanelContent.paddingBottom,
+            )
+            binding.routePreviewSheet.setContentPadding(0, 0, 0, navBarHeight)
             insets
         }
     }

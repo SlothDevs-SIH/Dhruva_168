@@ -80,12 +80,24 @@ data class LatLon(val lat: Double, val lon: Double)
 
 data class Destination(val id: String, val name: String, val address: String, val lat: Double, val lon: Double)
 
+/** Travel modes offered in the route preview (public transport deliberately
+ * excluded). [fallbackKmh] is only used for the offline straight-line
+ * fallback route's ETA. */
+enum class TravelMode(val tomTomValue: String, val fallbackKmh: Double) {
+    CAR("car", 35.0),
+    TWO_WHEELER("motorcycle", 30.0),
+    WALK("pedestrian", 5.0),
+}
+
 data class RouteData(
     val destination: Destination,
+    val mode: TravelMode = TravelMode.CAR,
     val distanceKm: Double,
     val durationMin: Int,
     val coordinates: List<Pair<Double, Double>>, // (lon, lat)
     val steps: List<RouteStep> = emptyList(),
+    /** True when this is the offline straight-line estimate, not a real road route. */
+    val isFallback: Boolean = false,
 )
 
 /**
@@ -103,6 +115,28 @@ data class RouteStep(
     val streetName: String,
     val location: LatLon,
 )
+
+/**
+ * TomTom `guidance.instructions[].maneuver` codes -> the OSRM-style
+ * (type, modifier) pair VoiceGuidance.instructionForStep speaks. Without
+ * this every TomTom maneuver fell through to "Continue towards ...".
+ */
+internal fun tomTomManeuverToStepType(maneuver: String): Pair<String, String?> = when (maneuver) {
+    "DEPART" -> "depart" to null
+    "ARRIVE", "ARRIVE_LEFT", "ARRIVE_RIGHT", "WAYPOINT_REACHED" -> "arrive" to null
+    "TURN_LEFT" -> "turn" to "left"
+    "TURN_RIGHT" -> "turn" to "right"
+    "BEAR_LEFT", "MOTORWAY_EXIT_LEFT", "WAYPOINT_LEFT" -> "turn" to "slight left"
+    "BEAR_RIGHT", "MOTORWAY_EXIT_RIGHT", "TAKE_EXIT", "WAYPOINT_RIGHT" -> "turn" to "slight right"
+    "SHARP_LEFT" -> "turn" to "sharp left"
+    "SHARP_RIGHT" -> "turn" to "sharp right"
+    "KEEP_LEFT" -> "fork" to "slight left"
+    "KEEP_RIGHT" -> "fork" to "slight right"
+    "MAKE_UTURN", "TRY_MAKE_UTURN" -> "turn" to "uturn"
+    "ROUNDABOUT_CROSS", "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT", "ROUNDABOUT_BACK" -> "roundabout" to null
+    "ENTER_MOTORWAY", "ENTER_FREEWAY", "ENTER_HIGHWAY", "ENTRANCE_RAMP" -> "merge" to null
+    else -> "continue" to null // STRAIGHT, FOLLOW, SWITCH_PARALLEL_ROAD, SWITCH_MAIN_ROAD, TAKE_FERRY, ...
+}
 
 data class SnapResult(val lat: Double, val lon: Double, val segmentIndex: Int)
 data class HeadingResult(val headingDeg: Double, val segmentIndex: Int)
@@ -336,13 +370,19 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
  * trajectory instead (a sine-curve nudge to loosely simulate a road,
  * haversine distance, duration estimated at 35km/h average city speed).
  */
-suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): RouteData {
+suspend fun fetchRoute(
+    startLat: Double,
+    startLon: Double,
+    dest: Destination,
+    mode: TravelMode = TravelMode.CAR,
+): RouteData {
     try {
         // instructionsType=text is required -- without it TomTom omits the
         // "guidance" object entirely, so `steps` below silently ends up
         // empty (verified against a live response) and turn-by-turn/voice
         // guidance has nothing to announce.
-        val tomtomUrl = "https://api.tomtom.com/routing/1/calculateRoute/$startLat,$startLon:${dest.lat},${dest.lon}/json?instructionsType=text&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
+        val tomtomUrl = "https://api.tomtom.com/routing/1/calculateRoute/$startLat,$startLon:${dest.lat},${dest.lon}/json" +
+            "?instructionsType=text&travelMode=${mode.tomTomValue}&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
         val request = Request.Builder().url(tomtomUrl).build()
         val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
         response.use { r ->
@@ -370,10 +410,11 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
                             for (i in 0 until instructions.length()) {
                                 val inst = instructions.getJSONObject(i)
                                 val pt = inst.getJSONObject("point")
+                                val (stepType, stepModifier) = tomTomManeuverToStepType(inst.optString("maneuver"))
                                 steps.add(
                                     RouteStep(
-                                        type = inst.optString("maneuver"),
-                                        modifier = null,
+                                        type = stepType,
+                                        modifier = stepModifier,
                                         streetName = inst.optString("street"),
                                         location = LatLon(lat = pt.getDouble("latitude"), lon = pt.getDouble("longitude"))
                                     )
@@ -383,6 +424,7 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
                         
                         return RouteData(
                             destination = dest,
+                            mode = mode,
                             distanceKm = round(summary.getDouble("lengthInMeters") / 100) / 10,
                             durationMin = max(1, round(summary.getDouble("travelTimeInSeconds") / 60).toInt()),
                             coordinates = coordinates,
@@ -414,9 +456,11 @@ suspend fun fetchRoute(startLat: Double, startLon: Double, dest: Destination): R
 
     return RouteData(
         destination = dest,
+        mode = mode,
         distanceKm = distKm,
-        durationMin = max(1, round((distKm / 35) * 60).toInt()),
+        durationMin = max(1, round((distKm / mode.fallbackKmh) * 60).toInt()),
         coordinates = coordinates,
+        isFallback = true,
     )
 }
 
