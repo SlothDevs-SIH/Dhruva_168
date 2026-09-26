@@ -76,6 +76,8 @@
     <string name="stopped">Stopped</string>
     <string name="driving">Driving</string>
     <string name="calibrated">Calibrated</string>
+    <string name="calibrate_compass">Calibrate compass</string>
+    <string name="calibrate_compass_hint">Compass needs calibration: move away from laptops, speakers or magnets and wave the phone in a figure 8.</string>
     <string name="aligning">Aligning…</string>
     <string name="gnss_lost_inertial">GNSS LOST · inertial only</string>
     <string name="gnss_live">GNSS</string>

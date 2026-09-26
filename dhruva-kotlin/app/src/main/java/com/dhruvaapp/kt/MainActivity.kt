@@ -183,6 +183,7 @@ class MainActivity : AppCompatActivity() {
 
     // Full-screen search panel state (Google Maps' focused search).
     private var inSearchMode = false
+    private var calibrationHintShown = false // figure-8 hint once per session
     private var activeCategory: PlaceCategory? = null // category chip results showing
     private val recentSearches by lazy { com.dhruvaapp.kt.data.RecentSearches(applicationContext) }
     private val searchBackCallback = object : androidx.activity.OnBackPressedCallback(false) {
@@ -1641,10 +1642,20 @@ class MainActivity : AppCompatActivity() {
         )
         binding.statusBadgeText.text = getString(if (isStationary) R.string.stopped else R.string.driving)
 
+        // "Calibrated" only when Android says so; near a laptop/magnet the
+        // magnetometer reports low accuracy and the heading can be far off.
+        val compassStatus = getString(if (s.compassNeedsCalibration) R.string.calibrate_compass else R.string.calibrated)
         binding.headingText.text = if (s.headingDeg != null) {
-            "🧭 ${Math.round(s.headingDeg)}° ${cardinalDirection(s.headingDeg)} · ${getString(R.string.calibrated)}"
+            "🧭 ${Math.round(s.headingDeg)}° ${cardinalDirection(s.headingDeg)} · $compassStatus"
         } else {
             "🧭 ${getString(R.string.aligning)}"
+        }
+        binding.headingText.setTextColor(
+            ContextCompat.getColor(this, if (s.compassNeedsCalibration) R.color.status_warning else R.color.text_secondary),
+        )
+        if (s.compassNeedsCalibration && !calibrationHintShown) {
+            calibrationHintShown = true
+            android.widget.Toast.makeText(this, R.string.calibrate_compass_hint, android.widget.Toast.LENGTH_LONG).show()
         }
 
         binding.gnssStatusText.text = if (s.isInertialOnly) {

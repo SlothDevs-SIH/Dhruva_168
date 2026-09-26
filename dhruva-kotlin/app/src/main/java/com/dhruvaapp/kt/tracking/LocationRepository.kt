@@ -19,7 +19,26 @@ import kotlinx.coroutines.launch
 
 private const val TAG = "LocationRepository"
 
-data class GpsFix(val lat: Double, val lon: Double, val accuracy: Double, val speedMs: Double?, val headingDeg: Double?, val timeMs: Long)
+/** A location older than this may still give a position, but its speed and
+ * bearing are from the past (e.g. a cached fix from the previous drive). */
+internal const val MAX_COURSE_FIX_AGE_MS = 3000L
+
+/** Whether a fix's speed/bearing still describe current motion. Found
+ * 2026-09-27: getCurrentLocation() can return a cached fix whose bearing is
+ * from the last trip; stamped as fresh, it became the "GPS course" at app
+ * start and pointed the arrow the wrong way until the user drove off. */
+internal fun courseFieldsUsable(fixAgeMs: Long): Boolean = fixAgeMs in 0..MAX_COURSE_FIX_AGE_MS
+
+data class GpsFix(
+    val lat: Double,
+    val lon: Double,
+    val accuracy: Double,
+    val speedMs: Double?,
+    val headingDeg: Double?,
+    val timeMs: Long,
+    /** False for a cached/old fix: position only, never a course source. */
+    val courseUsable: Boolean = true,
+)
 
 /**
  * Kotlin port of the GPS-handling portion of useDhruvaFusion.ts, using
@@ -52,8 +71,14 @@ class LocationRepository(context: Context) {
 
     private fun handleLocation(location: android.location.Location) {
         lastFixTimeMs = System.currentTimeMillis()
-        val speedMs = if (location.hasSpeed() && location.speed >= 0) location.speed.toDouble() else null
-        val headingDeg = if (location.hasBearing()) location.bearing.toDouble() else null
+        val fixAgeMs = if (location.elapsedRealtimeNanos > 0) {
+            (android.os.SystemClock.elapsedRealtimeNanos() - location.elapsedRealtimeNanos) / 1_000_000
+        } else {
+            0L
+        }
+        val fresh = courseFieldsUsable(fixAgeMs)
+        val speedMs = if (fresh && location.hasSpeed() && location.speed >= 0) location.speed.toDouble() else null
+        val headingDeg = if (fresh && location.hasBearing()) location.bearing.toDouble() else null
         onFix?.invoke(
             GpsFix(
                 lat = location.latitude,
@@ -62,6 +87,7 @@ class LocationRepository(context: Context) {
                 speedMs = speedMs,
                 headingDeg = headingDeg,
                 timeMs = lastFixTimeMs,
+                courseUsable = fresh,
             ),
         )
     }

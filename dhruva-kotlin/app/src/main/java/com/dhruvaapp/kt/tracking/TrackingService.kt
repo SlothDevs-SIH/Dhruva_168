@@ -151,6 +151,9 @@ data class DhruvaFusionState(
     val gpsNeverFixedTimeout: Boolean = false,
     val hasGyroscope: Boolean? = null,
     val gpsStatus: String = "requesting permission…",
+    /** Android reports the magnetometer as low/unreliable accuracy (near a
+     * laptop, magnet or metal): the UI asks for a figure-8 calibration. */
+    val compassNeedsCalibration: Boolean = false,
 )
 
 /**
@@ -226,6 +229,7 @@ class TrackingService : Service(), SensorEventListener {
     private val rotationMatrix = FloatArray(9)
     private var latestRotationVectorHeadingDeg: Double? = null
     private var latestRotationVectorTimeMs = 0L
+    private var magneticAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
     private var fusedHeadingDeg: Double? = null
     private var originLatLon: LatLon? = null
     private var targetLatLon: LatLon? = null
@@ -371,12 +375,17 @@ class TrackingService : Service(), SensorEventListener {
                     _state.value = _state.value.copy(hasGyroscope = true)
                 }
             }
-            Sensor.TYPE_MAGNETIC_FIELD -> latestMag = v
+            Sensor.TYPE_MAGNETIC_FIELD -> {
+                latestMag = v
+                magneticAccuracy = event.accuracy
+            }
             Sensor.TYPE_GRAVITY -> latestGrav = v
         }
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        if (sensor?.type == Sensor.TYPE_MAGNETIC_FIELD) magneticAccuracy = accuracy
+    }
 
     // --- GPS ---
 
@@ -386,7 +395,10 @@ class TrackingService : Service(), SensorEventListener {
         var effectiveGpsSpeed = fix.speedMs
         var courseDistM: Double? = null
         var courseDtSec: Double? = null
-        val prev = prevGpsFix
+        // A stale (cached) fix is neither a course source itself nor a valid
+        // "previous" point: the jump from it to the first real fix would
+        // read as fast motion in an arbitrary direction.
+        val prev = if (fix.courseUsable) prevGpsFix else null
         if (prev != null) {
             val (prevLat, prevLon, prevTimeMs) = prev
             val dtSec = (fix.timeMs - prevTimeMs) / 1000.0
@@ -403,7 +415,7 @@ class TrackingService : Service(), SensorEventListener {
                 }
             }
         }
-        prevGpsFix = Triple(fix.lat, fix.lon, fix.timeMs)
+        prevGpsFix = if (fix.courseUsable) Triple(fix.lat, fix.lon, fix.timeMs) else null
 
         // Fallback to device-provided heading if displacement didn't update it.
         fix.headingDeg?.let { heading ->
@@ -502,7 +514,9 @@ class TrackingService : Service(), SensorEventListener {
             val diff = angleDiffDeg(gpsHeading, fusedHeadingDeg!!)
             fusedHeadingDeg = (fusedHeadingDeg!! + 0.35 * diff + 360.0) % 360.0
             hasGpsCourse = true
-        } else if (!hasGpsCourse && !hasGpsMotion) {
+        } else if (!hasGpsCourse && !hasGpsMotion &&
+            magneticAccuracy != SensorManager.SENSOR_STATUS_UNRELIABLE
+        ) {
             // No GPS course yet: the compass is the only absolute direction.
             // Applied even with no/stale GPS (indoors, before the first fix)
             // — requiring a fresh fix left the arrow on pure gyro there, and
@@ -527,7 +541,11 @@ class TrackingService : Service(), SensorEventListener {
         if (origin == null) {
             // Waiting for first GPS fix — hold clean initial uncertainty
             // rather than dead-reckon into an imaginary frame.
-            _state.value = _state.value.copy(headingDeg = currentHeadingDeg, uncertaintyM = 5.0)
+            _state.value = _state.value.copy(
+                headingDeg = currentHeadingDeg,
+                uncertaintyM = 5.0,
+                compassNeedsCalibration = magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW,
+            )
             return
         }
 
@@ -663,6 +681,7 @@ class TrackingService : Service(), SensorEventListener {
             uncertaintyM = stableRadius,
             gnssAgeSec = gnssAge,
             isInertialOnly = inertialOnly,
+            compassNeedsCalibration = magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW,
         )
 
         // GPS-live <-> dead-reckoning transition handling.
