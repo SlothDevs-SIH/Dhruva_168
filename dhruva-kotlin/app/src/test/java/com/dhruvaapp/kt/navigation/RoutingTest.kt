@@ -7,17 +7,12 @@ import org.junit.Test
 
 /**
  * JUnit port of the pure-math scenarios in routing.test.ts's
- * `routeHeadingNear`, `snapToRoute`, and `snapToNearestRoad` describe
- * blocks. `routeHeadingNear` is what Track A's Tier-3 gyro-less fallback
- * calls, so its compass-bearing convention (0=North, clockwise) needs to
- * be verified, not just trusted by inspection; `snapToRoute` and
- * `snapToNearestRoad` are the display-only road-snapping wired into
- * MainActivity's computeDisplayLatLon() — same windowed-hint search
- * algorithm, worth the same coverage. Network-dependent tests
- * (Nominatim/Overpass/OSRM mocking — fetchNearbyPlaces/searchDestinations/
- * fetchRoute) are not ported here — would need MockWebServer infra this
- * pass doesn't have; tracked as a known gap in TEST_PLAN.md, not silently
- * dropped.
+ * `routeHeadingNear` describe block — this is what Track A's Tier-3
+ * gyro-less fallback calls, so its compass-bearing convention (0=North,
+ * clockwise) needs to be verified, not just trusted by inspection.
+ * Network-dependent tests (Nominatim/Overpass/OSRM mocking) are not
+ * ported here — lower priority per the migration plan, and would need
+ * MockWebServer infra this pass doesn't have time for.
  */
 class RoutingTest {
 
@@ -129,5 +124,84 @@ class RoutingTest {
     fun `snapToNearestRoad returns null when every candidate is farther than maxSnapDistanceM`() {
         val far = listOf(74.0 to 20.0, 74.001 to 20.0)
         assertNull(snapToNearestRoad(LatLon(19.0, 73.0), listOf(far), 25.0))
+    }
+
+    // --- parseTomTomSearchResults ---------------------------------------
+
+    @Test
+    fun `parseTomTomSearchResults extracts POIs with categories and location coordinates`() {
+        val sampleJson = """
+            {
+                "results": [
+                    {
+                        "type": "POI",
+                        "id": "poi-123",
+                        "poi": {
+                            "name": "Shaniwar Wada",
+                            "categories": ["monument", "tourist attraction"]
+                        },
+                        "address": {
+                            "freeformAddress": "Shaniwar Peth, Pune, Maharashtra 411030",
+                            "municipality": "Pune"
+                        },
+                        "position": {
+                            "lat": 18.5195,
+                            "lon": 73.8553
+                        }
+                    }
+                ]
+            }
+        """.trimIndent()
+        val results = parseTomTomSearchResults(sampleJson)
+        assertEquals(1, results.size)
+        assertEquals("Shaniwar Wada", results[0].name)
+        assertEquals("Shaniwar Peth, Pune, Maharashtra 411030", results[0].address)
+        assertEquals("monument", results[0].category)
+        assertEquals(18.5195, results[0].lat, 1e-4)
+        assertEquals(73.8553, results[0].lon, 1e-4)
+    }
+
+    // --- parsePhotonResults ----------------------------------------------
+
+    @Test
+    fun `parsePhotonResults extracts landmarks with OSM categories and coordinates`() {
+        val sampleJson = """
+            {
+                "features": [
+                    {
+                        "type": "Feature",
+                        "geometry": {
+                            "coordinates": [73.8553, 18.5195],
+                            "type": "Point"
+                        },
+                        "properties": {
+                            "osm_id": 123456,
+                            "osm_key": "historic",
+                            "osm_value": "monument",
+                            "name": "Shaniwar Wada",
+                            "city": "Pune",
+                            "state": "Maharashtra"
+                        }
+                    }
+                ]
+            }
+        """.trimIndent()
+        val results = parsePhotonResults(sampleJson)
+        assertEquals(1, results.size)
+        assertEquals("Shaniwar Wada", results[0].name)
+        assertEquals("Pune, Maharashtra", results[0].address)
+        assertEquals("monument", results[0].category)
+        assertEquals(18.5195, results[0].lat, 1e-4)
+        assertEquals(73.8553, results[0].lon, 1e-4)
+    }
+
+    // --- TravelMode speeds & vehicle sizing --------------------------------
+
+    @Test
+    fun `two wheeler fallback speed is higher than car reflecting traffic lane filtering`() {
+        assertTrue(TravelMode.TWO_WHEELER.fallbackKmh > TravelMode.CAR.fallbackKmh)
+        assertEquals(34.0, TravelMode.TWO_WHEELER.fallbackKmh, 0.1)
+        assertEquals(22.0, TravelMode.CAR.fallbackKmh, 0.1)
+        assertEquals(4.5, TravelMode.WALK.fallbackKmh, 0.1)
     }
 }

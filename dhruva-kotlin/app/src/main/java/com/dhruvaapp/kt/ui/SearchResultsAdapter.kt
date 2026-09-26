@@ -38,12 +38,13 @@ class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
-        holder.binding.resultIcon.setImageResource(iconRes)
+        holder.binding.resultIcon.setImageResource(resolveIcon(item, iconRes))
         holder.binding.resultName.text = item.name
         holder.binding.resultAddress.text = item.address
         val from = origin
         if (from != null) {
-            holder.binding.resultDistance.text = formatDistance(haversineM(from.lat, from.lon, item.lat, item.lon))
+            val estimatedRoadMeters = haversineM(from.lat, from.lon, item.lat, item.lon) * URBAN_ROAD_CIRCUITY_FACTOR
+            holder.binding.resultDistance.text = formatDistance(estimatedRoadMeters)
             holder.binding.resultDistance.visibility = View.VISIBLE
         } else {
             holder.binding.resultDistance.visibility = View.GONE
@@ -51,8 +52,42 @@ class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
         holder.binding.root.setOnClickListener { onSelect(item) }
     }
 
+    /** Category-aware leading icon; recents always keep the clock. */
+    private fun resolveIcon(item: Destination, fallbackIcon: Int): Int {
+        if (fallbackIcon == R.drawable.ic_history) return R.drawable.ic_history
+        val cat = (item.category ?: "").lowercase()
+        val name = item.name.lowercase()
+        return when {
+            cat.contains("monument") || cat.contains("attraction") || cat.contains("landmark") ||
+                cat.contains("historic") || cat.contains("tourism") || cat.contains("fort") ||
+                cat.contains("palace") || cat.contains("memorial") || cat.contains("temple") ||
+                name.contains("fort") || name.contains("wada") || name.contains("palace") ||
+                name.contains("mahal") || name.contains("monument") || name.contains("gate") -> R.drawable.ic_monument
+
+            cat.contains("train") || cat.contains("railway") || cat.contains("metro") ||
+                cat.contains("subway") || cat.contains("transit") || cat.contains("station") ||
+                name.contains("station") || name.contains("metro") || name.contains("junction") -> R.drawable.ic_train
+
+            cat.contains("flight") || cat.contains("airport") || cat.contains("aerodrome") ||
+                name.contains("airport") -> R.drawable.ic_flight
+
+            cat.contains("hospital") || cat.contains("health") || cat.contains("clinic") ||
+                name.contains("hospital") -> R.drawable.ic_hospital
+
+            cat.contains("restaurant") || cat.contains("cafe") || cat.contains("food") ||
+                cat.contains("dining") -> R.drawable.ic_restaurant
+
+            else -> fallbackIcon
+        }
+    }
+
     override fun getItemCount(): Int = items.size
 }
+
+/** Road distance in cities is typically ~1.35-1.42x the straight-line
+ * distance; search rows show this estimate so it lines up with the route
+ * distance shown once a destination is picked. */
+internal const val URBAN_ROAD_CIRCUITY_FACTOR = 1.41
 
 internal fun formatDistance(metres: Double): String =
     if (metres < 1000) "${(Math.round(metres / 10.0) * 10)} m"

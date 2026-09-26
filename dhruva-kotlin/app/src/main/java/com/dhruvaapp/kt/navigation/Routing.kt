@@ -78,15 +78,23 @@ private fun bboxAround(lat: Double, lon: Double, radiusM: Double): BBox {
 
 data class LatLon(val lat: Double, val lon: Double)
 
-data class Destination(val id: String, val name: String, val address: String, val lat: Double, val lon: Double)
+data class Destination(
+    val id: String,
+    val name: String,
+    val address: String,
+    val lat: Double,
+    val lon: Double,
+    /** POI type from the search provider (drives the result icon). */
+    val category: String? = null,
+)
 
 /** Travel modes offered in the route preview (public transport deliberately
  * excluded). [fallbackKmh] is only used for the offline straight-line
  * fallback route's ETA. */
 enum class TravelMode(val tomTomValue: String, val fallbackKmh: Double) {
-    CAR("car", 35.0),
-    TWO_WHEELER("motorcycle", 30.0),
-    WALK("pedestrian", 5.0),
+    CAR("car", 22.0),
+    TWO_WHEELER("motorcycle", 34.0),
+    WALK("pedestrian", 4.5),
 }
 
 data class RouteData(
@@ -301,7 +309,7 @@ suspend fun fetchNearbyPlaces(lat: Double, lon: Double): List<Destination> {
             val list = byType.getOrPut(classified.type) { mutableListOf() }
             list.add(
                 Scored(
-                    dest = Destination(id = "osm-${el.optLong("id")}", name = name, address = address, lat = elLat, lon = elLon),
+                    dest = Destination(id = "osm-${el.optLong("id")}", name = name, address = address, lat = elLat, lon = elLon, category = classified.type),
                     distanceM = haversineM(lat, lon, elLat, elLon),
                 ),
             )
@@ -317,6 +325,27 @@ suspend fun fetchNearbyPlaces(lat: Double, lon: Double): List<Destination> {
     } catch (e: Exception) {
         Log.i(TAG, "fetchNearbyPlaces failed: ${e.message}")
         emptyList()
+    }
+}
+
+/**
+ * ETA from a TomTom route summary. Car: TomTom's live-traffic time.
+ * Two-wheeler: TomTom returns the same time as car for Indian roads, so this
+ * applies an ASSUMED adjustment (0.9x free-flow time + 35% of the traffic
+ * delay, i.e. lane-filtering past most congestion) — a heuristic, not a
+ * measured figure. Walk: 4.5 km/h over the route length.
+ */
+internal fun etaSecondsForMode(summary: JSONObject, mode: TravelMode): Double {
+    val travelTimeSec = summary.getDouble("travelTimeInSeconds")
+    val trafficDelaySec = summary.optDouble("trafficDelayInSeconds", 0.0)
+    val noTrafficSec = summary.optDouble("noTrafficTravelTimeInSeconds", travelTimeSec - trafficDelaySec)
+    return when (mode) {
+        TravelMode.CAR -> travelTimeSec
+        TravelMode.TWO_WHEELER -> {
+            val baseSec = if (noTrafficSec > 0) noTrafficSec * 0.90 else travelTimeSec * 0.75
+            baseSec + trafficDelaySec * 0.35
+        }
+        TravelMode.WALK -> summary.getDouble("lengthInMeters") / 1.25
     }
 }
 
@@ -362,9 +391,13 @@ internal fun parseTomTomPois(json: String): List<Destination> {
     val results = JSONObject(json).optJSONArray("results") ?: return emptyList()
     return (0 until results.length()).mapNotNull { i ->
         val item = results.getJSONObject(i)
-        val name = item.optJSONObject("poi")?.optString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val poi = item.optJSONObject("poi")
+        val name = poi?.optString("name")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val position = item.optJSONObject("position") ?: return@mapNotNull null
         val address = item.optJSONObject("address")
+        val category = poi.optJSONArray("categories")?.optString(0)
+            ?: poi.optJSONArray("classifications")?.optJSONObject(0)?.optString("code")
+            ?: item.optString("type")
         Destination(
             id = "tomtom-" + item.optString("id"),
             name = name,
@@ -372,22 +405,148 @@ internal fun parseTomTomPois(json: String): List<Destination> {
                 ?: address?.optString("municipality").orEmpty(),
             lat = position.getDouble("lat"),
             lon = position.getDouble("lon"),
+            category = category,
         )
     }
 }
 
 /**
- * Search destinations via Nominatim when online. With no query typed,
- * shows nearby places (TomTom, falling back to Overpass); when Nominatim
- * finds nothing, filters the Overpass nearby list by the query.
+ * TomTom Fuzzy Search with typeahead=true: Google Maps-style real-time
+ * autocomplete biased to the user's current GPS position.
  */
-suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?): List<Destination> {
-    val trimmed = query.trim().lowercase()
-    if (trimmed.isEmpty()) {
-        if (userLat == null || userLon == null) return emptyList()
-        return searchNearbyPois(userLat, userLon)?.takeIf { it.isNotEmpty() } ?: fetchNearbyPlaces(userLat, userLon)
+suspend fun searchTomTomTypeahead(
+    query: String,
+    userLat: Double?,
+    userLon: Double?,
+    limit: Int = 10,
+): List<Destination> {
+    if (com.dhruvaapp.kt.config.TOMTOM_API_KEY.isBlank()) return emptyList()
+    val encoded = URLEncoder.encode(query, "UTF-8")
+    val locationBias = if (userLat != null && userLon != null) {
+        "&lat=$userLat&lon=$userLon&radius=50000"
+    } else {
+        ""
     }
+    val url = "https://api.tomtom.com/search/2/search/$encoded.json?" +
+        "limit=$limit&language=en-GB&typeahead=true&idxSet=POI,PAD,Str,Geo$locationBias" +
+        "&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
 
+    return try {
+        val response = withContext(Dispatchers.IO) { httpClient.newCall(Request.Builder().url(url).build()).await() }
+        response.use { r ->
+            if (!r.isSuccessful) return emptyList()
+            parseTomTomSearchResults(r.body?.string() ?: return emptyList())
+        }
+    } catch (e: Exception) {
+        Log.i(TAG, "TomTom typeahead failed: ${e.message}")
+        emptyList()
+    }
+}
+
+internal fun parseTomTomSearchResults(json: String): List<Destination> {
+    val results = JSONObject(json).optJSONArray("results") ?: return emptyList()
+    return (0 until results.length()).mapNotNull { i ->
+        val item = results.getJSONObject(i)
+        val poi = item.optJSONObject("poi")
+        val address = item.optJSONObject("address")
+        val position = item.optJSONObject("position") ?: return@mapNotNull null
+
+        val name = poi?.optString("name")?.takeIf { it.isNotBlank() }
+            ?: address?.optString("freeformAddress")?.substringBefore(',')
+            ?: return@mapNotNull null
+
+        val category = poi?.optJSONArray("categories")?.optString(0)
+            ?: poi?.optJSONArray("classifications")?.optJSONObject(0)?.optString("code")
+            ?: item.optString("type")
+
+        val freeform = address?.optString("freeformAddress")
+        val municipality = address?.optString("municipality")
+        val countrySub = address?.optString("countrySubdivision")
+        val fullAddress = when {
+            !freeform.isNullOrBlank() -> freeform
+            !municipality.isNullOrBlank() && !countrySub.isNullOrBlank() -> "$municipality, $countrySub"
+            !municipality.isNullOrBlank() -> municipality
+            else -> name
+        }
+
+        Destination(
+            id = "tomtom-" + item.optString("id", i.toString()),
+            name = name,
+            address = fullAddress,
+            lat = position.getDouble("lat"),
+            lon = position.getDouble("lon"),
+            category = category,
+        )
+    }
+}
+
+/**
+ * Photon (Komoot OSM) instant typeahead autocomplete geocoder.
+ */
+suspend fun searchPhotonTypeahead(
+    query: String,
+    userLat: Double?,
+    userLon: Double?,
+    limit: Int = 10,
+): List<Destination> {
+    val encoded = URLEncoder.encode(query, "UTF-8")
+    val locationBias = if (userLat != null && userLon != null) {
+        "&lat=$userLat&lon=$userLon"
+    } else {
+        ""
+    }
+    val url = "https://photon.komoot.io/api/?q=$encoded&limit=$limit$locationBias"
+    return try {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "DhruvaNavigation/1.0")
+            .build()
+        val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
+        response.use { r ->
+            if (!r.isSuccessful) return emptyList()
+            parsePhotonResults(r.body?.string() ?: return emptyList())
+        }
+    } catch (e: Exception) {
+        Log.i(TAG, "Photon typeahead failed: ${e.message}")
+        emptyList()
+    }
+}
+
+internal fun parsePhotonResults(json: String): List<Destination> {
+    val root = JSONObject(json)
+    val features = root.optJSONArray("features") ?: return emptyList()
+    return (0 until features.length()).mapNotNull { i ->
+        val feature = features.getJSONObject(i)
+        val properties = feature.optJSONObject("properties") ?: return@mapNotNull null
+        val geometry = feature.optJSONObject("geometry") ?: return@mapNotNull null
+        val coords = geometry.optJSONArray("coordinates") ?: return@mapNotNull null
+        if (coords.length() < 2) return@mapNotNull null
+        val lon = coords.getDouble(0)
+        val lat = coords.getDouble(1)
+
+        val name = properties.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        val category = properties.optString("osm_value").takeIf { it.isNotBlank() }
+            ?: properties.optString("osm_key")
+
+        val street = properties.optString("street").takeIf { it.isNotBlank() }
+        val city = properties.optString("city").takeIf { it.isNotBlank() }
+            ?: properties.optString("district").takeIf { it.isNotBlank() }
+        val state = properties.optString("state").takeIf { it.isNotBlank() }
+        val parts = listOfNotNull(street, city, state)
+        val address = if (parts.isNotEmpty()) parts.joinToString(", ") else name
+
+        Destination(
+            id = "photon-" + properties.optString("osm_id", i.toString()),
+            name = name,
+            address = address,
+            lat = lat,
+            lon = lon,
+            category = category,
+        )
+    }
+}
+
+private suspend fun searchNominatim(query: String, userLat: Double?, userLon: Double?): List<Destination> {
     try {
         val viewboxParam = if (userLat != null && userLon != null) {
             "&viewbox=${userLon - 0.5},${userLat + 0.5},${userLon + 0.5},${userLat - 0.5}&bounded=0"
@@ -395,7 +554,7 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
             ""
         }
         val url = "https://nominatim.openstreetmap.org/search?format=json&q=" +
-            URLEncoder.encode(trimmed, "UTF-8") + "&limit=5&addressdetails=1$viewboxParam"
+            URLEncoder.encode(query, "UTF-8") + "&limit=5&addressdetails=1$viewboxParam"
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "DhruvaNavigation/1.0")
@@ -412,6 +571,7 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
                         return (0 until data.length()).map { i ->
                             val item = data.getJSONObject(i)
                             val displayName = item.optString("display_name")
+                            val type = item.optString("type")
                             Destination(
                                 id = item.opt("place_id")?.toString() ?: Math.random().toString(),
                                 name = item.optString("name").takeIf { it.isNotEmpty() }
@@ -419,6 +579,7 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
                                 address = displayName,
                                 lat = item.getString("lat").toDouble(),
                                 lon = item.getString("lon").toDouble(),
+                                category = type,
                             )
                         }
                     }
@@ -428,14 +589,81 @@ suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?
     } catch (e: Exception) {
         Log.i(TAG, "Nominatim search failed: ${e.message}")
     }
+    return emptyList()
+}
 
-    if (userLat != null && userLon != null) {
-        val nearby = fetchNearbyPlaces(userLat, userLon)
-        return nearby.filter {
-            it.name.lowercase().contains(trimmed) || it.address.lowercase().contains(trimmed)
+/**
+ * Google Maps-style location-biased destination search.
+ * When the user types (even 1-2 letters):
+ * 1. Checks nearby monuments, attractions, and transit places matching prefix -> instant local hit.
+ * 2. Queries TomTom Search API with typeahead=true biased to user GPS position.
+ * 3. Queries Photon OSM autocomplete geocoder.
+ * 4. Deduplicates and ranks results by prefix match on name and distance to user.
+ */
+suspend fun searchDestinations(query: String, userLat: Double?, userLon: Double?): List<Destination> {
+    val trimmed = query.trim()
+    if (trimmed.isEmpty()) {
+        if (userLat == null || userLon == null) return emptyList()
+        return searchNearbyPois(userLat, userLon)?.takeIf { it.isNotEmpty() } ?: fetchNearbyPlaces(userLat, userLon)
+    }
+
+    val results = mutableListOf<Destination>()
+    val seenKeys = mutableSetOf<String>()
+
+    fun addResult(dest: Destination) {
+        val key = "${dest.name.lowercase().trim()}_${(dest.lat * 100).toInt()}_${(dest.lon * 100).toInt()}"
+        if (seenKeys.add(key)) {
+            results.add(dest)
         }
     }
-    return emptyList()
+
+    val qLower = trimmed.lowercase()
+
+    // 1. Instant prefix match on nearby places around user (monuments, attractions, stations)
+    if (userLat != null && userLon != null) {
+        val nearbyCandidates = searchNearbyPois(userLat, userLon, radiusM = 25000, limit = 20) ?: emptyList()
+        val localMatches = nearbyCandidates.filter { place ->
+            val nameLower = place.name.lowercase()
+            nameLower.startsWith(qLower) ||
+                nameLower.split(" ", "-", "'").any { it.startsWith(qLower) }
+        }
+        for (item in localMatches) addResult(item)
+    }
+
+    // 2. TomTom location-biased fuzzy typeahead (Google Maps behavior)
+    val tomtomMatches = searchTomTomTypeahead(trimmed, userLat, userLon, limit = 10)
+    for (item in tomtomMatches) addResult(item)
+
+    // 3. Photon OSM typeahead autocomplete
+    if (results.size < 6) {
+        val photonMatches = searchPhotonTypeahead(trimmed, userLat, userLon, limit = 8)
+        for (item in photonMatches) addResult(item)
+    }
+
+    // 4. Fallback to Nominatim if still empty
+    if (results.isEmpty()) {
+        val nomMatches = searchNominatim(trimmed, userLat, userLon)
+        for (item in nomMatches) addResult(item)
+    }
+
+    // 5. Rank: exact prefix matches first, then sorted by distance from user
+    if (userLat != null && userLon != null) {
+        return results.sortedWith(
+            compareBy<Destination> { dest ->
+                val nameLower = dest.name.lowercase()
+                when {
+                    nameLower.startsWith(qLower) -> 0
+                    nameLower.split(" ", "-", "'").any { it.startsWith(qLower) } -> 1
+                    nameLower.contains(qLower) -> 2
+                    else -> 3
+                }
+            }.thenBy { dest ->
+                haversineM(userLat, userLon, dest.lat, dest.lon)
+            }
+        ).take(12)
+    }
+
+    return results.take(12)
 }
 
 /**
@@ -456,7 +684,8 @@ suspend fun fetchRoute(
         // empty (verified against a live response) and turn-by-turn/voice
         // guidance has nothing to announce.
         val tomtomUrl = "https://api.tomtom.com/routing/1/calculateRoute/$startLat,$startLon:${dest.lat},${dest.lon}/json" +
-            "?instructionsType=text&travelMode=${mode.tomTomValue}&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
+            "?instructionsType=text&traffic=true&routeType=fastest&computeTravelTimeFor=all" +
+            "&travelMode=${mode.tomTomValue}&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
         val request = Request.Builder().url(tomtomUrl).build()
         val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
         response.use { r ->
@@ -500,7 +729,7 @@ suspend fun fetchRoute(
                             destination = dest,
                             mode = mode,
                             distanceKm = round(summary.getDouble("lengthInMeters") / 100) / 10,
-                            durationMin = max(1, round(summary.getDouble("travelTimeInSeconds") / 60).toInt()),
+                            durationMin = max(1, round(etaSecondsForMode(summary, mode) / 60).toInt()),
                             coordinates = coordinates,
                             steps = steps,
                         )
@@ -526,7 +755,9 @@ suspend fun fetchRoute(
     val dLon = (dest.lon - startLon) * (PI / 180)
     val a = sin(dLat / 2) * sin(dLat / 2) +
         cos(startLat * (PI / 180)) * cos(dest.lat * (PI / 180)) * sin(dLon / 2) * sin(dLon / 2)
-    val distKm = round(6371 * 2 * atan2(sqrt(a), sqrt(1 - a)) * 10) / 10
+    val straightDistKm = 6371 * 2 * atan2(sqrt(a), sqrt(1 - a))
+    // Urban road circuity factor: road distance is typically ~1.4x straight-line.
+    val distKm = round(straightDistKm * 1.41 * 10) / 10
 
     return RouteData(
         destination = dest,

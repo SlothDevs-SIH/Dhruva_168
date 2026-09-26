@@ -56,4 +56,33 @@ class VoiceGuidanceTest {
         val text = instructionForStep(step("turn", "left", "   "))
         assertEquals("Turn left.", text)
     }
+
+    @Test
+    fun `advanceInstructionForStep formats advance warning with distance phrase`() {
+        val s = step("turn", "right", "FC Road")
+        assertEquals("In 250 meters, turn right onto FC Road.", advanceInstructionForStep(s, 248.0))
+        assertEquals("In 1.2 kilometers, turn right onto FC Road.", advanceInstructionForStep(s, 1200.0))
+    }
+
+    @Test
+    fun `advanceInstructionForStep handles arrival gracefully`() {
+        val s = step("arrive")
+        assertEquals("In 300 meters, you will arrive at your destination.", advanceInstructionForStep(s, 302.0))
+    }
+
+    @Test
+    fun `formatManeuverDistance formats meters and kilometers accurately`() {
+        assertEquals("In 250 m", formatManeuverDistance(252.0))
+        assertEquals("In 50 m", formatManeuverDistance(48.0))
+        assertEquals("In 1.5 km", formatManeuverDistance(1520.0))
+    }
+
+    @Test
+    fun `maneuverIconForStep resolves correct direction arrows`() {
+        assertEquals(com.dhruvaapp.kt.R.drawable.ic_turn_right, maneuverIconForStep(step("turn", "right")))
+        assertEquals(com.dhruvaapp.kt.R.drawable.ic_turn_left, maneuverIconForStep(step("turn", "left")))
+        assertEquals(com.dhruvaapp.kt.R.drawable.ic_turn_u, maneuverIconForStep(step("turn", "uturn")))
+        assertEquals(com.dhruvaapp.kt.R.drawable.ic_place, maneuverIconForStep(step("arrive")))
+        assertEquals(com.dhruvaapp.kt.R.drawable.ic_straight, maneuverIconForStep(step("continue", "straight")))
+    }
 }

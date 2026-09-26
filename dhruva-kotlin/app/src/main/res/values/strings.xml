@@ -46,6 +46,16 @@
     <string name="voice_unavailable">Voice search isn\'t available on this device</string>
     <string name="recent">Recent</string>
     <string name="nearby">Nearby</string>
+    <string name="search_offline_hint">Offline — search unavailable</string>
+    <string name="search_offline_toast">Search is unavailable offline. Reconnect to search destinations.</string>
+    <string name="search_offline_title">Offline — Connect to internet to search</string>
+    <string name="search_offline_description">Search and live destination suggestions require an internet connection.</string>
+    <string name="monument_label">Historical Landmark</string>
+    <string name="attraction_label">Tourist Attraction</string>
+    <string name="station_label">Transit Station</string>
+    <string name="airport_label">Airport</string>
+    <string name="hospital_label">Hospital</string>
+    <string name="restaurant_label">Restaurant</string>
     <string name="directions">Directions</string>
     <string name="search_here">Search here</string>
     <string name="download_offline_map">Download offline map</string>

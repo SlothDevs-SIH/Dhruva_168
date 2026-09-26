@@ -87,7 +87,7 @@ private const val ROUTE_SOURCE_ID = "dhruva-route-source"
 private const val ROUTE_LAYER_ID = "dhruva-route-layer"
 private const val CONFIDENCE_SOURCE_ID = "dhruva-confidence-source"
 private const val CONFIDENCE_LAYER_ID = "dhruva-confidence-layer"
-private const val SEARCH_DEBOUNCE_MS = 300L
+private const val SEARCH_DEBOUNCE_MS = 180L
 private const val POSITION_DOT_RADIUS = 8f
 private const val DEFAULT_ZOOM = 17.0
 
@@ -167,6 +167,13 @@ class MainActivity : AppCompatActivity() {
     private var previewJob: Job? = null
     private val previewBackCallback = object : androidx.activity.OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = exitRoutePreview()
+    }
+
+    private val navigationBackCallback = object : androidx.activity.OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            stopActiveNavigation()
+            setSearchTextSilently("")
+        }
     }
 
     // Full-screen search panel state (Google Maps' focused search).
@@ -320,23 +327,41 @@ class MainActivity : AppCompatActivity() {
     private fun playSplashAnimation() {
         val overlay = binding.splashOverlay
         val logo = binding.splashLogo
-        overlay.alpha = 0f
-        logo.scaleX = 0.9f
-        logo.scaleY = 0.9f
-        overlay.animate()
+        // Start fully opaque (fading the overlay in let the map flash
+        // through first); only the logo animates in.
+        overlay.visibility = android.view.View.VISIBLE
+        overlay.alpha = 1f
+        binding.offlinePackButtonCard.visibility = android.view.View.GONE
+        logo.alpha = 0f
+        logo.scaleX = 0.85f
+        logo.scaleY = 0.85f
+        logo.animate()
             .alpha(1f)
-            .setDuration(800)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(700)
             .withEndAction {
-                logo.animate().scaleX(1f).scaleY(1f).setDuration(800).start()
                 Handler(Looper.getMainLooper()).postDelayed({
                     overlay.animate()
                         .alpha(0f)
                         .setDuration(500)
-                        .withEndAction { overlay.visibility = android.view.View.GONE }
+                        .withEndAction {
+                            overlay.visibility = android.view.View.GONE
+                            // Offline-pack button only once the splash is gone.
+                            showOfflinePackButtonIfIdle()
+                        }
                         .start()
-                }, 2000)
+                }, 1800)
             }
             .start()
+    }
+
+    /** Offline-pack button: only on the plain map screen, never over the
+     * splash, search, route preview or active navigation. */
+    private fun showOfflinePackButtonIfIdle() {
+        val idle = activeRoute == null && previewDestination == null && !inSearchMode &&
+            binding.splashOverlay.visibility != android.view.View.VISIBLE
+        if (idle) binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
     }
 
     /** Port of App.tsx's onTouchStart -> setIsFollowingUser(false): any
@@ -546,15 +571,16 @@ class MainActivity : AppCompatActivity() {
         binding.searchResultsList.layoutManager = LinearLayoutManager(this)
         binding.searchResultsList.adapter = searchAdapter
         binding.voiceSearchButton.setOnClickListener {
+            if (!searchAllowedOrWarn()) return@setOnClickListener
             if (!inSearchMode) enterSearchMode()
             startVoiceSearch()
         }
         onBackPressedDispatcher.addCallback(this, searchBackCallback)
 
         binding.searchInput.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus && !inSearchMode) enterSearchMode()
+            if (hasFocus && !inSearchMode && searchAllowedOrWarn()) enterSearchMode()
         }
-        binding.searchInput.setOnClickListener { if (!inSearchMode) enterSearchMode() }
+        binding.searchInput.setOnClickListener { if (!inSearchMode && searchAllowedOrWarn()) enterSearchMode() }
 
         binding.searchInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -580,6 +606,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun currentSearchText(): String = binding.searchInput.text?.toString() ?: ""
+
+    /** Search needs the network; when offline, explain instead of opening
+     * an empty panel. */
+    private fun searchAllowedOrWarn(): Boolean {
+        if (viewModel.uiState.value.isOnline) return true
+        binding.searchInput.clearFocus()
+        hideKeyboard()
+        android.widget.Toast.makeText(this, R.string.search_offline_toast, android.widget.Toast.LENGTH_SHORT).show()
+        return false
+    }
 
     private fun runSearch(query: String) {
         if (!inSearchMode) return
@@ -650,7 +686,7 @@ class MainActivity : AppCompatActivity() {
         if (activeRoute != null) {
             binding.routeSheet.visibility = android.view.View.VISIBLE
         } else {
-            binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
+            showOfflinePackButtonIfIdle()
         }
         binding.menuButton.setImageResource(R.drawable.ic_menu)
         binding.menuButton.contentDescription = getString(R.string.menu)
@@ -799,7 +835,7 @@ class MainActivity : AppCompatActivity() {
         clearRouteLine()
         clearDestinationPin()
         setSearchTextSilently("")
-        binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
+        showOfflinePackButtonIfIdle()
         recenterOnUser()
     }
 
@@ -864,12 +900,27 @@ class MainActivity : AppCompatActivity() {
         binding.routeSummary.text = getString(R.string.distance_km, route.distanceKm) + " · " + formatDuration(route.durationMin)
         routeSheetBehavior.state = BottomSheetBehavior.STATE_COLLAPSED
         binding.offlinePackButtonCard.visibility = android.view.View.GONE
+        // Navigation mode (Google Maps style): turn banner replaces the
+        // search bar, the menu button becomes an exit, Back exits too.
+        navigationBackCallback.isEnabled = true
+        binding.menuButton.setImageResource(R.drawable.ic_close)
+        binding.menuButton.contentDescription = getString(R.string.exit_navigation)
+        binding.floatingSearchBar.visibility = android.view.View.GONE
+        binding.navManeuverBanner.visibility = android.view.View.VISIBLE
+        binding.navManeuverDistance.text = ""
+        binding.navManeuverInstruction.text = getString(R.string.proceed_to_route)
+        binding.navManeuverIcon.setImageResource(R.drawable.ic_straight)
     }
 
     private fun setUpRouteSheet() {
         routeSheetBehavior = BottomSheetBehavior.from(binding.routeSheet)
-        routeSheetBehavior.peekHeight = 220
+        routeSheetBehavior.peekHeight = (180 * resources.displayMetrics.density).toInt()
+        onBackPressedDispatcher.addCallback(this, navigationBackCallback)
         binding.exitRouteButton.setOnClickListener {
+            stopActiveNavigation()
+            setSearchTextSilently("")
+        }
+        binding.navBannerExitButton.setOnClickListener {
             stopActiveNavigation()
             setSearchTextSilently("")
         }
@@ -883,7 +934,12 @@ class MainActivity : AppCompatActivity() {
         trackingService?.activeRoutePolyline = null
         voiceGuidance.stopRoute()
         binding.routeSheet.visibility = android.view.View.GONE
-        binding.offlinePackButtonCard.visibility = android.view.View.VISIBLE
+        navigationBackCallback.isEnabled = false
+        binding.menuButton.setImageResource(R.drawable.ic_menu)
+        binding.menuButton.contentDescription = getString(R.string.menu)
+        binding.navManeuverBanner.visibility = android.view.View.GONE
+        binding.floatingSearchBar.visibility = android.view.View.VISIBLE
+        showOfflinePackButtonIfIdle()
         clearRouteLine()
         clearDestinationPin()
     }
@@ -899,8 +955,12 @@ class MainActivity : AppCompatActivity() {
         val drawer = binding.navDrawerContent
 
         binding.menuButton.setOnClickListener {
-            // Doubles as the search panel's back arrow while searching.
-            if (inSearchMode) {
+            // Doubles as the search panel's back arrow while searching, and
+            // as the exit (X) button while navigating.
+            if (activeRoute != null && !inSearchMode) {
+                stopActiveNavigation()
+                setSearchTextSilently("")
+            } else if (inSearchMode) {
                 exitSearchMode()
                 setSearchTextSilently(activeRoute?.destination?.name ?: "")
             } else {
@@ -994,6 +1054,15 @@ class MainActivity : AppCompatActivity() {
                 if (state.languageCode != lastAppliedLanguage) {
                     lastAppliedLanguage = state.languageCode
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(state.languageCode))
+                }
+                // Outside the change guard: TTS may not be ready on the first
+                // emission, and setLanguage is a no-op until it is.
+                voiceGuidance.setLanguage(state.languageCode)
+                // Search needs the network (Nominatim/TomTom/Photon).
+                binding.searchInput.hint = getString(if (state.isOnline) R.string.search_hint else R.string.search_offline_hint)
+                binding.voiceSearchButton.alpha = if (state.isOnline) 1.0f else 0.4f
+                if (!state.isOnline && inSearchMode) {
+                    exitSearchMode()
                 }
                 applyMapImagery(state)
                 applyThemeColors(state.isDarkMode, state.isOnline)
@@ -1504,7 +1573,15 @@ class MainActivity : AppCompatActivity() {
             val distToDestM = com.dhruvaapp.kt.navigation.haversineM(
                 fusedLatLon.lat, fusedLatLon.lon, route.destination.lat, route.destination.lon,
             )
-            voiceGuidance.onPositionUpdate(fusedLatLon, distToDestM)
+            // Driven by the fused (dead-reckoned) position, so the banner and
+            // voice keep advancing through GPS blackouts too.
+            val guidance = voiceGuidance.onPositionUpdate(fusedLatLon, distToDestM)
+            if (guidance != null) {
+                binding.navManeuverIcon.setImageResource(guidance.iconRes)
+                binding.navManeuverDistance.text = guidance.distanceText
+                binding.navManeuverInstruction.text = guidance.instruction
+                binding.routeInstruction.text = "${guidance.distanceText} · ${guidance.instruction}"
+            }
         }
 
         val displayHeading = smoothedDisplayHeading(s.headingDeg)
