@@ -52,4 +52,13 @@
     <color name="light_heading_text">#475569</color>
     <color name="light_gps_text">#64748B</color>
     <color name="light_map_control_icon">#334155</color>
+
+    <!-- Search-results card/list light-mode overrides — port of
+         SearchBar.tsx's modalCardLight/resultItemLight/pinCircleLight
+         block (tech/UI-engineer branch, merged 2026-09-26). Kotlin's
+         search UI is an inline card, not a full-screen modal like RN's,
+         so only the card/list colors apply here, not the modal chrome. -->
+    <color name="light_search_card_bg">#FFFFFF</color>
+    <color name="light_search_result_divider">#F1F5F9</color>
+    <color name="light_search_pin_bg">#EFF6FF</color>
 </resources>

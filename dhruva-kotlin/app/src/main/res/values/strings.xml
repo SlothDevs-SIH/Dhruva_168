@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">DHRUVA</string>
+    <string name="splash_subtitle">Advanced Navigation System</string>
     <string name="scaffold_placeholder">DHRUVA (Kotlin) — Day 1 scaffold</string>
     <string name="menu">Menu</string>
 

@@ -201,6 +201,37 @@ class MainActivity : AppCompatActivity() {
         setUpDriverCardActions()
         setUpRecenterButton()
         requestLocationPermissionsAndStart()
+        playSplashAnimation()
+    }
+
+    /** Port of SplashScreen.tsx: logo fades/scales in (800ms), holds
+     * (2000ms), then fades out (500ms) into the map underneath. Runs
+     * concurrently with map/tracking setup above rather than gating it —
+     * the RN version blocked on onFinish() before mounting the rest of the
+     * app, but here the overlay already draws on top of everything
+     * (last child in activity_main.xml), so there's nothing to gain by
+     * delaying setup, and real device startup (permission dialogs, GPS
+     * fix acquisition) comfortably outlasts the animation anyway. */
+    private fun playSplashAnimation() {
+        val overlay = binding.splashOverlay
+        val logo = binding.splashLogo
+        overlay.alpha = 0f
+        logo.scaleX = 0.9f
+        logo.scaleY = 0.9f
+        overlay.animate()
+            .alpha(1f)
+            .setDuration(800)
+            .withEndAction {
+                logo.animate().scaleX(1f).scaleY(1f).setDuration(800).start()
+                Handler(Looper.getMainLooper()).postDelayed({
+                    overlay.animate()
+                        .alpha(0f)
+                        .setDuration(500)
+                        .withEndAction { overlay.visibility = android.view.View.GONE }
+                        .start()
+                }, 2000)
+            }
+            .start()
     }
 
     /** Port of App.tsx's onTouchStart -> setIsFollowingUser(false): any
@@ -661,6 +692,11 @@ class MainActivity : AppCompatActivity() {
                 if (followingRecenter) R.color.brand_cyan else if (isDarkMode) R.color.text_primary else R.color.light_map_control_icon,
             ),
         )
+
+        binding.searchResultsCard.setCardBackgroundColor(
+            ContextCompat.getColor(this, if (isDarkMode) R.color.surface else R.color.light_search_card_bg),
+        )
+        searchAdapter.setDarkMode(isDarkMode)
     }
 
     /** Real bug found during live testing (2026-09-24): the app renders
