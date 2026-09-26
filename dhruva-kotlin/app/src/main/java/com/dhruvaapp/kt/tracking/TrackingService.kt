@@ -60,6 +60,39 @@ private const val EARTH_RADIUS_M = 6371000.0
  * match APP_FRESH_FIX_S in ml/pipeline_eval.py. */
 private const val FRESH_GPS_FIX_S = 3.0
 
+/** Displacement-derived course below this speed is position jitter. Must
+ * match APP_MIN_COURSE_SPEED_MS in ml/pipeline_eval.py. */
+internal const val MIN_COURSE_SPEED_MS = 1.5
+
+/** The receiver's own Doppler speed stays near 0 when still, so it can be
+ * trusted lower. 0.8 keeps driving accuracy identical in
+ * ml/drift_benchmark.py (1.5 worsened p90 69% -> 73%). Must match
+ * APP_MIN_DOPPLER_COURSE_MS. */
+internal const val MIN_DOPPLER_COURSE_SPEED_MS = 0.8
+
+/**
+ * Whether a GPS fix's direction reflects real travel rather than jitter.
+ * Found on the phone (2026-09-27): lying still, 1 m of position jitter per
+ * 1 s fix read as ~1 m/s of "motion", its bearing (exactly 90.0 when two
+ * fixes differed only in longitude) became the heading, and it then counted
+ * as the first GPS course so the compass never corrected it again.
+ * Trust the receiver's Doppler speed + bearing, or a displacement clearly
+ * larger than the fix's own accuracy.
+ */
+internal fun isGpsCourseReliable(
+    dopplerSpeedMs: Double?,
+    hasBearing: Boolean,
+    displacementM: Double?,
+    dtSec: Double?,
+    accuracyM: Double,
+): Boolean {
+    if (dopplerSpeedMs != null && dopplerSpeedMs > MIN_DOPPLER_COURSE_SPEED_MS && hasBearing) return true
+    if (displacementM != null && dtSec != null && dtSec > 0) {
+        return displacementM > max(5.0, 1.5 * accuracyM) && displacementM / dtSec > MIN_COURSE_SPEED_MS
+    }
+    return false
+}
+
 private fun latLonToLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
     val lat0 = originLat * PI / 180
     val lon0 = originLon * PI / 180
@@ -186,6 +219,7 @@ class TrackingService : Service(), SensorEventListener {
     // --- Position/heading state ---
     private var compassOffsetDeg = 2.0 // calibrated: brings raw heading directly to true North
     private var hasGpsCourse = false // a moving-GPS heading has been seen this session
+    private var latestGpsCourseReliable = false // see isGpsCourseReliable
 
     // Android's own fused orientation (TYPE_ROTATION_VECTOR), preferred over
     // the raw accel+mag azimuth as the compass reference.
@@ -350,12 +384,16 @@ class TrackingService : Service(), SensorEventListener {
         lastGpsFixTimeMs = fix.timeMs
 
         var effectiveGpsSpeed = fix.speedMs
+        var courseDistM: Double? = null
+        var courseDtSec: Double? = null
         val prev = prevGpsFix
         if (prev != null) {
             val (prevLat, prevLon, prevTimeMs) = prev
             val dtSec = (fix.timeMs - prevTimeMs) / 1000.0
             if (dtSec > 0.2 && dtSec < 6.0) {
                 val distM = haversineDistanceM(prevLat, prevLon, fix.lat, fix.lon)
+                courseDistM = distM
+                courseDtSec = dtSec
                 val dispSpeed = distM / dtSec
                 if (dispSpeed >= 0.25) {
                     effectiveGpsSpeed = max(dispSpeed, effectiveGpsSpeed ?: 0.0)
@@ -377,6 +415,13 @@ class TrackingService : Service(), SensorEventListener {
         }
 
         latestGpsSpeedMs = effectiveGpsSpeed
+        latestGpsCourseReliable = isGpsCourseReliable(
+            dopplerSpeedMs = fix.speedMs,
+            hasBearing = fix.headingDeg?.let { it.isFinite() && it >= 0 } == true,
+            displacementM = courseDistM,
+            dtSec = courseDtSec,
+            accuracyM = fix.accuracy,
+        )
 
         _state.value = _state.value.copy(gpsStatus = "live")
 
@@ -442,7 +487,7 @@ class TrackingService : Service(), SensorEventListener {
         // heading for 14 s into a tunnel erased any turn made there
         // (ml/pipeline_eval.py: median drift 53% -> 37% over 14 windows).
         val gpsFixIsFresh = gnssAge != null && gnssAge < FRESH_GPS_FIX_S
-        val hasGpsMotion = gpsFixIsFresh && currentSpeedMs > 0.6 // > 2.1 km/h
+        val hasGpsMotion = gpsFixIsFresh && currentSpeedMs > 0.6 && latestGpsCourseReliable
 
         // Android's Location speed is 0.0 when there's NO estimate, not
         // necessarily "stopped" — only trust a zero once this session has

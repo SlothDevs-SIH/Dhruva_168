@@ -228,6 +228,8 @@ APP_COMPASS_OFFSET_DEG = 2.0    # compassOffsetDeg
 APP_GPS_PULL = 0.35             # per-tick pull toward GPS heading while moving
 APP_COMPASS_PULL = 0.08         # per-tick pull toward compass while stopped (GPS live)
 APP_FRESH_FIX_S = 3.0           # heading pulls only use a GPS fix younger than this (see app_heading_pipeline)
+APP_MIN_COURSE_SPEED_MS = 1.5   # TrackingService.MIN_COURSE_SPEED_MS: displacement-derived course below this is jitter
+APP_MIN_DOPPLER_COURSE_MS = 0.8  # TrackingService.MIN_DOPPLER_COURSE_SPEED_MS: receiver Doppler speed + bearing
 
 
 def _wrap180(a: float) -> float:
@@ -254,7 +256,8 @@ def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_d
                          gps_x: np.ndarray, gps_y: np.ndarray, gps_speed_ms: np.ndarray,
                          gps_bearing_deg: np.ndarray, gps_valid: np.ndarray,
                          blackout_start_idx: int, blackout_end_idx: int,
-                         compass_pull: float = APP_COMPASS_PULL) -> np.ndarray:
+                         compass_pull: float = APP_COMPASS_PULL,
+                         gps_acc_m: np.ndarray | None = None) -> np.ndarray:
     """Line-by-line port of the heading part of TrackingService.tick() and
     handleGpsFix(): gyro integration about vertical every tick, pulled toward
     the GPS heading while moving with live GNSS, toward the compass while
@@ -270,15 +273,19 @@ def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_d
     gps_heading = None
     gps_speed = None
     has_gps_course = False
+    course_reliable = False
     for i in range(n):
         in_blackout = blackout_start_idx <= i <= blackout_end_idx
         if gps_valid[i] and not in_blackout and (prev_fix is None or (gps_x[i], gps_y[i]) != prev_fix[:2]):
             eff_speed = gps_speed_ms[i] if np.isfinite(gps_speed_ms[i]) else None
+            doppler = eff_speed
+            course_dist, course_dt = None, None
             if prev_fix is not None:
                 dt_fix = (t_ms[i] - prev_fix[2]) / 1000.0
                 if 0.2 < dt_fix < 6.0:
                     dist = float(np.hypot(gps_x[i] - prev_fix[0], gps_y[i] - prev_fix[1]))
                     disp_speed = dist / dt_fix
+                    course_dist, course_dt = dist, dt_fix
                     if disp_speed >= 0.25:
                         eff_speed = max(disp_speed, eff_speed or 0.0)
                     if dist > 0.8:
@@ -287,6 +294,13 @@ def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_d
             if np.isfinite(b) and b >= 0 and (gps_heading is None or (eff_speed or 0.0) > 0.8):
                 gps_heading = float(b)
             gps_speed = eff_speed
+            # TrackingService.isGpsCourseReliable: Doppler speed + bearing, or
+            # a displacement clearly larger than the fix accuracy.
+            acc = float(gps_acc_m[i]) if gps_acc_m is not None and np.isfinite(gps_acc_m[i]) else 5.0
+            has_bearing = bool(np.isfinite(b) and b >= 0)
+            course_reliable = (doppler is not None and doppler > APP_MIN_DOPPLER_COURSE_MS and has_bearing) or (
+                course_dist is not None and course_dt and course_dist > max(5.0, 1.5 * acc)
+                and course_dist / course_dt > APP_MIN_COURSE_SPEED_MS)
             prev_fix = (gps_x[i], gps_y[i], t_ms[i])
             last_fix_t = t_ms[i]
 
@@ -304,7 +318,7 @@ def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_d
         # pulls must only use a fresh fix: pulling toward the last (stale)
         # GPS heading for 14 s into a tunnel erased any turn made there.
         fix_fresh = last_fix_t is not None and (t_ms[i] - last_fix_t) / 1000.0 < APP_FRESH_FIX_S
-        has_motion = fix_fresh and speed > 0.6
+        has_motion = fix_fresh and speed > 0.6 and course_reliable
         if has_motion and gps_heading is not None:
             fused = (fused + APP_GPS_PULL * _wrap180(gps_heading - fused)) % 360.0
             has_gps_course = True
@@ -537,7 +551,7 @@ def main():
         if args.heading == "phone-yaw":
             return yaw_deg
         return app_heading_pipeline(t_ms, yaw_rate, yaw_deg, true_x, true_y, gps_speed_ms, gps_bearing,
-                                    gps_valid, bs, be)
+                                    gps_valid, bs, be, gps_acc_m=gps_acc_m)
 
     print(f"Heading source: {args.heading}")
 

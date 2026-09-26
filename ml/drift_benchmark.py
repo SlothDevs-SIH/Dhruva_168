@@ -113,7 +113,8 @@ def score_session(name: str, s: pd.DataFrame, v: pd.DataFrame, model_path: Path,
         c_loc, p_loc = centers[in_c] - lo, pred[in_c]
         if args.heading == "app":
             h = pe.app_heading_pipeline(t_ms[sl], yaw_rate[sl], compass[sl], tx[sl], ty[sl], speed_ms[sl],
-                                        bearing[sl], valid[sl], b0, b1, compass_pull=args.compass_pull)
+                                        bearing[sl], valid[sl], b0, b1, compass_pull=args.compass_pull,
+                                        gps_acc_m=acc[sl])
         else:
             h = compass[sl]
         ax, ay = pe.run_inertial_only(t_ms[sl], h, c_loc, p_loc, b0, b1, tx[bs], ty[bs])
