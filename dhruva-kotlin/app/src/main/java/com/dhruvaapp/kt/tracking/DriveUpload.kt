@@ -147,8 +147,11 @@ class DriveUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
         val size = file.length()
         val sessionUrl = sessions.getString(file.absolutePath, null)
             ?: (createSession(file, kind) ?: return Outcome.FATAL).also {
-                sessions.edit().putString(file.absolutePath, it).apply()
+                // commit, not apply: a phone that kills the worker right after
+                // this must not lose the session and start a second copy.
+                if (it != ALREADY_IN_DRIVE) sessions.edit().putString(file.absolutePath, it).commit()
             }
+        if (sessionUrl == ALREADY_IN_DRIVE) return Outcome.DONE
         val mime = if (kind == DriveUpload.KIND_VIDEO) "video/mp4" else "text/csv"
 
         // Ask Drive how much of the file it already has (resume after a
@@ -221,6 +224,7 @@ class DriveUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
             if (!res.isSuccessful) throw IOException("upload endpoint HTTP ${res.code}")
             val json = runCatching { JSONObject(text) }.getOrNull()
                 ?: throw IOException("upload endpoint returned non-JSON (not deployed for 'Anyone'?)")
+            if (json.optBoolean("exists")) return ALREADY_IN_DRIVE // same name + size already there
             json.optString("uploadUrl").takeIf { it.isNotBlank() }?.let { return it }
             val error = json.optString("error")
             Log.e(TAG, "upload endpoint refused: $error")
@@ -247,5 +251,8 @@ class DriveUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
 
     private companion object {
         const val CHANNEL_ID = "drive_uploads"
+
+        /** createSession's answer when the Drive folder already has this file. */
+        const val ALREADY_IN_DRIVE = "already-in-drive"
     }
 }

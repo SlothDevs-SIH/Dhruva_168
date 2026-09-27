@@ -77,6 +77,20 @@ class RoadAwareMatchTest {
     }
 
     @Test
+    fun `road correction is sideways only - never pulls the vehicle back along the road`() {
+        // Road runs north (bearing 0). Estimate 8 m east of it: pull 8 m west.
+        val (cx, cy) = com.dhruvaapp.kt.tracking.crossTrackOffsetM(-8.0, 0.0, 0.0)!!
+        assertEquals(-8.0, cx, 1e-9)
+        assertEquals(0.0, cy, 1e-9)
+        // Matched point 30 m behind (end of a road piece): no correction at all.
+        assertNull(com.dhruvaapp.kt.tracking.crossTrackOffsetM(-2.0, -30.0, 0.0))
+        // Small along-road part is dropped, sideways part kept (road east-west).
+        val (ex, ey) = com.dhruvaapp.kt.tracking.crossTrackOffsetM(3.0, 6.0, 90.0)!!
+        assertEquals(0.0, ex, 1e-9)
+        assertEquals(6.0, ey, 1e-9)
+    }
+
+    @Test
     fun `tile classes map to road classes`() {
         assertEquals(RoadClass.MOTORWAY, RoadClass.fromTileClass("motorway"))
         assertEquals(RoadClass.PATH, RoadClass.fromTileClass("path"))

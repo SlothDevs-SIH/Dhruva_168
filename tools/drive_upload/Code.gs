@@ -35,6 +35,14 @@ function doPost(e) {
   const name = String(req.name || 'upload').replace(/[^\w .\-]/g, '_').slice(0, 150);
   const mime = MIME[req.kind];
 
+  // Already uploaded (same name and size)? A phone that retried after a
+  // finished upload used to create "name (1)", "name (2)" copies.
+  const existing = DriveApp.getFolderById(folder).getFilesByName(name);
+  while (existing.hasNext()) {
+    const f = existing.next();
+    if (!f.isTrashed() && f.getSize() === size) return json_({ exists: true, fileId: f.getId() });
+  }
+
   const res = UrlFetchApp.fetch(
     'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&supportsAllDrives=true',
     {

@@ -128,6 +128,28 @@ internal fun outageSpeedMs(heldGpsSpeedMs: Double, stationaryTicks: Int): Double
 internal const val ROAD_POSITION_GAIN = 0.1
 internal const val ROAD_HEADING_GAIN = 0.05
 
+/** Beyond this along-road offset the matched point is not a perpendicular
+ * foot (the road line ended - map tiles cut roads into pieces) and gives no
+ * sideways information. */
+internal const val ROAD_MAX_ALONG_OFFSET_M = 5.0
+
+/**
+ * The sideways (cross-road) part of the offset (dx east, dy north, metres)
+ * from the estimate to its matched road point, or null when the point lies
+ * mostly along the road. Only this part may be corrected: found on testers'
+ * drives (2026-09-27) - pulling toward the full point froze the position
+ * for 35 s at 21 km/h, because at the end of a road piece the "nearest road
+ * point" is behind the vehicle and the pull held it there every tick.
+ */
+internal fun crossTrackOffsetM(dx: Double, dy: Double, roadBearingDeg: Double): Pair<Double, Double>? {
+    val b = Math.toRadians(roadBearingDeg)
+    val ux = kotlin.math.sin(b) // road direction, east component
+    val uy = kotlin.math.cos(b) // road direction, north component
+    val along = dx * ux + dy * uy
+    if (abs(along) > ROAD_MAX_ALONG_OFFSET_M) return null
+    return (dx - along * ux) to (dy - along * uy)
+}
+
 /** The direction along a two-way road closest to the current heading. */
 internal fun roadAlignedHeadingDeg(headingDeg: Double, roadBearingDeg: Double): Double {
     val forward = (roadBearingDeg % 360 + 360) % 360
@@ -1034,11 +1056,10 @@ class TrackingService : Service(), SensorEventListener {
             // position projected onto the road, so this closes cross-track
             // error and leaves along-track progress alone.
             val (rx, ry) = latLonToLocalXY(roadConstraint.point.lat, roadConstraint.point.lon, origin.lat, origin.lon)
-            fusionFilter.setPosition(
-                fusionState.x + ROAD_POSITION_GAIN * (rx - fusionState.x),
-                fusionState.y + ROAD_POSITION_GAIN * (ry - fusionState.y),
-            )
-            fusionState = fusionFilter.getState()
+            crossTrackOffsetM(rx - fusionState.x, ry - fusionState.y, roadConstraint.bearingDeg)?.let { (cx, cy) ->
+                fusionFilter.setPosition(fusionState.x + ROAD_POSITION_GAIN * cx, fusionState.y + ROAD_POSITION_GAIN * cy)
+                fusionState = fusionFilter.getState()
+            }
         }
 
         outageDistanceM = if (gpsFixIsFresh) 0.0 else outageDistanceM + fusionState.v * dt
