@@ -34,6 +34,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
 
+    // Declared before init: the collectors started there write these.
+    private var preferredMapMode = MapViewMode.DEFAULT
+    private var preferredTraffic = false
+
     init {
         // Load persisted theme/language on startup — see PrefsRepository's
         // doc comment for why this exists (the RN app has no persistence
@@ -50,15 +54,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // map mode and hide traffic the instant connectivity drops so
         // there's never a dead/blank online-only layer left on screen —
         // same behavior App.tsx's own effect implements.
+        // The user's chosen imagery/traffic is persisted separately from what
+        // is shown: offline always shows the plain vector map, and coming
+        // back online restores the choice instead of losing it.
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(prefs.mapMode, prefs.showTraffic) { m, t -> m to t }.collect { (m, t) ->
+                preferredMapMode = MapViewMode.values().firstOrNull { it.name == m } ?: MapViewMode.DEFAULT
+                preferredTraffic = t
+                applyImageryForConnectivity()
+            }
+        }
         viewModelScope.launch {
             observeIsOnline(application).collect { online ->
-                _uiState.update {
-                    if (online) {
-                        it.copy(isOnline = true)
-                    } else {
-                        it.copy(isOnline = false, mapViewMode = MapViewMode.DEFAULT, showTraffic = false)
-                    }
-                }
+                _uiState.update { it.copy(isOnline = online) }
+                applyImageryForConnectivity()
+            }
+        }
+    }
+
+
+    private fun applyImageryForConnectivity() {
+        _uiState.update {
+            if (it.isOnline) {
+                it.copy(mapViewMode = preferredMapMode, showTraffic = preferredTraffic)
+            } else {
+                it.copy(mapViewMode = MapViewMode.DEFAULT, showTraffic = false)
             }
         }
     }
@@ -70,11 +90,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMapViewMode(mode: MapViewMode) {
-        _uiState.update { it.copy(mapViewMode = mode) }
+        preferredMapMode = mode
+        applyImageryForConnectivity()
+        viewModelScope.launch { prefs.setMapMode(mode.name) }
     }
 
-    fun toggleTraffic() {
-        _uiState.update { it.copy(showTraffic = !it.showTraffic) }
+    fun toggleTraffic() = setShowTraffic(!preferredTraffic)
+
+    fun setShowTraffic(show: Boolean) {
+        preferredTraffic = show
+        applyImageryForConnectivity()
+        viewModelScope.launch { prefs.setShowTraffic(show) }
     }
 
     fun setLanguageCode(code: String) {

@@ -131,6 +131,7 @@ from ukf import UnscentedFusionFilter
 
 EARTH_RADIUS_M = 6371000.0
 REACQUISITION_THRESHOLD_M = 10.0  # "reacquired" once fused position is back within this of true GPS
+MIN_SCORED_PATH_M = 100.0         # --windows: drift% is meaningless for a car that barely moved
 
 # Same formula as useDhruvaFusion.ts's gpsAccuracyToNoiseVariance().
 GPS_NOISE_STD_MIN, GPS_NOISE_STD_MAX = 1.2, 3.0
@@ -197,6 +198,139 @@ def along_cross_track_error(fx: float, fy: float, tx: float, ty: float, tangent:
     return along, cross
 
 
+def gps_speed_column_to_ms(speed_col: np.ndarray, t_ms: np.ndarray, gps_x: np.ndarray, gps_y: np.ndarray,
+                           gps_valid: np.ndarray) -> tuple[np.ndarray, str]:
+    """IO-VNBD's S-files label this column "GPS SPEED (Kmh)", but on S-M.csv
+    it is actually m/s: it matches speed derived from the GPS positions
+    themselves with a median ratio of ~1.1 (would be ~3.6 if it were km/h).
+    Treating it as km/h made every GPS velocity observation 3.6x too slow,
+    so the UKF's bias state "learned" a ~20 km/h model bias that didn't
+    exist and subtracted it during the blackout. Decide per file from the
+    data instead of trusting the header."""
+    step = 100  # 10 s at 10 Hz — long enough to span several real GPS fixes
+    idx = np.arange(0, len(t_ms) - step, step)
+    idx = idx[gps_valid[idx] & gps_valid[idx + step]]
+    dt = (t_ms[idx + step] - t_ms[idx]) / 1000.0
+    pos_speed = np.hypot(gps_x[idx + step] - gps_x[idx], gps_y[idx + step] - gps_y[idx]) / np.where(dt > 0, dt, np.nan)
+    col = np.array([np.nanmean(speed_col[i:i + step]) for i in idx])
+    ok = np.isfinite(pos_speed) & np.isfinite(col) & (pos_speed > 0.5) & (pos_speed < 60) & (col > 0.5)
+    if ok.sum() < 10:
+        return speed_col / 3.6, "km/h (assumed: too little moving data to check)"
+    ratio = float(np.median(col[ok] / pos_speed[ok]))
+    if ratio < 2.0:  # ~1 => m/s, ~3.6 => km/h
+        return speed_col.astype(float), f"m/s (column/position-derived ratio {ratio:.2f})"
+    return speed_col / 3.6, f"km/h (column/position-derived ratio {ratio:.2f})"
+
+
+# --- The app's own heading pipeline (TrackingService.tick / handleGpsFix) ---
+APP_GNSS_LIVE_S = 14.0          # gnssIsLive: last fix younger than this
+APP_COMPASS_OFFSET_DEG = 2.0    # compassOffsetDeg
+APP_GPS_PULL = 0.35             # per-tick pull toward GPS heading while moving
+APP_COMPASS_PULL = 0.08         # per-tick pull toward compass while stopped (GPS live)
+APP_FRESH_FIX_S = 3.0           # heading pulls only use a GPS fix younger than this (see app_heading_pipeline)
+APP_MIN_COURSE_SPEED_MS = 1.5   # TrackingService.MIN_COURSE_SPEED_MS: displacement-derived course below this is jitter
+APP_MIN_DOPPLER_COURSE_MS = 0.8  # TrackingService.MIN_DOPPLER_COURSE_SPEED_MS: receiver Doppler speed + bearing
+
+
+def _wrap180(a: float) -> float:
+    return (a + 180.0) % 360.0 - 180.0
+
+
+def vertical_yaw_rate(gyro_xyz: np.ndarray, gravity_xyz: np.ndarray) -> np.ndarray:
+    """Port of OrientationFilter.kt's verticalYawRateRadS: gyro projected onto
+    the gravity direction (rad/s, counter-clockwise from above)."""
+    g = np.linalg.norm(gravity_xyz, axis=1)
+    proj = np.sum(gyro_xyz * gravity_xyz, axis=1) / np.where(g >= 1.0, g, 1.0)
+    return np.where((g >= 1.0) & np.isfinite(g), proj, gyro_xyz[:, 2])
+
+
+def dataset_gyro_xyz(s_df: pd.DataFrame) -> np.ndarray:
+    """IO-VNBD labels its gyro triplet Yaw/Pitch/Roll, not device x/y/z.
+    On S-M.csv (phone flat, gravity along device z) the axis that integrates
+    to the GPS course change with the physical rad->deg factor is gyro_2,
+    so device (x, y, z) = (gyro_1, gyro_3, gyro_2)."""
+    return s_df[["gyro_1", "gyro_3", "gyro_2"]].to_numpy(dtype=float)
+
+
+def app_heading_pipeline(t_ms: np.ndarray, yaw_rate_rad_s: np.ndarray, compass_deg: np.ndarray,
+                         gps_x: np.ndarray, gps_y: np.ndarray, gps_speed_ms: np.ndarray,
+                         gps_bearing_deg: np.ndarray, gps_valid: np.ndarray,
+                         blackout_start_idx: int, blackout_end_idx: int,
+                         compass_pull: float = APP_COMPASS_PULL,
+                         gps_acc_m: np.ndarray | None = None) -> np.ndarray:
+    """Line-by-line port of the heading part of TrackingService.tick() and
+    handleGpsFix(): gyro integration about vertical every tick, pulled toward
+    the GPS heading while moving with live GNSS, toward the compass while
+    stopped with live GNSS, pure gyro once GNSS goes stale (>14 s). GPS fixes
+    are detected as changes in the dataset's held lat/lon; none are delivered
+    inside the blackout. `compass_deg` stands in for OrientationFilter's
+    output (the dataset's own recorded phone azimuth)."""
+    n = len(t_ms)
+    out = np.empty(n)
+    fused = None
+    last_fix_t = None
+    prev_fix = None  # (x, y, t_ms)
+    gps_heading = None
+    gps_speed = None
+    has_gps_course = False
+    course_reliable = False
+    for i in range(n):
+        in_blackout = blackout_start_idx <= i <= blackout_end_idx
+        if gps_valid[i] and not in_blackout and (prev_fix is None or (gps_x[i], gps_y[i]) != prev_fix[:2]):
+            eff_speed = gps_speed_ms[i] if np.isfinite(gps_speed_ms[i]) else None
+            doppler = eff_speed
+            course_dist, course_dt = None, None
+            if prev_fix is not None:
+                dt_fix = (t_ms[i] - prev_fix[2]) / 1000.0
+                if 0.2 < dt_fix < 6.0:
+                    dist = float(np.hypot(gps_x[i] - prev_fix[0], gps_y[i] - prev_fix[1]))
+                    disp_speed = dist / dt_fix
+                    course_dist, course_dt = dist, dt_fix
+                    if disp_speed >= 0.25:
+                        eff_speed = max(disp_speed, eff_speed or 0.0)
+                    if dist > 0.8:
+                        gps_heading = float(np.degrees(np.arctan2(gps_x[i] - prev_fix[0], gps_y[i] - prev_fix[1])) % 360.0)
+            b = gps_bearing_deg[i]
+            if np.isfinite(b) and b >= 0 and (gps_heading is None or (eff_speed or 0.0) > 0.8):
+                gps_heading = float(b)
+            gps_speed = eff_speed
+            # TrackingService.isGpsCourseReliable: Doppler speed + bearing, or
+            # a displacement clearly larger than the fix accuracy.
+            acc = float(gps_acc_m[i]) if gps_acc_m is not None and np.isfinite(gps_acc_m[i]) else 5.0
+            has_bearing = bool(np.isfinite(b) and b >= 0)
+            course_reliable = (doppler is not None and doppler > APP_MIN_DOPPLER_COURSE_MS and has_bearing) or (
+                course_dist is not None and course_dt and course_dist > max(5.0, 1.5 * acc)
+                and course_dist / course_dt > APP_MIN_COURSE_SPEED_MS)
+            prev_fix = (gps_x[i], gps_y[i], t_ms[i])
+            last_fix_t = t_ms[i]
+
+        dt = min(max((t_ms[i] - t_ms[i - 1]) / 1000.0, 0.0), 0.5) if i > 0 else 0.1
+        gnss_live = last_fix_t is not None and (t_ms[i] - last_fix_t) / 1000.0 < APP_GNSS_LIVE_S
+        compass = (compass_deg[i] - APP_COMPASS_OFFSET_DEG) % 360.0 if np.isfinite(compass_deg[i]) else None
+
+        if fused is None:
+            fused = compass if compass is not None else (gps_heading or 0.0)
+        else:
+            fused = (fused - np.degrees(yaw_rate_rad_s[i]) * dt) % 360.0
+
+        speed = gps_speed or 0.0
+        # GNSS "live" keeps a 14 s hysteresis for status, but the heading
+        # pulls must only use a fresh fix: pulling toward the last (stale)
+        # GPS heading for 14 s into a tunnel erased any turn made there.
+        fix_fresh = last_fix_t is not None and (t_ms[i] - last_fix_t) / 1000.0 < APP_FRESH_FIX_S
+        has_motion = fix_fresh and speed > 0.6 and course_reliable
+        if has_motion and gps_heading is not None:
+            fused = (fused + APP_GPS_PULL * _wrap180(gps_heading - fused)) % 360.0
+            has_gps_course = True
+        elif not has_gps_course and not has_motion and compass is not None:
+            # compass only until the first GPS course (TrackingService.hasGpsCourse)
+            diff = _wrap180(compass - fused)
+            if abs(diff) > 2:
+                fused = (fused + compass_pull * diff) % 360.0
+        out[i] = fused
+    return out
+
+
 def run_inertial_only(t_ms: np.ndarray, yaw_deg: np.ndarray, centers: np.ndarray, pred_v_kmh: np.ndarray,
                        start_idx: int, end_idx: int, start_x: float, start_y: float) -> tuple[np.ndarray, np.ndarray]:
     """Ablation A: open-loop dead reckoning from (start_x, start_y),
@@ -229,7 +363,7 @@ def run_inertial_only(t_ms: np.ndarray, yaw_deg: np.ndarray, centers: np.ndarray
 
 
 def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, gps_y: np.ndarray,
-                      gps_speed_kmh: np.ndarray, gps_acc_m: np.ndarray, gps_valid: np.ndarray,
+                      gps_speed_ms: np.ndarray, gps_acc_m: np.ndarray, gps_valid: np.ndarray,
                       centers: np.ndarray, pred_v_kmh: np.ndarray,
                       blackout_start_idx: int, blackout_end_idx: int,
                       start_x: float, start_y: float) -> tuple[np.ndarray, np.ndarray]:
@@ -274,7 +408,7 @@ def run_ukf_pipeline(t_ms: np.ndarray, yaw_deg: np.ndarray, gps_x: np.ndarray, g
             # callback, which fires once per real fix, not once per UI
             # tick). Velocity, like the app's held currentSpeedMs, is still
             # fed every live tick from the last-known reading.
-            ukf.update_velocity_observation(gps_speed_kmh[i] / 3.6, GPS_VELOCITY_NOISE)
+            ukf.update_velocity_observation(gps_speed_ms[i], GPS_VELOCITY_NOISE)
             # Bias calibration: with the unbiased GPS speed above already
             # pinning v tightly, feeding the model's own (biased) reading
             # here attributes most of the residual to the bias state, not
@@ -353,6 +487,12 @@ def main():
     ap.add_argument("--blackout-start-sec", type=float, default=None)
     ap.add_argument("--blackout-duration-sec", type=float, default=60.0)
     ap.add_argument("--max-seconds", type=float, default=None)
+    ap.add_argument("--heading", choices=["app", "phone-yaw"], default="app",
+                    help="app = simulate TrackingService's own heading pipeline (gyro about vertical + GPS/compass "
+                         "pulls); phone-yaw = the dataset's recorded orientation column (old behaviour)")
+    ap.add_argument("--windows", type=str, default=None,
+                    help="comma-separated start fractions (e.g. 0.2,0.3,...,0.8): score several blackout windows "
+                         "and report the median instead of a single window")
     args = ap.parse_args()
 
     s_path = Path(args.s_csv_path)
@@ -392,15 +532,65 @@ def main():
     yaw_deg = s_df["orient_1"].to_numpy()
     gps_lat = s_df["gps_lat_deg"].to_numpy()
     gps_lon = s_df["gps_lon_deg"].to_numpy()
-    gps_speed_kmh = s_df["gps_speed_kmh"].to_numpy()
+    gps_speed_col = s_df["gps_speed_kmh"].to_numpy()
     gps_acc_m = s_df["gps_accuracy_m"].to_numpy()
     gps_valid = np.isfinite(gps_lat) & np.isfinite(gps_lon) & (gps_lat != 0) & (gps_lon != 0)
 
     origin_idx = int(np.argmax(gps_valid))
     lat0, lon0 = gps_lat[origin_idx], gps_lon[origin_idx]
     true_x, true_y = latlon_to_local_xy(gps_lat, gps_lon, lat0, lon0)
+    gps_speed_ms, speed_units = gps_speed_column_to_ms(gps_speed_col, t_ms, true_x, true_y, gps_valid)
+    print(f"GPS speed column units detected: {speed_units}")
 
     total_seconds = (t_ms[-1] - t_ms[0]) / 1000.0
+
+    yaw_rate = vertical_yaw_rate(dataset_gyro_xyz(s_df), s_df[["gravity_x", "gravity_y", "gravity_z"]].to_numpy(dtype=float))
+    gps_bearing = s_df["gps_orientation_deg"].to_numpy(dtype=float)
+
+    def heading_for(bs: int, be: int) -> np.ndarray:
+        if args.heading == "phone-yaw":
+            return yaw_deg
+        return app_heading_pipeline(t_ms, yaw_rate, yaw_deg, true_x, true_y, gps_speed_ms, gps_bearing,
+                                    gps_valid, bs, be, gps_acc_m=gps_acc_m)
+
+    print(f"Heading source: {args.heading}")
+
+    if args.windows:
+        fracs = [float(f) for f in args.windows.split(",")]
+        print("Loading TFLite model and running windowed inference (stride=1)...")
+        centers, pred_v_kmh = infer_velocity_windows(load_tflite_interpreter(model_path), s_df, stride=1)
+        rows = []
+        for frac in fracs:
+            bs = int(np.searchsorted(t_ms, t_ms[0] + frac * total_seconds * 1000.0))
+            be = int(np.searchsorted(t_ms, t_ms[bs] + args.blackout_duration_sec * 1000.0))
+            if be >= n - 1:
+                continue
+            h = heading_for(bs, be)
+            ax_, ay_ = run_inertial_only(t_ms, h, centers, pred_v_kmh, bs, n - 1, true_x[bs], true_y[bs])
+            bxf, byf = run_ukf_pipeline(t_ms, h, true_x, true_y, gps_speed_ms, gps_acc_m, gps_valid,
+                                        centers, pred_v_kmh, bs, be, true_x[bs], true_y[bs])
+            w = slice(bs, n)
+            ra = summarize_window("A", ax_, ay_, true_x[w], true_y[w], t_ms[w], be - bs)
+            rb = summarize_window("B", bxf[w], byf[w], true_x[w], true_y[w], t_ms[w], be - bs)
+            rows.append({"start_frac": frac, "start_s": (t_ms[bs] - t_ms[0]) / 1000.0,
+                         "path_m": rb["true_path_len_m"], "A_drift_pct": ra["drift_pct"], "B_drift_pct": rb["drift_pct"],
+                         "B_along_m": rb["along_track_error_m"], "B_cross_m": rb["cross_track_error_m"]})
+            r = rows[-1]
+            print(f"  window @{frac:.2f} ({r['start_s']:.0f}s): path {r['path_m']:6.0f} m  "
+                  f"A {r['A_drift_pct']:6.1f}%  B {r['B_drift_pct']:6.1f}%  (B along {r['B_along_m']:+6.0f} m, cross {r['B_cross_m']:+6.0f} m)",
+                  flush=True)
+        df = pd.DataFrame(rows)
+        moving = df[df["path_m"] > MIN_SCORED_PATH_M]
+        print(f"\nWindows with > {MIN_SCORED_PATH_M:.0f} m driven: {len(moving)} of {len(df)}")
+        if len(moving):
+            for col, label in [("A_drift_pct", "A: inertial-only"), ("B_drift_pct", "B: model + UKF")]:
+                print(f"  {label:<18} median {moving[col].median():6.1f}%   best {moving[col].min():6.1f}%   "
+                      f"worst {moving[col].max():6.1f}%   under 10%: {(moving[col] < 10).sum()}/{len(moving)}")
+        out_csv = s_path.with_name(s_path.stem + f".pipeline_eval_windows_{args.heading}.csv")
+        df.to_csv(out_csv, index=False)
+        print(f"Saved per-window results: {out_csv}")
+        return
+
     if args.blackout_start_sec is not None:
         blackout_start_sec = args.blackout_start_sec
     else:
@@ -421,12 +611,14 @@ def main():
     interpreter = load_tflite_interpreter(model_path)
     centers, pred_v_kmh = infer_velocity_windows(interpreter, s_df, stride=1)
 
+    heading = heading_for(blackout_start_idx, blackout_end_idx)
+
     # --- Ablation A: inertial-only, open-loop from blackout start ---
-    ax, ay = run_inertial_only(t_ms, yaw_deg, centers, pred_v_kmh,
+    ax, ay = run_inertial_only(t_ms, heading, centers, pred_v_kmh,
                                 blackout_start_idx, n - 1, true_x[blackout_start_idx], true_y[blackout_start_idx])
 
     # --- Ablation B: model + UKF, GPS-aided outside the blackout ---
-    bx_full, by_full = run_ukf_pipeline(t_ms, yaw_deg, true_x, true_y, gps_speed_kmh, gps_acc_m, gps_valid,
+    bx_full, by_full = run_ukf_pipeline(t_ms, heading, true_x, true_y, gps_speed_ms, gps_acc_m, gps_valid,
                                          centers, pred_v_kmh, blackout_start_idx, blackout_end_idx,
                                          true_x[blackout_start_idx], true_y[blackout_start_idx])
     bx, by = bx_full[blackout_start_idx:], by_full[blackout_start_idx:]

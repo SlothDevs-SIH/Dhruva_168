@@ -81,6 +81,61 @@ fun computeAndroidCompassAzimuth(accel: Vector3, mag: Vector3): Double {
     return azimuthDeg
 }
 
+/**
+ * Rotation rate about the vertical axis (rad/s, counter-clockwise seen from
+ * above), independent of how the phone is mounted: the gyro vector
+ * projected onto the gravity direction. Android's TYPE_GRAVITY points "up"
+ * out of a phone lying screen-up, so when flat this is exactly gyro.z; in an
+ * upright car mount it is mostly gyro.y. Compass heading (clockwise) changes
+ * at minus this rate. Falls back to gyro.z with no usable gravity reading.
+ *
+ * Verified on IO-VNBD S-M.csv: integrating this over GPS-course turns
+ * matches the course change with the physical rad->deg factor.
+ */
+fun verticalYawRateRadS(gyro: Vector3, gravity: Vector3?): Double {
+    if (gravity == null) return gyro.z
+    val g = magnitude3(gravity)
+    if (g < 1.0 || !g.isFinite()) return gyro.z
+    return (gyro.x * gravity.x + gyro.y * gravity.y + gyro.z * gravity.z) / g
+}
+
+/**
+ * Compass heading (deg, clockwise from north) from Android's
+ * TYPE_ROTATION_VECTOR rotation matrix `r` (row-major 3x3 from
+ * SensorManager.getRotationMatrixFromVector; rows = world East, North, Up).
+ * That sensor is the OS's own gyro+accel+mag fusion — steadier in the hand
+ * than a raw accel+mag azimuth, which picks up hand-shake as tilt error.
+ *
+ * Uses whichever phone direction is closer to horizontal: the top edge (+Y)
+ * when the phone is held flat, the back-camera direction (-Z) when it is
+ * held upright. Both lie in the same vertical plane as the phone tilts, so
+ * the switch is continuous; it avoids the +Y projection degenerating into
+ * noise near vertical.
+ *
+ * "Top edge" means the top of the *screen as displayed*: displayRotation is
+ * Display.getRotation() (0..3 = Surface.ROTATION_0..270). Found 2026-09-27:
+ * with auto-rotate on, a landscape screen kept using the phone's portrait top
+ * edge, so the arrow was 90 deg off. The back camera direction does not
+ * depend on screen rotation.
+ */
+fun azimuthFromRotationMatrix(r: FloatArray, displayRotation: Int = 0): Double {
+    // Screen-up in device axes: ROTATION_90 (turned counter-clockwise) puts
+    // the device's +X edge on top, ROTATION_270 its -X edge, 180 its -Y.
+    val (upX, upY) = when (displayRotation and 3) {
+        1 -> 1.0 to 0.0
+        2 -> 0.0 to -1.0
+        3 -> -1.0 to 0.0
+        else -> 0.0 to 1.0
+    }
+    val upEast = r[0] * upX + r[1] * upY
+    val upNorth = r[3] * upX + r[4] * upY
+    val backEast = -r[2].toDouble()
+    val backNorth = -r[5].toDouble()
+    val useTopEdge = upEast * upEast + upNorth * upNorth >= backEast * backEast + backNorth * backNorth
+    val az = if (useTopEdge) atan2(upEast, upNorth) else atan2(backEast, backNorth)
+    return (az * RAD2DEG + 360.0) % 360.0
+}
+
 class OrientationFilter(private val sampleRateHz: Double = 10.0) {
     private var lastGood = EulerAngles(headingDeg = 0.0, pitchDeg = 0.0, rollDeg = 0.0)
     private var smoothedHeadingDeg: Double? = null

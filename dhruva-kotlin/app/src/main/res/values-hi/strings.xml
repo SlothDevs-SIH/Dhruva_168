@@ -23,4 +23,29 @@
     <string name="search_hint">गंतव्य खोजें…</string>
     <string name="exit_navigation">नेविगेशन समाप्त करें</string>
     <string name="route_summary_format">%1$.1f किमी · %2$d मिनट</string>
+    <string name="no_gps_signal_title">कोई जीपीएस सिग्नल नहीं</string>
+    <string name="tap_map_to_set_location">अपना प्रारंभिक स्थान सेट करने के लिए मानचित्र पर टैप करें</string>
+    <string name="speed_unit">किमी/घं</string>
+    <string name="stopped">रुक गया</string>
+    <string name="driving">चल रहा है</string>
+    <string name="calibrated">कैलिब्रेटेड</string>
+    <string name="aligning">संरेखित हो रहा है…</string>
+    <string name="gnss_lost_inertial">जीएनएसएस सिग्नल बंद · केवल जड़त्वीय</string>
+    <string name="gnss_live">जीएनएसएस</string>
+    <string name="recenter">पुनः केंद्रित करें</string>
+    <string name="info">जानकारी</string>
+    <string name="hide">छिपाएं</string>
+    <string name="online">ऑनलाइन</string>
+    <string name="offline_mode">ऑफ़लाइन मोड</string>
+    <string-array name="cardinal_directions">
+        <item>उत्तर</item>
+        <item>उ-पू</item>
+        <item>पूर्व</item>
+        <item>द-पू</item>
+        <item>दक्षिण</item>
+        <item>द-प</item>
+        <item>पश्चिम</item>
+        <item>उ-प</item>
+    </string-array>
+    <string name="diagnostics_title">निदान — लाइव स्पीड मॉडल + फ़्यूज़न</string>
 </resources>

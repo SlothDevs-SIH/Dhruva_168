@@ -41,7 +41,7 @@ import kotlin.math.sqrt
 private const val TAG = "Routing"
 private const val EARTH_RADIUS_M = 6371000.0
 
-private fun toLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
+internal fun toLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Double): Pair<Double, Double> {
     val lat0 = originLat * PI / 180
     val lon0 = originLon * PI / 180
     val latR = lat * PI / 180
@@ -51,14 +51,14 @@ private fun toLocalXY(lat: Double, lon: Double, originLat: Double, originLon: Do
     return x to y
 }
 
-private fun toLatLon(x: Double, y: Double, originLat: Double, originLon: Double): LatLon {
+internal fun toLatLon(x: Double, y: Double, originLat: Double, originLon: Double): LatLon {
     val lat0 = originLat * PI / 180
     val lat = originLat + (y / EARTH_RADIUS_M) * (180 / PI)
     val lon = originLon + (x / (EARTH_RADIUS_M * cos(lat0))) * (180 / PI)
     return LatLon(lat, lon)
 }
 
-private fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+internal fun haversineM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
     val dLat = (lat2 - lat1) * PI / 180
     val dLon = (lon2 - lon1) * PI / 180
     val a = sin(dLat / 2).let { it * it } +
@@ -84,6 +84,7 @@ data class Destination(
     val address: String,
     val lat: Double,
     val lon: Double,
+    /** POI type from the search provider (drives the result icon). */
     val category: String? = null,
 )
 
@@ -107,13 +108,27 @@ data class RouteData(
     val isFallback: Boolean = false,
 )
 
+/**
+ * One turn-by-turn maneuver from OSRM's `steps=true` response — backs
+ * VoiceGuidance's tunnel/underpass-proof announcements (the DHRUVA_MASTER
+ * "uninterrupted voice guidance" USP from finalppt.pptx). `location` is
+ * the maneuver's point on the route; VoiceGuidance triggers off the
+ * fused/dead-reckoned position, not raw GPS, which is the actual
+ * differentiator — a normal nav app's voice guidance stalls or jumps in a
+ * GNSS blackout because its position does, DHRUVA's doesn't.
+ */
 data class RouteStep(
-    val type: String,
-    val modifier: String?,
+    val type: String, // OSRM maneuver.type: "depart"/"turn"/"continue"/"arrive"/"merge"/"roundabout"/"fork"/"end of road"/"new name"/etc.
+    val modifier: String?, // "left"/"right"/"slight left"/"sharp right"/"straight"/"uturn"/null
     val streetName: String,
     val location: LatLon,
 )
 
+/**
+ * TomTom `guidance.instructions[].maneuver` codes -> the OSRM-style
+ * (type, modifier) pair VoiceGuidance.instructionForStep speaks. Without
+ * this every TomTom maneuver fell through to "Continue towards ...".
+ */
 internal fun tomTomManeuverToStepType(maneuver: String): Pair<String, String?> = when (maneuver) {
     "DEPART" -> "depart" to null
     "ARRIVE", "ARRIVE_LEFT", "ARRIVE_RIGHT", "WAYPOINT_REACHED" -> "arrive" to null
@@ -125,8 +140,10 @@ internal fun tomTomManeuverToStepType(maneuver: String): Pair<String, String?> =
     "SHARP_RIGHT" -> "turn" to "sharp right"
     "KEEP_LEFT" -> "fork" to "slight left"
     "KEEP_RIGHT" -> "fork" to "slight right"
-    "ROUNDABOUT", "ENTER_ROUNDABOUT" -> "roundabout" to null
-    else -> "continue" to null
+    "MAKE_UTURN", "TRY_MAKE_UTURN" -> "turn" to "uturn"
+    "ROUNDABOUT_CROSS", "ROUNDABOUT_LEFT", "ROUNDABOUT_RIGHT", "ROUNDABOUT_BACK" -> "roundabout" to null
+    "ENTER_MOTORWAY", "ENTER_FREEWAY", "ENTER_HIGHWAY", "ENTRANCE_RAMP" -> "merge" to null
+    else -> "continue" to null // STRAIGHT, FOLLOW, SWITCH_PARALLEL_ROAD, SWITCH_MAIN_ROAD, TAKE_FERRY, ...
 }
 
 data class SnapResult(val lat: Double, val lon: Double, val segmentIndex: Int)
@@ -150,7 +167,13 @@ private suspend fun Call.await(): okhttp3.Response = suspendCancellableCoroutine
     cont.invokeOnCancellation { cancel() }
 }
 
-private const val OVERPASS_URL = "https://overpass.kumi.systems/api/interpreter"
+// Tried in order. 2026-09-27: the kumi mirror stopped answering at all
+// (20s+ with no response) while the main instance answered in ~1s, which
+// left "Nearby" permanently empty.
+private val OVERPASS_URLS = listOf(
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
 
 /**
  * One single-category Overpass query with its own timeout, returning an
@@ -159,11 +182,21 @@ private const val OVERPASS_URL = "https://overpass.kumi.systems/api/interpreter"
  * down with it.
  */
 private suspend fun fetchOverpassCategory(query: String, timeoutMs: Long): List<JSONObject> {
+    val perServerTimeoutMs = timeoutMs / OVERPASS_URLS.size
+    for (url in OVERPASS_URLS) {
+        val elements = fetchOverpassFrom(url, query, perServerTimeoutMs)
+        if (elements != null) return elements
+    }
+    return emptyList()
+}
+
+/** Null on failure (so the caller tries the next server), a list otherwise. */
+private suspend fun fetchOverpassFrom(url: String, query: String, timeoutMs: Long): List<JSONObject>? {
     return try {
         withContext(Dispatchers.IO) {
             val body = "data=${URLEncoder.encode(query, "UTF-8")}".toRequestBody()
             val request = Request.Builder()
-                .url(OVERPASS_URL)
+                .url(url)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 // Real root cause (2026-09-08, ported from the RN app's
                 // fix): every request here came back HTTP 429 "Please
@@ -175,15 +208,15 @@ private suspend fun fetchOverpassCategory(query: String, timeoutMs: Long): List<
             val call = httpClient.newCall(request)
             val response = withTimeoutMs(timeoutMs) { call.await() }
             response.use { r ->
-                if (!r.isSuccessful) return@withContext emptyList()
-                val json = JSONObject(r.body?.string() ?: return@withContext emptyList())
-                val elements = json.optJSONArray("elements") ?: return@withContext emptyList()
+                if (!r.isSuccessful) return@withContext null
+                val json = JSONObject(r.body?.string() ?: return@withContext null)
+                val elements = json.optJSONArray("elements") ?: return@withContext null
                 (0 until elements.length()).map { elements.getJSONObject(it) }
             }
         }
     } catch (e: Exception) {
-        Log.i(TAG, "Overpass category query failed: ${e.message}")
-        emptyList()
+        Log.i(TAG, "Overpass query failed on $url: ${e.message}")
+        null
     }
 }
 
@@ -295,6 +328,27 @@ suspend fun fetchNearbyPlaces(lat: Double, lon: Double): List<Destination> {
     }
 }
 
+/**
+ * ETA from a TomTom route summary. Car: TomTom's live-traffic time.
+ * Two-wheeler: TomTom returns the same time as car for Indian roads, so this
+ * applies an ASSUMED adjustment (0.9x free-flow time + 35% of the traffic
+ * delay, i.e. lane-filtering past most congestion) — a heuristic, not a
+ * measured figure. Walk: 4.5 km/h over the route length.
+ */
+internal fun etaSecondsForMode(summary: JSONObject, mode: TravelMode): Double {
+    val travelTimeSec = summary.getDouble("travelTimeInSeconds")
+    val trafficDelaySec = summary.optDouble("trafficDelayInSeconds", 0.0)
+    val noTrafficSec = summary.optDouble("noTrafficTravelTimeInSeconds", travelTimeSec - trafficDelaySec)
+    return when (mode) {
+        TravelMode.CAR -> travelTimeSec
+        TravelMode.TWO_WHEELER -> {
+            val baseSec = if (noTrafficSec > 0) noTrafficSec * 0.90 else travelTimeSec * 0.75
+            baseSec + trafficDelaySec * 0.35
+        }
+        TravelMode.WALK -> summary.getDouble("lengthInMeters") / 1.25
+    }
+}
+
 /** Category chips under the search bar, as TomTom POI category IDs
  * (verified 2026-09-27 to return real Pune results; the text query "atm"
  * returns nothing, the ID does). */
@@ -304,7 +358,6 @@ enum class PlaceCategory(val tomTomCategorySet: String) {
     HOSPITAL("7321"),
     ATM("7397"),
 }
-
 /**
  * TomTom Nearby Search: POIs around the user, nearest first, optionally
  * limited to one category. Null on any failure so callers can fall back.
@@ -625,8 +678,13 @@ suspend fun fetchRoute(
     mode: TravelMode = TravelMode.CAR,
 ): RouteData {
     try {
+        // instructionsType=text is required -- without it TomTom omits the
+        // "guidance" object entirely, so `steps` below silently ends up
+        // empty (verified against a live response) and turn-by-turn/voice
+        // guidance has nothing to announce.
         val tomtomUrl = "https://api.tomtom.com/routing/1/calculateRoute/$startLat,$startLon:${dest.lat},${dest.lon}/json" +
-            "?instructionsType=text&traffic=true&routeType=fastest&computeTravelTimeFor=all&travelMode=${mode.tomTomValue}&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
+            "?instructionsType=text&traffic=true&routeType=fastest&computeTravelTimeFor=all" +
+            "&travelMode=${mode.tomTomValue}&key=" + com.dhruvaapp.kt.config.TOMTOM_API_KEY
         val request = Request.Builder().url(tomtomUrl).build()
         val response = withContext(Dispatchers.IO) { httpClient.newCall(request).await() }
         response.use { r ->
@@ -647,6 +705,7 @@ suspend fun fetchRoute(
                         }
                         
                         val steps = mutableListOf<RouteStep>()
+                        // TomTom returns instructions under 'guidance.instructions'
                         val guidance = route.optJSONObject("guidance")
                         val instructions = guidance?.optJSONArray("instructions")
                         if (instructions != null) {
@@ -665,28 +724,11 @@ suspend fun fetchRoute(
                             }
                         }
                         
-                        val travelTimeSec = summary.getDouble("travelTimeInSeconds")
-                        val trafficDelaySec = summary.optDouble("trafficDelayInSeconds", 0.0)
-                        val noTrafficSec = summary.optDouble("noTrafficTravelTimeInSeconds", travelTimeSec - trafficDelaySec)
-
-                        val adjustedDurationSec = when (mode) {
-                            TravelMode.CAR -> travelTimeSec
-                            TravelMode.TWO_WHEELER -> {
-                                val baseSec = if (noTrafficSec > 0) noTrafficSec * 0.90 else travelTimeSec * 0.75
-                                val delaySec = trafficDelaySec * 0.35
-                                baseSec + delaySec
-                            }
-                            TravelMode.WALK -> {
-                                val lengthM = summary.getDouble("lengthInMeters")
-                                lengthM / 1.25
-                            }
-                        }
-
                         return RouteData(
                             destination = dest,
                             mode = mode,
                             distanceKm = round(summary.getDouble("lengthInMeters") / 100) / 10,
-                            durationMin = max(1, round(adjustedDurationSec / 60).toInt()),
+                            durationMin = max(1, round(etaSecondsForMode(summary, mode) / 60).toInt()),
                             coordinates = coordinates,
                             steps = steps,
                         )
@@ -713,7 +755,7 @@ suspend fun fetchRoute(
     val a = sin(dLat / 2) * sin(dLat / 2) +
         cos(startLat * (PI / 180)) * cos(dest.lat * (PI / 180)) * sin(dLon / 2) * sin(dLon / 2)
     val straightDistKm = 6371 * 2 * atan2(sqrt(a), sqrt(1 - a))
-    // Urban road circuity factor (1.41) so fallback matches realistic road network distances
+    // Urban road circuity factor: road distance is typically ~1.4x straight-line.
     val distKm = round(straightDistKm * 1.41 * 10) / 10
 
     return RouteData(

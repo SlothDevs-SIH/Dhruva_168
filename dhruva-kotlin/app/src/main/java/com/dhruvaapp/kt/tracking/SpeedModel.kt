@@ -40,7 +40,11 @@ import java.nio.channels.FileChannel
  * into those column positions, same as speedModel.ts already assumed.
  */
 
-const val SPEED_MODEL_WINDOW_SIZE = 20 // matches --window-size in ml/train_speed_model.py (2s@10Hz)
+// 10 s @ 10 Hz. Must match the deployed assets/speed_model.tflite input
+// shape (ml/train_speed_model.py --window-size). Chosen 2026-09-27 over 2 s
+// by ml/drift_benchmark.py on the held-out test split: median drift 24.6%
+// (2 s, 3 training runs) vs 23.8% (10 s, 3 runs).
+const val SPEED_MODEL_WINDOW_SIZE = 100
 private const val N_CHANNELS = 9
 private const val MODEL_ASSET_NAME = "speed_model.tflite"
 private const val TAG = "SpeedModel"

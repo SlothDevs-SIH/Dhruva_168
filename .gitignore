@@ -9,10 +9,24 @@ ml/__pycache__/
 ml/.coverage
 ml/.pytest_cache/
 
-# Node / React Native (app/) — app/ has its own .gitignore with the full
-# RN-specific list (node_modules, Android/iOS build dirs, etc.); this just
-# covers anything at the root level.
+# Node / React Native (app/) — legacy folder now obsolete. Leading slash
+# anchors it to the repo root; a bare "app/" also matched dhruva-kotlin/app/
+# and silently ignored every new file added to the Kotlin app.
+/app/
 node_modules/
 
-# Editor-local settings — not shared project config
+# Editor & local build settings — not shared project config
 .vscode/
+local.properties
+**/local.properties
+gradle-daemon-jvm.properties
+**/gradle-daemon-jvm.properties
+
+# drift_benchmark.py prediction cache + local experiment logs
+ml/.pred_cache/
+ml/cand_*
+
+# Screen recordings shared for review
+*.mp4
+*.MP4
+*.mov

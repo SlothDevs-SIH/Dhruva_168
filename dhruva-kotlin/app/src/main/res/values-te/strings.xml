@@ -13,4 +13,29 @@
     <string name="map_view">మ్యాప్</string>
     <string name="search_hint">గమ్యాన్ని శోధించండి…</string>
     <string name="exit_navigation">నిష్క్రమించండి</string>
+    <string name="no_gps_signal_title">జిపిఎస్ సిగ్నల్ లేదు</string>
+    <string name="tap_map_to_set_location">మీ ప్రారంభ స్థానాన్ని సెట్ చేయడానికి మ్యాప్‌ను నొక్కండి</string>
+    <string name="speed_unit">కిమీ/గం</string>
+    <string name="stopped">ఆగింది</string>
+    <string name="driving">నడుస్తోంది</string>
+    <string name="calibrated">క్యాలిబ్రేట్ చేయబడింది</string>
+    <string name="aligning">సరిచేస్తోంది…</string>
+    <string name="gnss_lost_inertial">GNSS కోల్పోయింది · ఇనర్షియల్ మాత్రమే</string>
+    <string name="gnss_live">GNSS లైవ్</string>
+    <string name="recenter">మళ్లీ కేంద్రీకరించు</string>
+    <string name="info">సమాచారం</string>
+    <string name="hide">దాచు</string>
+    <string name="online">ఆన్‌లైన్</string>
+    <string name="offline_mode">ఆఫ్‌లైన్ మోడ్</string>
+    <string-array name="cardinal_directions">
+        <item>ఉత్తరం</item>
+        <item>ఉ-తూ</item>
+        <item>తూర్పు</item>
+        <item>ద-తూ</item>
+        <item>దక్షిణం</item>
+        <item>ద-ప</item>
+        <item>పడమర</item>
+        <item>ఉ-ప</item>
+    </string-array>
+    <string name="diagnostics_title">డయాగ్నోస్టిక్స్ — స్పీడ్ మోడల్ + ఫ్యూజన్</string>
 </resources>

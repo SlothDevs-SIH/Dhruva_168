@@ -12,6 +12,8 @@ private val Context.dataStore by preferencesDataStore(name = "dhruva_prefs")
 
 private val KEY_DARK_MODE = booleanPreferencesKey("dark_mode")
 private val KEY_LANGUAGE = stringPreferencesKey("language")
+private val KEY_MAP_MODE = stringPreferencesKey("map_mode")
+private val KEY_TRAFFIC = booleanPreferencesKey("show_traffic")
 
 /**
  * DataStore-backed persistence for theme/language selection. The RN app
@@ -30,5 +32,17 @@ class PrefsRepository(private val context: Context) {
 
     suspend fun setLanguageCode(code: String) {
         context.dataStore.edit { it[KEY_LANGUAGE] = code }
+    }
+
+    /** Map / Satellite / Terrain as the enum name; "DEFAULT" when unset. */
+    val mapMode: Flow<String> = context.dataStore.data.map { it[KEY_MAP_MODE] ?: "DEFAULT" }
+    val showTraffic: Flow<Boolean> = context.dataStore.data.map { it[KEY_TRAFFIC] ?: false }
+
+    suspend fun setMapMode(name: String) {
+        context.dataStore.edit { it[KEY_MAP_MODE] = name }
+    }
+
+    suspend fun setShowTraffic(value: Boolean) {
+        context.dataStore.edit { it[KEY_TRAFFIC] = value }
     }
 }

@@ -60,7 +60,6 @@ class RoutingTest {
         assertEquals(90.0, result.headingDeg, 1.0) // still heading east
     }
 
-
     // --- snapToRoute ---------------------------------------------------
 
     @Test

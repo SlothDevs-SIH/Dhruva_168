@@ -11,20 +11,20 @@ import com.dhruvaapp.kt.navigation.Destination
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.haversineM
 
-/** Google-Maps-style search rows: category-aware leading icon (monument,
- * transit, airport, hospital, food, pin for general, clock for recents),
- * bold title name, descriptive address/category subtitle, and live distance
- * from user position. */
+/** Google-Maps-style search rows: round leading icon (pin for results,
+ * clock for recents), name, address, and distance from the user. Colors
+ * come from values/values-night, which follow the app's own theme toggle
+ * via AppCompatDelegate.setDefaultNightMode. */
 class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
     RecyclerView.Adapter<SearchResultsAdapter.ViewHolder>() {
 
     private var items: List<Destination> = emptyList()
-    @DrawableRes private var defaultIconRes: Int = R.drawable.ic_place
+    @DrawableRes private var iconRes: Int = R.drawable.ic_place
     private var origin: LatLon? = null
 
     fun submitList(newItems: List<Destination>, @DrawableRes icon: Int = R.drawable.ic_place, from: LatLon? = null) {
         items = newItems
-        defaultIconRes = icon
+        iconRes = icon
         origin = from
         notifyDataSetChanged()
     }
@@ -38,8 +38,7 @@ class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
         val item = items[position]
-        val icon = resolveIcon(item, defaultIconRes)
-        holder.binding.resultIcon.setImageResource(icon)
+        holder.binding.resultIcon.setImageResource(resolveIcon(item, iconRes))
         holder.binding.resultName.text = item.name
         holder.binding.resultAddress.text = item.address
         val from = origin
@@ -53,6 +52,7 @@ class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
         holder.binding.root.setOnClickListener { onSelect(item) }
     }
 
+    /** Category-aware leading icon; recents always keep the clock. */
     private fun resolveIcon(item: Destination, fallbackIcon: Int): Int {
         if (fallbackIcon == R.drawable.ic_history) return R.drawable.ic_history
         val cat = (item.category ?: "").lowercase()
@@ -84,11 +84,9 @@ class SearchResultsAdapter(private val onSelect: (Destination) -> Unit) :
     override fun getItemCount(): Int = items.size
 }
 
-/** Urban road circuity factor: real-world road networks in cities are ~1.35x-1.42x
- * longer than Euclidean "as-the-crow-flies" haversine distance.
- * Multiplying straight-line distance by 1.41 provides an accurate road driving distance
- * estimate (e.g. 1.6 km straight line -> 2.3 km driving distance) so search results
- * match the actual route distance when navigation begins. */
+/** Road distance in cities is typically ~1.35-1.42x the straight-line
+ * distance; search rows show this estimate so it lines up with the route
+ * distance shown once a destination is picked. */
 internal const val URBAN_ROAD_CIRCUITY_FACTOR = 1.41
 
 internal fun formatDistance(metres: Double): String =

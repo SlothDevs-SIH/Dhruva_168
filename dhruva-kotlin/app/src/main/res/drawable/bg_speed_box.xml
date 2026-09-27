@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Port of App.tsx's speedBox: backgroundColor COLORS.inkSoft (textSecondary),
+     RADIUS.md corner. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/text_secondary" />
+    <corners android:radius="12dp" />
+</shape>

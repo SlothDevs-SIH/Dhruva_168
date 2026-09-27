@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Port of App.tsx's diagToggleBtn: backgroundColor COLORS.surfaceMuted,
+     RADIUS.sm corner. Swapped for bg_diag_toggle_active at runtime when
+     showDiagnostics is true (App.tsx's diagToggleBtnActive). -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <corners android:radius="12dp" />
-    <solid android:color="#1E293B" />
+    <solid android:color="@color/background_secondary" />
+    <corners android:radius="8dp" />
 </shape>

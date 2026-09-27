@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- App.tsx's offlineStatusPillWarn: rgba(251,191,36,0.08) fill,
+     rgba(251,191,36,0.4) border. -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <corners android:radius="12dp" />
-    <solid android:color="#33F59E0B" />
-    <stroke android:width="1dp" android:color="#F59E0B" />
+    <solid android:color="#14FBBF24" />
+    <stroke android:color="#66FBBF24" android:width="1dp" />
+    <corners android:radius="999dp" />
 </shape>
