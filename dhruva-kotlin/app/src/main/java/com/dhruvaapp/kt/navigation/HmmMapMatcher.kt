@@ -1,5 +1,6 @@
 package com.dhruvaapp.kt.navigation
 
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
@@ -56,12 +57,101 @@ import kotlin.math.min
  *   displayable position every tick).
  */
 
-data class MapMatchCandidate(val point: LatLon, val roadLineIndex: Int, val perpDistanceM: Double)
+/** OpenMapTiles `transportation` class, best (0) to worst. */
+enum class RoadClass(val rank: Int) {
+    MOTORWAY(0), TRUNK(0), PRIMARY(1), SECONDARY(2), TERTIARY(2), MINOR(3), UNKNOWN(3), SERVICE(4), TRACK(5), PATH(5);
+
+    companion object {
+        /** transportation-layer lines a vehicle can't be on. */
+        fun isNotARoad(cls: String?): Boolean =
+            cls in setOf("rail", "transit", "ferry", "aerialway", "cable_car", "gondola", "chair_lift", "drag_lift")
+
+        fun fromTileClass(cls: String?): RoadClass = when (cls?.removeSuffix("_construction")) {
+            "motorway" -> MOTORWAY
+            "trunk" -> TRUNK
+            "primary" -> PRIMARY
+            "secondary" -> SECONDARY
+            "tertiary" -> TERTIARY
+            "minor", "street" -> MINOR
+            "service" -> SERVICE
+            "track" -> TRACK
+            "path", "pedestrian", "footway", "cycleway", "steps", "bridleway" -> PATH
+            else -> UNKNOWN
+        }
+    }
+}
+
+data class RoadLine(val points: List<Pair<Double, Double>>, val roadClass: RoadClass = RoadClass.UNKNOWN)
+
+data class MapMatchCandidate(
+    val point: LatLon,
+    val roadLineIndex: Int,
+    val perpDistanceM: Double,
+    val bearingDeg: Double = 0.0,
+    val roadClass: RoadClass = RoadClass.UNKNOWN,
+)
+
+/** How the vehicle is moving, for scoring roads. Null heading = unknown.
+ * positionSigmaM: how uncertain the observed position is (GPS ~15 m;
+ * grows during dead reckoning) — a far major road must stay a candidate. */
+data class MatchContext(
+    val speedMs: Double = 0.0,
+    val headingDeg: Double? = null,
+    val searchRadiusM: Double = 50.0,
+    val positionSigmaM: Double = 15.0,
+)
+
+/** Speed above which a road's class starts to matter (walking/parking below). */
+private const val CLASS_PRIOR_FROM_MS = 5.0
+
+/** Full class weight from here (36 km/h): a car this fast is not in a gully. */
+private const val CLASS_PRIOR_FULL_MS = 10.0
+
+/** Log-probability penalty per road class at full speed weight. Found on the
+ * 2026-09-27 Katraj drive: with every road weighted alike, a dead-reckoned
+ * position a few tens of metres off NH48 snapped onto service lanes beside it. */
+internal fun roadClassLogPrior(roadClass: RoadClass, speedMs: Double): Double {
+    val w = ((speedMs - CLASS_PRIOR_FROM_MS) / (CLASS_PRIOR_FULL_MS - CLASS_PRIOR_FROM_MS)).coerceIn(0.0, 1.0)
+    val penalty = when (roadClass.rank) {
+        0 -> 0.0
+        1 -> 0.5
+        2 -> 1.0
+        3 -> 2.5
+        4 -> 6.0
+        else -> 12.0
+    }
+    return -w * penalty
+}
+
+/** Smallest angle between the direction of travel and a two-way road. */
+internal fun headingToRoadDeg(headingDeg: Double, roadBearingDeg: Double): Double {
+    val d = abs(((headingDeg - roadBearingDeg) % 360 + 540) % 360 - 180)
+    return min(d, 180 - d)
+}
+
+/** A road at a right angle to the direction of travel is not the road the
+ * vehicle is on; 20 deg of disagreement costs one "sigma". */
+internal fun headingLogLikelihood(headingDeg: Double?, roadBearingDeg: Double, speedMs: Double): Double {
+    if (headingDeg == null || speedMs < 3.0) return 0.0
+    val z = headingToRoadDeg(headingDeg, roadBearingDeg) / 20.0
+    return -0.5 * z * z
+}
+
+private fun segmentBearingDeg(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+    val dLon = Math.toRadians(lon2 - lon1)
+    val y = kotlin.math.sin(dLon) * kotlin.math.cos(Math.toRadians(lat2))
+    val x = kotlin.math.cos(Math.toRadians(lat1)) * kotlin.math.sin(Math.toRadians(lat2)) -
+        kotlin.math.sin(Math.toRadians(lat1)) * kotlin.math.cos(Math.toRadians(lat2)) * kotlin.math.cos(dLon)
+    return (Math.toDegrees(kotlin.math.atan2(y, x)) + 360) % 360
+}
 
 /** Perpendicular projection of `observation` onto every segment of
  * `line`, returning the closest point on the line and its distance —
  * null if the line has fewer than 2 points. */
-private fun nearestPointOnLine(observation: LatLon, line: List<Pair<Double, Double>>): Pair<LatLon, Double>? {
+private fun nearestPointOnLine(observation: LatLon, line: List<Pair<Double, Double>>): Pair<LatLon, Double>? =
+    nearestPointAndBearing(observation, line)?.let { (p, d, _) -> p to d }
+
+private fun nearestPointAndBearing(observation: LatLon, line: List<Pair<Double, Double>>): Triple<LatLon, Double, Double>? {
     if (line.size < 2) return null
     val origin = observation
     val p = toLocalXY(observation.lat, observation.lon, origin.lat, origin.lon)
@@ -69,6 +159,7 @@ private fun nearestPointOnLine(observation: LatLon, line: List<Pair<Double, Doub
     var bestDistSq = Double.POSITIVE_INFINITY
     var bestX = 0.0
     var bestY = 0.0
+    var bestSeg = 0
     for (i in 0 until line.size - 1) {
         val (lon1, lat1) = line[i]
         val (lon2, lat2) = line[i + 1]
@@ -88,10 +179,13 @@ private fun nearestPointOnLine(observation: LatLon, line: List<Pair<Double, Doub
             bestDistSq = distSq
             bestX = projX
             bestY = projY
+            bestSeg = i
         }
     }
     val snapped = toLatLon(bestX, bestY, origin.lat, origin.lon)
-    return snapped to kotlin.math.sqrt(bestDistSq)
+    val (lon1, lat1) = line[bestSeg]
+    val (lon2, lat2) = line[bestSeg + 1]
+    return Triple(snapped, kotlin.math.sqrt(bestDistSq), segmentBearingDeg(lat1, lon1, lat2, lon2))
 }
 
 /** Candidate road positions near `observation`, one at most per road
@@ -102,12 +196,30 @@ fun generateMapMatchCandidates(
     roadLines: List<List<Pair<Double, Double>>>,
     maxCandidates: Int = 5,
     searchRadiusM: Double = 50.0,
+): List<MapMatchCandidate> =
+    generateRoadCandidates(observation, roadLines.map { RoadLine(it) }, MatchContext(searchRadiusM = searchRadiusM), maxCandidates)
+
+/** Candidates for classed roads: paths/tracks are dropped outright above
+ * walking pace, and the best-scoring (distance + class + direction) are
+ * kept, so a far highway is not crowded out by five nearby lanes. */
+fun generateRoadCandidates(
+    observation: LatLon,
+    roads: List<RoadLine>,
+    context: MatchContext,
+    maxCandidates: Int = 5,
 ): List<MapMatchCandidate> {
-    return roadLines.mapIndexedNotNull { index, line ->
-        val (point, dist) = nearestPointOnLine(observation, line) ?: return@mapIndexedNotNull null
-        if (dist > searchRadiusM) return@mapIndexedNotNull null
-        MapMatchCandidate(point, index, dist)
-    }.sortedBy { it.perpDistanceM }.take(maxCandidates)
+    return roads.mapIndexedNotNull { index, road ->
+        if (road.roadClass.rank >= 5 && context.speedMs >= CLASS_PRIOR_FROM_MS) return@mapIndexedNotNull null
+        val (point, dist, bearing) = nearestPointAndBearing(observation, road.points) ?: return@mapIndexedNotNull null
+        if (dist > context.searchRadiusM) return@mapIndexedNotNull null
+        MapMatchCandidate(point, index, dist, bearing, road.roadClass)
+    }.sortedByDescending { candidateScore(it, context, context.positionSigmaM) }.take(maxCandidates)
+}
+
+private fun candidateScore(c: MapMatchCandidate, context: MatchContext, sigmaM: Double): Double {
+    val z = c.perpDistanceM / sigmaM
+    return -0.5 * z * z + roadClassLogPrior(c.roadClass, context.speedMs) +
+        headingLogLikelihood(context.headingDeg, c.bearingDeg, context.speedMs)
 }
 
 /**
@@ -147,11 +259,6 @@ class HmmMapMatcher(
         smoothedStepDistanceM = null
     }
 
-    private fun logEmission(distanceM: Double): Double {
-        val z = distanceM / emissionSigmaM
-        return -0.5 * z * z
-    }
-
     private fun logTransition(candidateDistM: Double, expectedStepDistanceM: Double): Double {
         return -kotlin.math.abs(candidateDistM - expectedStepDistanceM) / transitionBeta
     }
@@ -162,18 +269,33 @@ class HmmMapMatcher(
      * should fall back to the raw observation, same contract as
      * snapToNearestRoad/snapToRoute).
      */
-    fun match(observation: LatLon, roadLines: List<List<Pair<Double, Double>>>): LatLon? {
-        val candidates = generateMapMatchCandidates(observation, roadLines, maxCandidates, searchRadiusM)
+    fun match(observation: LatLon, roadLines: List<List<Pair<Double, Double>>>): LatLon? =
+        matchRoad(
+            observation,
+            roadLines.map { RoadLine(it) },
+            MatchContext(searchRadiusM = searchRadiusM, positionSigmaM = emissionSigmaM),
+        )?.point
+
+    /**
+     * One Viterbi step over classed roads, also scoring each candidate by
+     * road class (at driving speed) and by agreement with the direction of
+     * travel. Returns the matched candidate (point, road bearing, class) or
+     * null if no road is within range.
+     */
+    fun matchRoad(observation: LatLon, roads: List<RoadLine>, context: MatchContext): MapMatchCandidate? {
+        val candidates = generateRoadCandidates(observation, roads, context, maxCandidates)
         if (candidates.isEmpty()) {
             reset()
             return null
         }
+        val sigma = context.positionSigmaM
+        fun logEmission(c: MapMatchCandidate) = candidateScore(c, context, sigma)
 
         val prevState = previousState
         val prevObservation = previousObservation
         val newState: List<Pair<MapMatchCandidate, Double>> = if (prevState == null || prevObservation == null) {
             // First observation with no history — pure emission probability.
-            candidates.map { it to logEmission(it.perpDistanceM) }
+            candidates.map { it to logEmission(it) }
         } else {
             val rawStepDistanceM = haversineM(prevObservation.lat, prevObservation.lon, observation.lat, observation.lon)
             // Use the smoothed reference from *before* folding in this
@@ -191,12 +313,15 @@ class HmmMapMatcher(
                     )
                     prevScore + logTransition(candidateDistM, expectedStepDistanceM)
                 }
-                candidate to (bestPredecessorScore + logEmission(candidate.perpDistanceM))
+                candidate to (bestPredecessorScore + logEmission(candidate))
             }
         }
 
-        previousState = newState
+        // Normalise so cumulative log-probabilities don't drift toward
+        // -infinity over a long drive (only differences matter).
+        val best = newState.maxOf { it.second }
+        previousState = newState.map { (c, score) -> c to (score - best) }
         previousObservation = observation
-        return newState.maxByOrNull { it.second }?.first?.point
+        return newState.maxByOrNull { it.second }?.first
     }
 }

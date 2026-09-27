@@ -34,6 +34,10 @@ import com.dhruvaapp.kt.data.OfflinePackUiState
 import com.dhruvaapp.kt.databinding.ActivityMainBinding
 import com.dhruvaapp.kt.navigation.Destination
 import com.dhruvaapp.kt.navigation.HmmMapMatcher
+import com.dhruvaapp.kt.navigation.MatchContext
+import com.dhruvaapp.kt.navigation.RoadClass
+import com.dhruvaapp.kt.navigation.RoadLine
+import com.dhruvaapp.kt.navigation.headingToRoadDeg
 import com.dhruvaapp.kt.navigation.LatLon
 import com.dhruvaapp.kt.navigation.RouteData
 import com.dhruvaapp.kt.navigation.PlaceCategory
@@ -46,6 +50,7 @@ import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.DriveUpload
 import com.dhruvaapp.kt.tracking.ScreenRecordService
 import com.dhruvaapp.kt.tracking.TrackingService
+import com.dhruvaapp.kt.tracking.calculateBearing
 import com.dhruvaapp.kt.tracking.defaultRecordingName
 import com.dhruvaapp.kt.tracking.localXYToLatLon
 import com.dhruvaapp.kt.tracking.recordingsDir
@@ -84,6 +89,8 @@ import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 
 private const val GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs"
@@ -119,19 +126,14 @@ private const val TRAFFIC_LAYER_ID = "dhruva-traffic-layer"
 private const val DESTINATION_SOURCE_ID = "dhruva-destination-source"
 private const val DESTINATION_LAYER_ID = "dhruva-destination-layer"
 
-// Non-casing, non-rail road layers from the OpenFreeMap Liberty style's
-// "transportation" source layer — port of App.tsx's ROAD_LAYER_IDS, used
-// to pull real road geometry off the already-rendered map for "snap the
-// marker to the nearest road" display when no route is active.
-private val ROAD_LAYER_IDS = arrayOf(
-    "road_motorway_link", "road_service_track", "road_link", "road_minor",
-    "road_secondary_tertiary", "road_trunk_primary", "road_motorway", "road_path_pedestrian",
-    "bridge_motorway_link", "bridge_service_track", "bridge_link", "bridge_street",
-    "bridge_secondary_tertiary", "bridge_trunk_primary", "bridge_motorway", "bridge_path_pedestrian",
-    "tunnel_motorway_link", "tunnel_service_track", "tunnel_link", "tunnel_minor",
-    "tunnel_secondary_tertiary", "tunnel_trunk_primary", "tunnel_motorway", "tunnel_path_pedestrian",
-)
+// How often on-screen road geometry is re-read for road snapping
+// (startRoadQueryLoop picks the road layers from the loaded style).
 private const val ROAD_QUERY_INTERVAL_MS = 3000L
+
+// Road constraint during dead reckoning (see constrainToRoad).
+private const val GPS_FRESH_FOR_SNAP_S = 3.0 // TrackingService's FRESH_GPS_FIX_S
+private const val ROAD_CONSTRAINT_MIN_SPEED_MS = 5.0
+private const val ROAD_CONSTRAINT_MAX_ANGLE_DEG = 25.0
 
 /**
  * Day 2-3: MapLibre map (plain View, not Compose — per the migration
@@ -160,7 +162,8 @@ class MainActivity : AppCompatActivity() {
     // Display-only road-snapping state (port of App.tsx's nearbyRoadLines/
     // lastRouteSegmentRef/wasSnappedRef/wasSnappedToRoadRef) — never
     // mutates the actual fusion filter, only what's rendered.
-    private var nearbyRoadLines: List<List<Pair<Double, Double>>> = emptyList()
+    private var nearbyRoads: List<RoadLine> = emptyList()
+    private var loggedRoadClasses = false
     private var lastRouteSegmentHint: Int? = null
     private var wasSnappedToRoute = false
     private var freeRoamSnapping = false
@@ -665,14 +668,40 @@ class MainActivity : AppCompatActivity() {
                 val style = map.style
                 if (style != null) {
                     val viewport = RectF(0f, 0f, binding.mapView.width.toFloat(), binding.mapView.height.toFloat())
-                    val features = runCatching { map.queryRenderedFeatures(viewport, *ROAD_LAYER_IDS) }.getOrDefault(emptyList())
-                    nearbyRoadLines = features.mapNotNull { feature ->
+                    // Road layers of whatever style is loaded: the ids differ per
+                    // style (liberty "road_minor", positron/dark "highway_minor"), and a
+                    // hard-coded liberty list matched nothing once the app switched
+                    // to positron/dark — road snapping silently never ran.
+                    val roadLayerIds = style.layers
+                        .filterIsInstance<org.maplibre.android.style.layers.LineLayer>()
+                        .filter { it.sourceLayer == "transportation" }
+                        .map { it.id }
+                        .toTypedArray()
+                    val features = if (roadLayerIds.isEmpty()) {
+                        emptyList()
+                    } else {
+                        runCatching { map.queryRenderedFeatures(viewport, *roadLayerIds) }
+                            .onFailure { android.util.Log.w("RoadMatch", "road query failed", it) }
+                            .getOrDefault(emptyList())
+                    }
+                    nearbyRoads = features.mapNotNull { feature ->
+                        // Road class ("motorway", "service", ...) from the vector tile, so a
+                        // car on a highway is not matched to the lane beside it.
+                        val tileClass = runCatching { feature.getStringProperty("class") }.getOrNull()
+                        if (RoadClass.isNotARoad(tileClass)) return@mapNotNull null // rail, ferry, ...
+                        val roadClass = RoadClass.fromTileClass(tileClass)
                         when (val geometry = feature.geometry()) {
-                            is LineString -> listOf(geometry.coordinates().map { it.longitude() to it.latitude() })
-                            is MultiLineString -> geometry.lineStrings().map { line -> line.coordinates().map { it.longitude() to it.latitude() } }
+                            is LineString -> listOf(RoadLine(geometry.coordinates().map { it.longitude() to it.latitude() }, roadClass))
+                            is MultiLineString -> geometry.lineStrings().map { line ->
+                                RoadLine(line.coordinates().map { it.longitude() to it.latitude() }, roadClass)
+                            }
                             else -> null
                         }
                     }.flatten()
+                    if (!loggedRoadClasses && nearbyRoads.isNotEmpty()) {
+                        loggedRoadClasses = true
+                        android.util.Log.i("RoadMatch", "road classes on screen: " + nearbyRoads.groupingBy { it.roadClass }.eachCount())
+                    }
                 }
                 roadQueryHandler.postDelayed(this, ROAD_QUERY_INTERVAL_MS)
             }
@@ -704,14 +733,25 @@ class MainActivity : AppCompatActivity() {
      * Falls back to the raw fused position if nothing is within range —
      * this only affects what's *rendered*, the confidence circle still
      * uses the raw fusedLatLon so uncertainty stays honest. */
-    private fun computeDisplayLatLon(fusedLatLon: LatLon, speedMs: Double?): LatLon {
+    private fun computeDisplayLatLon(fusedLatLon: LatLon, s: DhruvaFusionState): LatLon {
+        val speedMs = s.fused?.v
+        // Without a fresh fix the position is dead-reckoned: its error is the
+        // confidence radius, so the matcher must look (and forgive) that far.
+        val deadReckoning = (s.gnssAgeSec ?: 0.0) >= GPS_FRESH_FOR_SNAP_S
+        val sigmaM = max(15.0, s.uncertaintyM ?: 15.0)
         val route = activeRoute
         if (route != null) {
-            val threshold = if (wasSnappedToRoute) 60.0 else 35.0
+            val base = if (wasSnappedToRoute) 60.0 else 35.0
+            val threshold = if (deadReckoning) max(base, min(3 * sigmaM, 150.0)) else base
             val snapped = snapToRoute(fusedLatLon, route.coordinates, threshold, lastRouteSegmentHint)
             return if (snapped != null) {
                 lastRouteSegmentHint = snapped.segmentIndex
                 wasSnappedToRoute = true
+                val a = route.coordinates.getOrNull(snapped.segmentIndex)
+                val b = route.coordinates.getOrNull(snapped.segmentIndex + 1)
+                if (deadReckoning && a != null && b != null) {
+                    constrainToRoad(LatLon(snapped.lat, snapped.lon), calculateBearing(a.second, a.first, b.second, b.first), s)
+                }
                 LatLon(snapped.lat, snapped.lon)
             } else {
                 wasSnappedToRoute = false
@@ -729,7 +769,26 @@ class MainActivity : AppCompatActivity() {
             return fusedLatLon
         }
         freeRoamSnapping = true
-        return hmmMapMatcher.match(fusedLatLon, nearbyRoadLines) ?: fusedLatLon
+        val context = MatchContext(
+            speedMs = speedMs ?: 0.0,
+            headingDeg = s.headingDeg,
+            searchRadiusM = if (deadReckoning) min(max(50.0, 3 * sigmaM), 150.0) else 50.0,
+            positionSigmaM = sigmaM,
+        )
+        val match = hmmMapMatcher.matchRoad(fusedLatLon, nearbyRoads, context) ?: return fusedLatLon
+        if (deadReckoning && match.roadClass.rank <= 2) constrainToRoad(match.point, match.bearingDeg, s)
+        return match.point
+    }
+
+    /** Dead reckoning on a confidently matched major road (or the route):
+     * tell the tracker, which pulls its sideways error and heading onto the
+     * road — the vehicle cannot be beside a highway it is driving on. Only
+     * when the road runs the way the vehicle is heading. */
+    private fun constrainToRoad(point: LatLon, roadBearingDeg: Double, s: DhruvaFusionState) {
+        val heading = s.headingDeg ?: return
+        if ((s.fused?.v ?: 0.0) < ROAD_CONSTRAINT_MIN_SPEED_MS) return
+        if (headingToRoadDeg(heading, roadBearingDeg) > ROAD_CONSTRAINT_MAX_ANGLE_DEG) return
+        trackingService?.applyRoadConstraint(point, roadBearingDeg)
     }
 
     /** Port of App.tsx's manual-location bootstrap: when GPS never gets a
@@ -1861,7 +1920,7 @@ class MainActivity : AppCompatActivity() {
         // Display-only road snapping (App.tsx's displayLatLon) — the
         // confidence circle still uses the raw fusedLatLon below so
         // uncertainty stays honest; only the marker/camera are snapped.
-        val displayLatLon = computeDisplayLatLon(fusedLatLon, s.fused?.v)
+        val displayLatLon = computeDisplayLatLon(fusedLatLon, s)
 
         activeRoute?.let { route ->
             val distToDestM = com.dhruvaapp.kt.navigation.haversineM(

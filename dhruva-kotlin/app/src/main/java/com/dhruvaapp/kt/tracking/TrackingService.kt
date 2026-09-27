@@ -110,6 +110,18 @@ internal fun shouldIgnoreCoarseFix(accuracyM: Double, lastAccurateFixMs: Long, f
 internal fun outageSpeedMs(heldGpsSpeedMs: Double, stationaryTicks: Int): Double =
     if (stationaryTicks >= OUTAGE_STOP_CONFIRM_TICKS) 0.0 else heldGpsSpeedMs
 
+/** Per-tick pulls toward a matched road during dead reckoning (10 Hz: the
+ * sideways error mostly closes within ~1 s, the heading within ~2 s). */
+internal const val ROAD_POSITION_GAIN = 0.1
+internal const val ROAD_HEADING_GAIN = 0.05
+
+/** The direction along a two-way road closest to the current heading. */
+internal fun roadAlignedHeadingDeg(headingDeg: Double, roadBearingDeg: Double): Double {
+    val forward = (roadBearingDeg % 360 + 360) % 360
+    val backward = (forward + 180) % 360
+    return if (abs(angleDiffDeg(forward, headingDeg)) <= abs(angleDiffDeg(backward, headingDeg))) forward else backward
+}
+
 /** How far to move the dead-reckoned position toward a network fix:
  * the scalar Kalman gain for estimate std radiusM vs fix std accuracyM. */
 internal fun networkFixGain(radiusM: Double, accuracyM: Double): Double {
@@ -358,6 +370,17 @@ class TrackingService : Service(), SensorEventListener {
     private var lastModelPredictionMs: Double? = null // raw model output, logged for retraining
     private var lastAccurateFixTimeMs = 0L
     private var routeHeadingSegmentHint: Int? = null
+
+    /** Latest road the UI matched during dead reckoning; consumed by the
+     * next tick (set on the main thread, read on the tick thread). */
+    private data class RoadConstraint(val point: LatLon, val bearingDeg: Double, val atMs: Long)
+    @Volatile private var pendingRoadConstraint: RoadConstraint? = null
+
+    /** Called by the map screen while dead reckoning on a matched major
+     * road (or the active route) running the way the vehicle is heading. */
+    fun applyRoadConstraint(point: LatLon, roadBearingDeg: Double) {
+        pendingRoadConstraint = RoadConstraint(point, roadBearingDeg, System.currentTimeMillis())
+    }
     private val mountedAtMs = System.currentTimeMillis()
     private var gpsNeverFixedTimeoutJob: Job? = null
 
@@ -863,7 +886,14 @@ class TrackingService : Service(), SensorEventListener {
                 fusedHeadingDeg = (fusedHeadingDeg!! + 0.08 * diff + 360.0) % 360.0
             }
         }
-        // GPS off: fusedHeadingDeg continues integrating gyro Z as-is.
+        // GPS off: fusedHeadingDeg continues integrating gyro Z as-is,
+        // pulled toward the matched road's direction when there is one.
+        val roadConstraint = pendingRoadConstraint?.takeIf { !gpsFixIsFresh && now - it.atMs < 500 }
+        pendingRoadConstraint = null
+        if (roadConstraint != null) {
+            val target = roadAlignedHeadingDeg(fusedHeadingDeg!!, roadConstraint.bearingDeg)
+            fusedHeadingDeg = (fusedHeadingDeg!! + ROAD_HEADING_GAIN * angleDiffDeg(target, fusedHeadingDeg!!) + 360.0) % 360.0
+        }
 
         var currentHeadingDeg = fusedHeadingDeg!!
 
@@ -969,6 +999,17 @@ class TrackingService : Service(), SensorEventListener {
         }
 
         var fusionState = fusionFilter.getState()
+        if (roadConstraint != null && wasInertial) {
+            // Sideways correction: the matched point is the dead-reckoned
+            // position projected onto the road, so this closes cross-track
+            // error and leaves along-track progress alone.
+            val (rx, ry) = latLonToLocalXY(roadConstraint.point.lat, roadConstraint.point.lon, origin.lat, origin.lon)
+            fusionFilter.setPosition(
+                fusionState.x + ROAD_POSITION_GAIN * (rx - fusionState.x),
+                fusionState.y + ROAD_POSITION_GAIN * (ry - fusionState.y),
+            )
+            fusionState = fusionFilter.getState()
+        }
 
         outageDistanceM = if (gpsFixIsFresh) 0.0 else outageDistanceM + fusionState.v * dt
         val stableRadius = if (gpsFixIsFresh) 5.0 else outageRadiusM(outageDistanceM)
