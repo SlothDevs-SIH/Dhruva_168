@@ -95,6 +95,19 @@ internal const val OUTAGE_RADIUS_PER_M = 0.25
 /** A real (not simulated) GNSS gap this long is scored when it ends. */
 private const val REAL_OUTAGE_SCORE_MS = 15_000L
 
+/** Compass error Android may report for TYPE_ROTATION_VECTOR beyond which
+ * the compass direction is not trusted for display. */
+internal const val MAX_TRUSTED_COMPASS_ERROR_DEG = 30.0
+
+/** Whether the shown direction can be trusted: a GPS course was seen, or
+ * the compass is rated at least MEDIUM and (when Android reports it) its
+ * estimated error is small. */
+internal fun isHeadingTrusted(hasGpsCourse: Boolean, magneticAccuracy: Int, compassErrorDeg: Double?): Boolean {
+    if (hasGpsCourse) return true
+    if (magneticAccuracy < SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM) return false
+    return compassErrorDeg == null || compassErrorDeg <= MAX_TRUSTED_COMPASS_ERROR_DEG
+}
+
 internal fun shouldIgnoreCoarseFix(accuracyM: Double, lastAccurateFixMs: Long, fixMs: Long): Boolean =
     accuracyM > COARSE_FIX_M && lastAccurateFixMs != 0L && fixMs - lastAccurateFixMs < COARSE_FIX_IGNORE_MS
 
@@ -255,6 +268,10 @@ data class DhruvaFusionState(
     /** Android reports the magnetometer as low/unreliable accuracy (near a
      * laptop, magnet or metal): the UI asks for a figure-8 calibration. */
     val compassNeedsCalibration: Boolean = false,
+    /** Direction known: from GPS travel, or from a compass Android itself
+     * rates as good. False = the arrow is shown dimmed (a disturbed compass
+     * near a laptop can point 180 deg off, and nothing but motion fixes it). */
+    val headingTrusted: Boolean = false,
     /** Drive recorder (Info panel "Rec"): see TrackingService.startRecording. */
     val recording: Boolean = false,
     val recordingFileName: String? = null,
@@ -341,6 +358,7 @@ class TrackingService : Service(), SensorEventListener {
     private val rotationMatrix = FloatArray(9)
     private var latestRotationVectorHeadingDeg: Double? = null
     private var latestRotationVectorTimeMs = 0L
+    private var latestCompassErrorDeg: Double? = null // TYPE_ROTATION_VECTOR values[4], if reported
     private var magneticAccuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
 
     // Screen rotation (Surface.ROTATION_*): the arrow follows the top of the
@@ -640,6 +658,10 @@ class TrackingService : Service(), SensorEventListener {
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
             latestRotationVectorHeadingDeg = azimuthFromRotationMatrix(rotationMatrix, displayRotation)
             latestRotationVectorTimeMs = System.currentTimeMillis()
+            // Android's own estimate of the heading error (radians), or -1.
+            latestCompassErrorDeg = event.values.getOrNull(4)
+                ?.takeIf { it >= 0f && it.isFinite() }
+                ?.let { Math.toDegrees(it.toDouble()) }
             return
         }
         val v = Vector3(event.values[0].toDouble(), event.values[1].toDouble(), event.values[2].toDouble())
@@ -802,6 +824,8 @@ class TrackingService : Service(), SensorEventListener {
                 "gnss_age_s" to s.gnssAgeSec, "inertial" to s.isInertialOnly, "blackout" to (blackoutEndsAtMs != 0L),
                 "display_rot" to displayRotation,
                 "model_kmh" to lastModelPredictionMs?.let { it * 3.6 },
+                "compass_err_deg" to latestCompassErrorDeg, "mag_acc" to magneticAccuracy,
+                "has_gps_course" to hasGpsCourse, "heading_trusted" to s.headingTrusted,
             ),
         )
     }
@@ -905,6 +929,7 @@ class TrackingService : Service(), SensorEventListener {
                 headingDeg = currentHeadingDeg,
                 uncertaintyM = 5.0,
                 compassNeedsCalibration = magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW,
+                headingTrusted = isHeadingTrusted(hasGpsCourse, magneticAccuracy, latestCompassErrorDeg),
             )
             return
         }
@@ -1024,6 +1049,7 @@ class TrackingService : Service(), SensorEventListener {
             gnssAgeSec = gnssAge,
             isInertialOnly = inertialOnly,
             compassNeedsCalibration = magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW,
+            headingTrusted = isHeadingTrusted(hasGpsCourse, magneticAccuracy, latestCompassErrorDeg),
         )
 
         // GPS <-> dead-reckoning hand-over, as soon as the fix goes stale

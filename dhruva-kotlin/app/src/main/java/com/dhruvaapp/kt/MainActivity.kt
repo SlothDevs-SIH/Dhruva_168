@@ -1726,7 +1726,13 @@ class MainActivity : AppCompatActivity() {
                 PropertyFactory.iconRotate(Expression.get("heading")),
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
-                PropertyFactory.iconSize(0.7f)
+                PropertyFactory.iconSize(0.7f),
+                // Faded while the direction is unknown (no GPS travel yet and a
+                // disturbed compass): a confident arrow pointing 180 deg the
+                // wrong way was the reported bug.
+                PropertyFactory.iconOpacity(
+                    Expression.switchCase(Expression.get("trusted"), Expression.literal(1.0f), Expression.literal(0.3f)),
+                ),
             )
         )
         startPulsingPositionRing(style)
@@ -1940,7 +1946,10 @@ class MainActivity : AppCompatActivity() {
         val displayHeading = smoothedDisplayHeading(s.headingDeg)
 
         val source = style.getSourceAs<GeoJsonSource>(POSITION_SOURCE_ID)
-        val properties = JsonObject().apply { addProperty("heading", displayHeading ?: 0.0) }
+        val properties = JsonObject().apply {
+            addProperty("heading", displayHeading ?: 0.0)
+            addProperty("trusted", s.headingTrusted)
+        }
         source?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(displayLatLon.lon, displayLatLon.lat), properties))
 
         val confidenceSource = style.getSourceAs<GeoJsonSource>(CONFIDENCE_SOURCE_ID)

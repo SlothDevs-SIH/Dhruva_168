@@ -20,6 +20,8 @@ internal val DRIVE_CSV_COLUMNS = listOf(
     "bo_duration_s", "bo_true_path_m", "bo_error_m", "bo_drift_pct",
     // appended (older CSVs stop before this): raw speed-model output
     "model_kmh",
+    // heading diagnostics (the 180 deg arrow reports)
+    "compass_err_deg", "mag_acc", "has_gps_course", "heading_trusted",
 )
 
 /** Drift of one blackout: position error at the end over the distance
