@@ -975,7 +975,7 @@ class TrackingService : Service(), SensorEventListener {
         outageStationaryTicks = if (modelIndicatesStationary) outageStationaryTicks + 1 else 0
         if (gpsFixIsFresh && gpsSpeedIsTrustworthy) heldGpsSpeedMs = currentSpeedMs
         val isStationaryNow = if (gnssIsLive) {
-            if (gpsSpeedIsTrustworthy) currentSpeedMs < 0.25 else modelIndicatesStationary
+            currentSpeedMs < 0.25
         } else {
             outageStationaryTicks >= OUTAGE_STOP_CONFIRM_TICKS
         }
@@ -991,10 +991,8 @@ class TrackingService : Service(), SensorEventListener {
             val modelFallbackMs = modelPredictionMs ?: 0.0
             val effectiveSpeedMs = if (isStationary) {
                 0.0
-            } else if (gpsSpeedIsTrustworthy) {
-                currentSpeedMs
             } else {
-                max(currentSpeedMs, modelFallbackMs)
+                currentSpeedMs
             }
             val statusText = if (isStationary) "stationary (0 km/h)" else "GPS live (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h)"
             _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
