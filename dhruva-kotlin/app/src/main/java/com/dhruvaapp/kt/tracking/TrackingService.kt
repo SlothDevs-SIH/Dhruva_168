@@ -67,8 +67,61 @@ private const val BLACKOUT_TEST_MS = 60_000L
 private const val FIRST_BLACKOUT_DELAY_MS = 120_000L
 private const val BLACKOUT_GAP_MS = 180_000L
 private const val BLACKOUT_MIN_START_SPEED_MS = 3.0
-/** No real fix this long after a blackout should end: give up scoring it. */
-private const val BLACKOUT_SCORE_TIMEOUT_MS = 30_000L
+/** No accurate fix this long after a blackout should end: give up scoring
+ * it. Long, because a test can end inside a real tunnel. */
+private const val BLACKOUT_SCORE_TIMEOUT_MS = 120_000L
+
+/** A fix at least this accurate is GNSS-grade ground truth. */
+internal const val ACCURATE_FIX_M = 25.0
+
+/** Fixes worse than this are cell/Wi-Fi network positions (+/-100-300 m, no
+ * speed). Found on the 2026-09-27 Katraj drive: after the tunnel the phone
+ * gave only these for 80 s; taken as live GPS, their missing speed read as
+ * 0 km/h and the marker jumped between them while driving at 45 km/h. */
+internal const val COARSE_FIX_M = 50.0
+
+/** How long after the last accurate fix coarse fixes stay ignored; past
+ * this, a rough position beats unbounded dead-reckoning drift. */
+internal const val COARSE_FIX_IGNORE_MS = 180_000L
+
+/** Consecutive stationary-gate ticks (10 Hz) before a stop is believed
+ * during an outage: the gate flags 1-3% of moving ticks on real drives. */
+internal const val OUTAGE_STOP_CONFIRM_TICKS = 20
+
+/** Confidence radius growth per metre driven without GNSS: about the median
+ * drift measured on held-out IO-VNBD outages (ml/drift_benchmark.py). */
+internal const val OUTAGE_RADIUS_PER_M = 0.25
+
+/** A real (not simulated) GNSS gap this long is scored when it ends. */
+private const val REAL_OUTAGE_SCORE_MS = 15_000L
+
+internal fun shouldIgnoreCoarseFix(accuracyM: Double, lastAccurateFixMs: Long, fixMs: Long): Boolean =
+    accuracyM > COARSE_FIX_M && lastAccurateFixMs != 0L && fixMs - lastAccurateFixMs < COARSE_FIX_IGNORE_MS
+
+/**
+ * Speed fed to the filter during a GNSS outage: the last GPS-measured speed,
+ * or 0 once the car has confirmably stopped. The trained speed model does
+ * not transfer to real phones yet: on the 2026-09-27 Katraj drive it read a
+ * near-constant ~31 km/h at 38-55 km/h (correlation -0.26; ml/replay_drive.py)
+ * because IO-VNBD phones all lay flat. The old model-with-trust-decay input
+ * fell to 0 after 21 s, and the bias-aware update then pinned the speed at
+ * -bias: a constant 25 km/h in the tunnel whatever the car did.
+ */
+internal fun outageSpeedMs(heldGpsSpeedMs: Double, stationaryTicks: Int): Double =
+    if (stationaryTicks >= OUTAGE_STOP_CONFIRM_TICKS) 0.0 else heldGpsSpeedMs
+
+/** How far to move the dead-reckoned position toward a network fix:
+ * the scalar Kalman gain for estimate std radiusM vs fix std accuracyM. */
+internal fun networkFixGain(radiusM: Double, accuracyM: Double): Double {
+    val p = radiusM * radiusM
+    return p / (p + accuracyM * accuracyM)
+}
+
+/** Honest confidence radius: grows with distance driven since the last
+ * fresh fix instead of a fixed 3 m/min (which showed +/-7 m after a minute in
+ * a tunnel while the real error was hundreds of metres). */
+internal fun outageRadiusM(distanceSinceFixM: Double): Double =
+    ((5.0 + OUTAGE_RADIUS_PER_M * distanceSinceFixM) * 10).roundToInt() / 10.0
 
 /** Max GPS fix age for pulling heading toward GPS course / compass. Must
  * match APP_FRESH_FIX_S in ml/pipeline_eval.py. */
@@ -299,7 +352,11 @@ class TrackingService : Service(), SensorEventListener {
     private var smoothLatLon: LatLon? = null
     private var wasInertial = false
     private var lastTickMs: Long? = null
-    private var deadReckoningMovingSinceMs: Long? = null
+    private var heldGpsSpeedMs = 0.0 // last trustworthy GPS speed, held through an outage
+    private var outageStationaryTicks = 0
+    private var outageDistanceM = 0.0 // driven since the last fresh fix
+    private var lastModelPredictionMs: Double? = null // raw model output, logged for retraining
+    private var lastAccurateFixTimeMs = 0L
     private var routeHeadingSegmentHint: Int? = null
     private val mountedAtMs = System.currentTimeMillis()
     private var gpsNeverFixedTimeoutJob: Job? = null
@@ -385,6 +442,52 @@ class TrackingService : Service(), SensorEventListener {
             nextTestBlackoutAtMs = nextBlackoutAtMs,
             blackoutResults = _state.value.blackoutResults + text,
         )
+    }
+
+    /** A coarse network fix during dead reckoning: not live GNSS (no speed,
+     * no heading, no marker jump), just a pull toward it weighted by both
+     * accuracies. Replayed on the Katraj tunnel (146 s, 1.9 km): error when
+     * GPS returned 277 m with network fixes ignored, 78 m with this. */
+    private fun applyNetworkFix(fix: GpsFix) {
+        val origin = originLatLon ?: return
+        if (!wasInertial) return // GPS is fresh; nothing to correct
+        val k = networkFixGain(outageRadiusM(outageDistanceM), fix.accuracy)
+        val s = fusionFilter.getState()
+        val (fx, fy) = latLonToLocalXY(fix.lat, fix.lon, origin.lat, origin.lon)
+        fusionFilter.setPosition(s.x + k * (fx - s.x), s.y + k * (fy - s.y))
+        // The estimate is now that much more certain: shrink the radius.
+        val radius = outageRadiusM(outageDistanceM) * sqrt(1 - k)
+        outageDistanceM = max(0.0, (radius - 5.0) / OUTAGE_RADIUS_PER_M)
+    }
+
+    /** While recording, a real GNSS gap (tunnel, underpass) is scored the
+     * same way as a simulated one when accurate GPS returns. The true path
+     * is the straight line across the gap, so the drift % is slightly
+     * pessimistic on a curved tunnel. */
+    private fun scoreRealOutage(fix: GpsFix) {
+        val rec = recorder ?: return
+        val before = latestRealFix ?: return
+        val gapMs = fix.timeMs - lastAccurateFixTimeMs
+        if (lastAccurateFixTimeMs == 0L || gapMs < REAL_OUTAGE_SCORE_MS) return
+        val shown = _state.value.fusedLatLon ?: return
+        val errorM = haversineDistanceM(shown.lat, shown.lon, fix.lat, fix.lon)
+        val chordM = haversineDistanceM(before.lat, before.lon, fix.lat, fix.lon)
+        val driftPct = blackoutDriftPct(errorM, chordM)
+        rec.row(
+            mapOf(
+                "t_ms" to fix.timeMs, "type" to "outage",
+                "bo_duration_s" to gapMs / 1000.0, "bo_true_path_m" to chordM,
+                "bo_error_m" to errorM, "bo_drift_pct" to driftPct,
+                "gps_lat" to fix.lat, "gps_lon" to fix.lon, "gps_acc" to fix.accuracy,
+                "app_lat" to shown.lat, "app_lon" to shown.lon,
+            ),
+        )
+        val text = if (driftPct == null) {
+            "Real GPS loss %.0f s: off by %.0f m".format(gapMs / 1000.0, errorM)
+        } else {
+            "Real GPS loss %.0f s: %.1f%% drift — off by %.0f m after %.0f m".format(gapMs / 1000.0, driftPct, errorM, chordM)
+        }
+        _state.value = _state.value.copy(blackoutResults = _state.value.blackoutResults + text)
     }
 
     override fun onCreate() {
@@ -551,17 +654,30 @@ class TrackingService : Service(), SensorEventListener {
                 "gps_speed" to fix.speedMs, "gps_bearing" to fix.headingDeg, "gps_course_usable" to fix.courseUsable,
             ),
         )
+        val accurate = fix.accuracy <= ACCURATE_FIX_M
         if (blackoutEnd != 0L) {
-            // Ground truth path length for the drift %; very coarse fixes
-            // (tall buildings) are skipped rather than adding zig-zag.
-            if (fix.accuracy <= 25.0) {
+            // Ground truth path length for the drift %; coarse fixes are
+            // skipped rather than adding zig-zag.
+            if (accurate) {
                 blackoutLastTrueFix?.let { blackoutTruePathM += haversineDistanceM(it.lat, it.lon, fix.lat, fix.lon) }
                 blackoutLastTrueFix = LatLon(fix.lat, fix.lon)
             }
             if (inTestBlackout) return // the app must not see this fix
+            // Score only against GNSS-grade truth (a +/-200 m network fix
+            // after a tunnel once "measured" 2359% drift).
+            if (!accurate) return
             finishTestBlackout(fix, fix.timeMs)
+        } else if (accurate) {
+            scoreRealOutage(fix)
         }
-        if (fix.accuracy <= 25.0) latestRealFix = LatLon(fix.lat, fix.lon)
+        if (shouldIgnoreCoarseFix(fix.accuracy, lastAccurateFixTimeMs, fix.timeMs)) {
+            applyNetworkFix(fix)
+            return
+        }
+        if (accurate) {
+            latestRealFix = LatLon(fix.lat, fix.lon)
+            lastAccurateFixTimeMs = fix.timeMs
+        }
 
         lastGpsFixTimeMs = fix.timeMs
 
@@ -662,6 +778,7 @@ class TrackingService : Service(), SensorEventListener {
                 "app_lat" to s.fusedLatLon?.lat, "app_lon" to s.fusedLatLon?.lon,
                 "gnss_age_s" to s.gnssAgeSec, "inertial" to s.isInertialOnly, "blackout" to (blackoutEndsAtMs != 0L),
                 "display_rot" to displayRotation,
+                "model_kmh" to lastModelPredictionMs?.let { it * 3.6 },
             ),
         )
     }
@@ -800,10 +917,12 @@ class TrackingService : Service(), SensorEventListener {
         // which would double-count the same observation and over-shrink
         // covariance (the 2026-09-07 crash's failure class).
         val modelIndicatesStationary = model?.isLikelyStationary() ?: true
+        outageStationaryTicks = if (modelIndicatesStationary) outageStationaryTicks + 1 else 0
+        if (gpsFixIsFresh && gpsSpeedIsTrustworthy) heldGpsSpeedMs = currentSpeedMs
         val isStationaryNow = if (gnssIsLive) {
             if (gpsSpeedIsTrustworthy) currentSpeedMs < 0.25 else modelIndicatesStationary
         } else {
-            modelIndicatesStationary
+            outageStationaryTicks >= OUTAGE_STOP_CONFIRM_TICKS
         }
         if (isStationaryNow) {
             fusionFilter.updateVelocityObservation(0.0, if (gnssIsLive) 0.3 else 1.0)
@@ -813,6 +932,7 @@ class TrackingService : Service(), SensorEventListener {
         if (gnssIsLive) {
             val isStationary = isStationaryNow
             val modelPredictionMs = model?.predictVelocityMs()
+            lastModelPredictionMs = modelPredictionMs
             val modelFallbackMs = modelPredictionMs ?: 0.0
             val effectiveSpeedMs = if (isStationary) {
                 0.0
@@ -834,56 +954,24 @@ class TrackingService : Service(), SensorEventListener {
                 }
             }
         } else {
-            // Dead reckoning (GPS off).
-            if (model != null) {
-                val predictedMs = model.predictVelocityMs()
-                val isStationary = model.isLikelyStationary()
-
-                if (isStationary) {
-                    deadReckoningMovingSinceMs = null
-                } else if (deadReckoningMovingSinceMs == null) {
-                    deadReckoningMovingSinceMs = now
-                }
-
-                // Trust the model at face value once motion has been
-                // sustained for a confirmation window (avoids briefly
-                // believing an accelerometer blip); past ~6s without GPS
-                // to confirm, decay exponentially toward the ZUPT gate's
-                // own belief (0) rather than trust a stale reading forever.
-                val motionConfirmMs = 1200
-                val movingDurationMs = deadReckoningMovingSinceMs?.let { now - it } ?: 0L
-                val trustDecay = if (movingDurationMs < motionConfirmMs) {
-                    0.0
-                } else {
-                    max(0.0, 1.0 - max(0.0, (movingDurationMs - 6000).toDouble()) / 15000.0)
-                }
-                val effectiveSpeedMs = if (isStationary) 0.0 else (predictedMs ?: 0.0) * trustDecay
-
-                val statusText = if (isStationary) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h)"
-                _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
-
-                if (!isStationary) {
-                    // Bias-aware update: a bias calibrated during earlier
-                    // GPS-available driving de-biases this reading.
-                    fusionFilter.updateModelVelocityObservation(effectiveSpeedMs, SPEED_MODEL_MEASUREMENT_NOISE)
-                }
+            // Dead reckoning (GPS off): hold the last GPS speed, zero only
+            // on a confirmed stop — see outageSpeedMs for why not the model.
+            // The model still runs so its output is logged for retraining.
+            lastModelPredictionMs = model?.predictVelocityMs()
+            val stopped = isStationaryNow
+            val effectiveSpeedMs = outageSpeedMs(heldGpsSpeedMs, outageStationaryTicks)
+            val statusText = if (stopped) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h, held)"
+            _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
+            if (!stopped) {
+                fusionFilter.updateVelocityObservation(effectiveSpeedMs, 0.8)
             }
-            // No model at all: modelIndicatesStationary defaulted to
-            // true above, so the pre-predict zero-velocity update already
-            // covers this case.
+            // Stopped: the pre-predict zero-velocity update covered it.
         }
 
-        val fusionState = fusionFilter.getState()
+        var fusionState = fusionFilter.getState()
 
-        val stableRadius: Double = if (gnssIsLive) {
-            5.0 // GPS on: rock-solid calm confidence radius
-        } else {
-            // GPS off >14s: +30m over 10 minutes (0.05 m/s), stepping in 0.1m increments.
-            val lostSec = gnssAge?.let { max(it - 12, 0.0) } ?: 0.0
-            val deadReckonGrowth = 30.0 * (lostSec / 600.0)
-            val rawRadius = 5.0 + deadReckonGrowth
-            (rawRadius * 10).roundToInt() / 10.0
-        }
+        outageDistanceM = if (gpsFixIsFresh) 0.0 else outageDistanceM + fusionState.v * dt
+        val stableRadius = if (gpsFixIsFresh) 5.0 else outageRadiusM(outageDistanceM)
 
         val uptimeSec = (now - mountedAtMs) / 1000.0
         val inertialOnly = gnssAge?.let { it > 14 } ?: (uptimeSec > 12)
@@ -897,20 +985,28 @@ class TrackingService : Service(), SensorEventListener {
             compassNeedsCalibration = magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW,
         )
 
-        // GPS-live <-> dead-reckoning transition handling.
-        if (!gnssIsLive && !wasInertial) {
-            // Outage just started: re-anchor origin to current position, reset filter to (0,0).
-            smoothLatLon?.let { current ->
-                originLatLon = LatLon(current.lat, current.lon)
-                fusionFilter.resetPosition(0.0, 0.0)
+        // GPS <-> dead-reckoning hand-over, as soon as the fix goes stale
+        // (FRESH_GPS_FIX_S), not after the 14 s "GNSS lost" status delay:
+        // for those 14 s the marker used to sit frozen on the last fix
+        // (~200 m behind at 50 km/h), and dead reckoning then restarted
+        // from there. Re-anchor at the filter's own estimate instead, which
+        // has kept moving since the last fix.
+        if (!gpsFixIsFresh && !wasInertial) {
+            originLatLon?.let { o ->
+                val here = localXYToLatLon(fusionState.x, fusionState.y, o.lat, o.lon)
+                if (here.lat.isFinite() && here.lon.isFinite()) {
+                    originLatLon = here
+                    fusionFilter.setPosition(0.0, 0.0) // keeps the speed
+                    fusionState = fusionFilter.getState()
+                }
             }
             wasInertial = true
-        } else if (gnssIsLive && wasInertial) {
+        } else if (gpsFixIsFresh && wasInertial) {
             wasInertial = false
         }
 
         val anchoredOrigin = originLatLon ?: return
-        if (gnssIsLive && targetLatLon != null) {
+        if (gpsFixIsFresh && targetLatLon != null) {
             // GPS live: direct 1:1 sync with the fix, zero lag.
             smoothLatLon = targetLatLon
             _state.value = _state.value.copy(fusedLatLon = targetLatLon)

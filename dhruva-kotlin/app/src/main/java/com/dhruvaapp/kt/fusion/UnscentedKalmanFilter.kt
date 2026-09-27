@@ -165,6 +165,16 @@ class UnscentedFusionFilter(config: FusionConfig = FusionConfig()) {
         return if (raw.isFinite()) raw else 0.0
     }
 
+    /** Moves the position estimate only: speed, bias and covariance are kept.
+     * For re-anchoring the local frame mid-drive and for weak corrections
+     * toward network fixes — resetPosition() zeroes the speed, which made
+     * the speed dip at every GPS loss. */
+    fun setPosition(x: Double, y: Double) {
+        if (!x.isFinite() || !y.isFinite()) return
+        state = doubleArrayOf(x, y, state[2], state[3])
+        lastGoodState = state
+    }
+
     fun resetPosition(x: Double, y: Double) {
         // Bias is NOT reset — see TS header: resetPosition() fires on the
         // first GPS fix (establishing the origin), unrelated to whether an

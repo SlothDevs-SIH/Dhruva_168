@@ -18,6 +18,8 @@ internal val DRIVE_CSV_COLUMNS = listOf(
     "gnss_age_s", "inertial", "blackout", "display_rot",
     "gps_lat", "gps_lon", "gps_acc", "gps_speed", "gps_bearing", "gps_course_usable",
     "bo_duration_s", "bo_true_path_m", "bo_error_m", "bo_drift_pct",
+    // appended (older CSVs stop before this): raw speed-model output
+    "model_kmh",
 )
 
 /** Drift of one blackout: position error at the end over the distance
