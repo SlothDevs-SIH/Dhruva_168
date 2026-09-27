@@ -68,6 +68,37 @@ object DriveUpload {
         WorkManager.getInstance(context)
             .enqueueUniqueWork("drive-upload:${file.absolutePath}", ExistingWorkPolicy.KEEP, request)
     }
+
+    private const val UPLOADED_PREFS = "drive_uploaded_files"
+
+    internal fun markUploaded(context: Context, file: File) {
+        context.getSharedPreferences(UPLOADED_PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(file.absolutePath, file.length()).apply()
+    }
+
+    /** Recordings to (re)send: not yet uploaded at their current size, and
+     * finished (untouched for a minute, so a recording in progress is left
+     * alone). */
+    internal fun pendingRecordings(files: List<File>, uploadedSize: (String) -> Long?, nowMs: Long): List<File> =
+        files.filter { f ->
+            (f.extension == "csv" || f.extension == "mp4") && f.length() > 0 &&
+                nowMs - f.lastModified() > 60_000 && uploadedSize(f.absolutePath) != f.length()
+        }
+
+    /**
+     * Queues every recording on this phone that never reached the team
+     * Drive — e.g. drives recorded with a build that had no upload address,
+     * whose "upload" went to the tester's own Drive. Safe to call on every
+     * app start: the unique-work policy and the uploaded list stop repeats.
+     */
+    fun enqueuePending(context: Context) {
+        if (!isConfigured()) return
+        val prefs = context.getSharedPreferences(UPLOADED_PREFS, Context.MODE_PRIVATE)
+        val files = recordingsDir(context).listFiles()?.toList().orEmpty()
+        for (f in pendingRecordings(files, { p -> prefs.getLong(p, -1L).takeIf { it >= 0 } }, System.currentTimeMillis())) {
+            enqueue(context, f, if (f.extension == "mp4") KIND_VIDEO else KIND_CSV)
+        }
+    }
 }
 
 class DriveUploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -88,6 +119,7 @@ class DriveUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
             when (upload(file, kind)) {
                 Outcome.DONE -> {
                     sessions.edit().remove(path).apply()
+                    DriveUpload.markUploaded(applicationContext, file)
                     notify(file, "Uploaded to Google Drive")
                     Result.success()
                 }

@@ -415,7 +415,7 @@ class TrackingService : Service(), SensorEventListener {
     /** Starts logging raw sensors, every GPS fix and the app's own output
      * to recordingsDir()/<baseName>.csv, with automatic GPS blackout tests.
      * Returns the file name, or null if it failed. */
-    fun startRecording(baseName: String): String? {
+    fun startRecording(baseName: String, autoGpsTests: Boolean = true): String? {
         if (recorder != null) return recorder?.file?.name
         val rec = runCatching { DriveRecorder(recordingsDir(this), baseName) }.getOrElse {
             android.util.Log.e("TrackingService", "drive recorder failed to open", it)
@@ -423,7 +423,8 @@ class TrackingService : Service(), SensorEventListener {
         }
         val now = System.currentTimeMillis()
         blackoutEndsAtMs = 0L
-        nextBlackoutAtMs = now + FIRST_BLACKOUT_DELAY_MS
+        // Off = record only; real tunnels are still scored (scoreRealOutage).
+        nextBlackoutAtMs = if (autoGpsTests) now + FIRST_BLACKOUT_DELAY_MS else Long.MAX_VALUE
         recorder = rec
         _state.value = _state.value.copy(
             recording = true,

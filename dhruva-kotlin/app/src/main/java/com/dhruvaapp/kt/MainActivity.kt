@@ -93,7 +93,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-private const val GOOGLE_DRIVE_PACKAGE = "com.google.android.apps.docs"
 private const val MAP_STYLE_URL ="https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
 private const val POSITION_SOURCE_ID = "dhruva-position-source"
 private const val POSITION_PULSE_LAYER_ID = "dhruva-position-pulse-layer"
@@ -294,6 +293,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // Send any finished drive recordings that never reached the team Drive.
+        DriveUpload.enqueuePending(applicationContext)
         applyStatusBarInsets()
 
         binding.mapView.onCreate(savedInstanceState)
@@ -491,6 +492,7 @@ class MainActivity : AppCompatActivity() {
     /** Recording name chosen in the dialog, waiting for the screen-capture
      * consent result. */
     private var pendingRecordingBase: String? = null
+    private var pendingAutoTests = true
 
     private val screenCaptureLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val base = pendingRecordingBase ?: return@registerForActivityResult
@@ -507,7 +509,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             android.widget.Toast.makeText(this, R.string.screen_record_declined, android.widget.Toast.LENGTH_LONG).show()
         }
-        beginDriveRecording(base)
+        beginDriveRecording(base, pendingAutoTests)
     }
 
     private fun toggleDriveRecording() {
@@ -533,11 +535,16 @@ class MainActivity : AppCompatActivity() {
             text = getString(R.string.record_screen_too)
             isChecked = true
         }
+        val withTests = android.widget.CheckBox(this).apply {
+            text = getString(R.string.auto_gps_tests)
+            isChecked = true
+        }
         val box = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(pad, pad / 2, pad, 0)
             addView(input)
             addView(withVideo)
+            addView(withTests)
         }
         com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
             .setTitle(R.string.recording_name_title)
@@ -547,18 +554,19 @@ class MainActivity : AppCompatActivity() {
                 val base = uniqueRecordingBase(recordingsDir(this), sanitizeRecordingName(input.text?.toString()))
                 if (withVideo.isChecked) {
                     pendingRecordingBase = base
+                    pendingAutoTests = withTests.isChecked
                     val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
                     screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
                 } else {
-                    beginDriveRecording(base)
+                    beginDriveRecording(base, withTests.isChecked)
                 }
             }
             .show()
     }
 
-    private fun beginDriveRecording(base: String) {
+    private fun beginDriveRecording(base: String, autoTests: Boolean) {
         val service = trackingService ?: return
-        val name = service.startRecording(base)
+        val name = service.startRecording(base, autoTests)
         val msg = if (name != null) getString(R.string.recording_started, name) else getString(R.string.recording_failed)
         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
         // Keep the screen on while recording: a dozing phone throttles
@@ -577,30 +585,16 @@ class MainActivity : AppCompatActivity() {
             DriveUpload.enqueue(applicationContext, file, DriveUpload.KIND_CSV)
             android.widget.Toast.makeText(this, getString(R.string.recording_uploading, file.nameWithoutExtension), android.widget.Toast.LENGTH_LONG).show()
         } else {
-            android.widget.Toast.makeText(this, getString(R.string.recording_stopped, file.name), android.widget.Toast.LENGTH_LONG).show()
-            uploadRecordingToDrive(file)
-        }
-    }
-
-    /** Fallback when no upload endpoint is built in: Google Drive's own
-     * "Upload to Drive" screen for the CSV (or the share sheet). */
-    private fun uploadRecordingToDrive(file: java.io.File) {
-        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/csv"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, file.name)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        val toDrive = Intent(send).setPackage(GOOGLE_DRIVE_PACKAGE)
-        try {
-            startActivity(toDrive)
-        } catch (_: android.content.ActivityNotFoundException) {
-            startActivity(Intent.createChooser(send, file.name))
+            // No team upload address in this build. Deliberately NOT the Drive
+            // app's own upload screen: that saved testers' drives into their
+            // own Drive accounts instead of the team's. The files stay on the
+            // phone and go up automatically once a team build is installed.
+            android.widget.Toast.makeText(this, getString(R.string.recording_saved_no_upload, file.name), android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
     private var shownBlackoutResults = 0
+    private var lastTestRunning = false
 
     private fun renderRecordingStatus(s: DhruvaFusionState) {
         binding.recordDriveButton.text = getString(if (s.recording) R.string.stop_recording else R.string.record_drive)
@@ -626,6 +620,7 @@ class MainActivity : AppCompatActivity() {
             when {
                 s.testBlackoutEndsAtMs != 0L ->
                     append(" · GPS OFF test: ").append(mmss(s.testBlackoutEndsAtMs - now)).append(" left")
+                s.nextTestBlackoutAtMs == Long.MAX_VALUE -> append(" · GPS tests off")
                 s.nextTestBlackoutAtMs > now ->
                     append(" · next GPS test in ").append(mmss(s.nextTestBlackoutAtMs - now))
                 else -> append(" · GPS test starts when driving")
@@ -1865,8 +1860,14 @@ class MainActivity : AppCompatActivity() {
         // Display only (the fusion filter is untouched): a still phone's
         // fused speed jitters around 0.3-0.8 m/s, which showed as
         // "Driving 1-3 km/h". Below 2.5 km/h (under walking pace) show 0.
-        val isStationary = fused == null || fused.v < DISPLAY_STOPPED_BELOW_MS
-        val liveSpeedKmh = if (fused != null) fused.v * 3.6 else 0.0
+        // The speed the tracker actually uses: the live GPS (Doppler) speed
+        // while GPS works, the held speed without it. The filter's own
+        // speed trails GPS by up to ~20% while accelerating (a tester's
+        // bike at a GPS-measured 50 km/h showed ~40), so it is only the
+        // fallback before the first reading.
+        val speedMs = s.modelVelocityKmh?.let { it / 3.6 } ?: fused?.v
+        val isStationary = speedMs == null || speedMs < DISPLAY_STOPPED_BELOW_MS
+        val liveSpeedKmh = (speedMs ?: 0.0) * 3.6
 
         binding.speedNumber.text = if (isStationary) "0" else Math.round(liveSpeedKmh).toString()
 
@@ -1891,7 +1892,17 @@ class MainActivity : AppCompatActivity() {
             android.widget.Toast.makeText(this, R.string.calibrate_compass_hint, android.widget.Toast.LENGTH_LONG).show()
         }
 
-        binding.gnssStatusText.text = if (s.isInertialOnly) {
+        val testRunning = s.testBlackoutEndsAtMs != 0L
+        if (testRunning && !lastTestRunning) {
+            android.widget.Toast.makeText(this, R.string.gps_test_started, android.widget.Toast.LENGTH_LONG).show()
+        }
+        lastTestRunning = testRunning
+        binding.gnssStatusText.text = if (testRunning) {
+            // Testers took the held speed during a GPS-off test for a bug
+            // ("GPS is on but speed is stuck"): say plainly what is happening.
+            val left = ((s.testBlackoutEndsAtMs - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+            getString(R.string.gps_test_status, left)
+        } else if (s.isInertialOnly) {
             buildString {
                 append(getString(R.string.gnss_lost_inertial))
                 s.gnssAgeSec?.let { append(" · ${Math.round(it)}s") }
@@ -1911,7 +1922,7 @@ class MainActivity : AppCompatActivity() {
             "${getString(R.string.gnss_live)} · ${if (s.gpsStatus == "live") "±${accuracyM}m" else s.gpsStatus}"
         }
         binding.gnssStatusText.setTextColor(
-            ContextCompat.getColor(this, if (s.isInertialOnly) R.color.status_warning else R.color.text_muted),
+            ContextCompat.getColor(this, if (s.isInertialOnly || testRunning) R.color.status_warning else R.color.text_muted),
         )
 
         binding.languageQuickButton.text = "🌐 ${viewModel.uiState.value.languageCode.uppercase()}"
