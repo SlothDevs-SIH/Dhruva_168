@@ -4,9 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.dhruvaapp.kt.fusion.computeIsStationary
 import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.gpu.CompatibilityList
-import org.tensorflow.lite.gpu.GpuDelegate
-import org.tensorflow.lite.nnapi.NnApiDelegate
 import java.io.FileInputStream
 import java.nio.MappedByteBuffer
 import java.nio.channels.FileChannel
@@ -68,34 +65,16 @@ private fun loadModelFile(context: Context): MappedByteBuffer {
     }
 }
 
-/** Tries NNAPI, then GPU, then falls back to plain CPU — catches and logs
- * rather than crashing if a delegate isn't actually usable on this device. */
+/** Plain CPU (XNNPACK) only. The NNAPI/GPU delegates were tried first
+ * before 2026-09-27, when a tester's vivo phone crashed on every launch
+ * right after install: vendor NNAPI/GPU drivers can crash *natively* on
+ * LSTM graphs, which no try/catch can stop — it kills the whole app. The
+ * model is 194 KB; one CPU inference is well under a millisecond, so the
+ * accelerators bought nothing but that risk. */
 private fun createInterpreter(context: Context): Interpreter {
-    val modelBuffer = loadModelFile(context)
-
-    try {
-        val options = Interpreter.Options().addDelegate(NnApiDelegate())
-        val interpreter = Interpreter(modelBuffer, options)
-        Log.i(TAG, "Loaded speed model with NNAPI delegate (hardware-accelerated)")
-        return interpreter
-    } catch (e: Exception) {
-        Log.w(TAG, "NNAPI delegate unavailable (${e.message}), trying GPU delegate")
-    }
-
-    try {
-        val compatList = CompatibilityList()
-        if (compatList.isDelegateSupportedOnThisDevice) {
-            val options = Interpreter.Options().addDelegate(GpuDelegate())
-            val interpreter = Interpreter(modelBuffer, options)
-            Log.i(TAG, "Loaded speed model with GPU delegate (hardware-accelerated)")
-            return interpreter
-        }
-    } catch (e: Exception) {
-        Log.w(TAG, "GPU delegate unavailable (${e.message}), falling back to CPU")
-    }
-
-    Log.i(TAG, "Loaded speed model on plain CPU interpreter (no hardware delegate)")
-    return Interpreter(modelBuffer)
+    val options = Interpreter.Options().setNumThreads(1)
+    Log.i(TAG, "Loading speed model on the CPU interpreter")
+    return Interpreter(loadModelFile(context), options)
 }
 
 /**

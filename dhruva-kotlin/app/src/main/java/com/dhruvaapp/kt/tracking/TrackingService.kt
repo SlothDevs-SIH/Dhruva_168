@@ -540,8 +540,12 @@ class TrackingService : Service(), SensorEventListener {
         }
         readDisplayRotation()
         locationRepository = LocationRepository(applicationContext)
-        speedModel = SpeedModel(applicationContext)
-        _state.value = _state.value.copy(modelStatus = "loaded, filling window…")
+        // The speed model is optional (outage speed is held GPS speed): a
+        // phone that can't load it must still navigate, not crash.
+        speedModel = runCatching { SpeedModel(applicationContext) }
+            .onFailure { android.util.Log.e("TrackingService", "speed model failed to load; continuing without it", it) }
+            .getOrNull()
+        _state.value = _state.value.copy(modelStatus = if (speedModel != null) "loaded, filling window…" else "speed model unavailable")
     }
 
     @Volatile

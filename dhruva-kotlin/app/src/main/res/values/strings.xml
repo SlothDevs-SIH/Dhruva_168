@@ -106,6 +106,10 @@
     <string name="recording_name_hint">e.g. baner_road_evening</string>
     <string name="record_screen_too">Also record the screen (proof video)</string>
     <string name="start_recording">Start</string>
+    <string name="crash_title">DHRUVA closed unexpectedly</string>
+    <string name="crash_info">Please tap Share and send this report to the DHRUVA team on WhatsApp — it tells us exactly what went wrong on this phone.</string>
+    <string name="crash_share">Share report</string>
+    <string name="crash_retry">Try opening DHRUVA again</string>
     <string name="recording_saved_no_upload">Saved %1$s on this phone. This app build has no team upload set up, so nothing was uploaded — install the team APK and it uploads automatically.</string>
     <string name="gps_test_started">GPS test: the app now ignores GPS for 60 s on purpose to test itself. Speed and position are estimated.</string>
     <string name="gps_test_status">GPS TEST · GPS ignored on purpose · %1$ds left</string>

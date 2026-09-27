@@ -36,6 +36,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Safe-mode crash report screen (CrashReport.kt): no map, no tracking. -->
+        <activity
+            android:name=".CrashReportActivity"
+            android:exported="false" />
+
         <!-- Day 2-3: owns the 10Hz fusion tick loop. foregroundServiceType
              "location" + FOREGROUND_SERVICE_LOCATION is required on API 34+
              — see TrackingService.kt. -->

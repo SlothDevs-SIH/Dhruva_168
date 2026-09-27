@@ -291,10 +291,45 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Crash reporting (see CrashReport): two crashed launches in a row
+        // open the report screen instead — no map, no tracking — so the
+        // tester can share why.
+        // Read on every onCreate (the screen is recreated right after start
+        // to apply theme/language); only a real launch counts toward safe mode.
+        val crashReport = CrashReport.pendingReport(this)
+        if (savedInstanceState == null) {
+            val safeMode = CrashReport.onLaunch(this)
+            if (safeMode) {
+                startActivity(
+                    Intent(this, CrashReportActivity::class.java)
+                        .putExtra(CrashReportActivity.EXTRA_REPORT, crashReport ?: "The app closed twice right after starting, but Android recorded no details."),
+                )
+                finish()
+                return
+            }
+            android.os.Handler(mainLooper).postDelayed({ CrashReport.markCleanLaunch(this) }, CrashReport.CLEAN_AFTER_MS)
+        }
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         // Send any finished drive recordings that never reached the team Drive.
         DriveUpload.enqueuePending(applicationContext)
+        // One earlier crash (app still starts): offer the report once.
+        crashReport?.let { report ->
+            com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.crash_title)
+                .setMessage(R.string.crash_info)
+                .setNegativeButton(android.R.string.cancel) { _, _ -> CrashReport.acknowledge(this) }
+                .setPositiveButton(R.string.crash_share) { _, _ ->
+                    CrashReport.acknowledge(this)
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "DHRUVA crash report")
+                        putExtra(Intent.EXTRA_TEXT, report.take(60_000))
+                    }
+                    startActivity(Intent.createChooser(send, getString(R.string.crash_share)))
+                }
+                .show()
+        }
         applyStatusBarInsets()
 
         binding.mapView.onCreate(savedInstanceState)
@@ -1997,38 +2032,38 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        binding.mapView.onStart()
+        if (::binding.isInitialized) binding.mapView.onStart()
     }
 
     override fun onResume() {
         super.onResume()
-        binding.mapView.onResume()
+        if (::binding.isInitialized) binding.mapView.onResume()
     }
 
     override fun onPause() {
-        binding.mapView.onPause()
+        if (::binding.isInitialized) binding.mapView.onPause()
         super.onPause()
     }
 
     override fun onStop() {
-        binding.mapView.onStop()
+        if (::binding.isInitialized) binding.mapView.onStop()
         super.onStop()
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        binding.mapView.onLowMemory()
+        if (::binding.isInitialized) binding.mapView.onLowMemory()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        binding.mapView.onSaveInstanceState(outState)
+        if (::binding.isInitialized) binding.mapView.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
         super.onDestroy()
         pulseAnimator?.cancel()
-        binding.mapView.onDestroy()
+        if (::binding.isInitialized) binding.mapView.onDestroy()
         voiceGuidance.shutdown()
         if (bound) {
             unbindService(connection)
