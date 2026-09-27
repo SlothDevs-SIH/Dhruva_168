@@ -134,15 +134,29 @@ internal const val MODEL_BLEND_SHARE = 0.5
 /** Time constant of the per-phone model offset learned while GPS is live. */
 internal const val MODEL_OFFSET_TAU_S = 30.0
 
+/** Moving-GPS time the offset must have been learned over before the model
+ * may take part. Found 2026-09-27: at walking pace the offset never learned,
+ * so the raw model (~47 km/h on this phone) went in as-is and a still phone
+ * showed 0.5 x 47 = ~24 km/h during a GPS loss. */
+internal const val MODEL_OFFSET_MIN_LEARNED_S = 60.0
+
 /**
  * Outage speed: a blend of the held GPS speed and the model's speed with
  * this phone's offset removed (the model reads a steady amount high or low
  * per phone/mount, but follows speed changes). 0 on a confirmed stop; the
  * held speed alone when the model has no output.
  */
-internal fun blendedOutageSpeedMs(heldGpsSpeedMs: Double, modelMs: Double?, modelOffsetMs: Double, stationaryTicks: Int): Double {
+internal fun blendedOutageSpeedMs(
+    heldGpsSpeedMs: Double,
+    modelMs: Double?,
+    modelOffsetMs: Double,
+    stationaryTicks: Int,
+    offsetLearnedS: Double,
+): Double {
     if (stationaryTicks >= OUTAGE_STOP_CONFIRM_TICKS) return 0.0
     if (modelMs == null || !modelMs.isFinite()) return heldGpsSpeedMs
+    // Without a learned offset the raw model is tens of km/h off: hold only.
+    if (offsetLearnedS < MODEL_OFFSET_MIN_LEARNED_S) return heldGpsSpeedMs
     val corrected = max(0.0, modelMs - modelOffsetMs)
     return (1 - MODEL_BLEND_SHARE) * heldGpsSpeedMs + MODEL_BLEND_SHARE * corrected
 }
@@ -439,6 +453,7 @@ class TrackingService : Service(), SensorEventListener {
     private var outageDistanceM = 0.0 // driven since the last fresh fix
     private var lastModelPredictionMs: Double? = null // raw model output, logged for retraining
     private var modelOffsetMs = 0.0 // this phone's model offset (model - GPS), learned while GPS is live
+    private var modelOffsetLearnedS = 0.0 // moving-GPS seconds the offset has been learned over
     private var lastAccurateFixTimeMs = 0L
     private var routeHeadingSegmentHint: Int? = null
 
@@ -1051,6 +1066,7 @@ class TrackingService : Service(), SensorEventListener {
             // moving (a stopped window short-circuits the model to 0).
             if (modelPredictionMs != null && gpsFixIsFresh && gpsSpeedIsTrustworthy && currentSpeedMs > 2.0) {
                 modelOffsetMs = updatedModelOffsetMs(modelOffsetMs, modelPredictionMs, currentSpeedMs, dt)
+                modelOffsetLearnedS += dt
             }
             val modelFallbackMs = modelPredictionMs ?: 0.0
             val effectiveSpeedMs = if (isStationary) {
@@ -1081,8 +1097,11 @@ class TrackingService : Service(), SensorEventListener {
             // MODEL_BLEND_SHARE for the evidence).
             lastModelPredictionMs = model?.predictVelocityMs()
             val stopped = isStationaryNow
-            val effectiveSpeedMs = blendedOutageSpeedMs(heldGpsSpeedMs, lastModelPredictionMs, modelOffsetMs, outageStationaryTicks)
-            val statusText = if (stopped) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h, GPS+ML)"
+            val effectiveSpeedMs = blendedOutageSpeedMs(
+                heldGpsSpeedMs, lastModelPredictionMs, modelOffsetMs, outageStationaryTicks, modelOffsetLearnedS,
+            )
+            val source = if (modelOffsetLearnedS >= MODEL_OFFSET_MIN_LEARNED_S) "GPS+ML" else "held"
+            val statusText = if (stopped) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h, $source)"
             _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
             if (!stopped) {
                 fusionFilter.updateVelocityObservation(effectiveSpeedMs, 0.8)

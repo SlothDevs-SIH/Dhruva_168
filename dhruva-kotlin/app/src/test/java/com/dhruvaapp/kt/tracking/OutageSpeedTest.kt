@@ -24,13 +24,22 @@ class OutageSpeedTest {
 
     @Test
     fun `GPS+ML outage speed blends held speed with the offset-corrected model`() {
+        val learned = MODEL_OFFSET_MIN_LEARNED_S
         // Held 10 m/s; model reads 18 on a phone whose offset is +6 -> 12 corrected.
-        assertEquals(0.5 * 10 + 0.5 * 12, blendedOutageSpeedMs(10.0, 18.0, 6.0, 0), 1e-9)
+        assertEquals(0.5 * 10 + 0.5 * 12, blendedOutageSpeedMs(10.0, 18.0, 6.0, 0, learned), 1e-9)
         // A confirmed stop still wins.
-        assertEquals(0.0, blendedOutageSpeedMs(10.0, 18.0, 6.0, OUTAGE_STOP_CONFIRM_TICKS), 1e-9)
+        assertEquals(0.0, blendedOutageSpeedMs(10.0, 18.0, 6.0, OUTAGE_STOP_CONFIRM_TICKS, learned), 1e-9)
         // No model output: held speed only; corrected speed never negative.
-        assertEquals(10.0, blendedOutageSpeedMs(10.0, null, 6.0, 0), 1e-9)
-        assertEquals(5.0, blendedOutageSpeedMs(10.0, 2.0, 6.0, 0), 1e-9)
+        assertEquals(10.0, blendedOutageSpeedMs(10.0, null, 6.0, 0, learned), 1e-9)
+        assertEquals(5.0, blendedOutageSpeedMs(10.0, 2.0, 6.0, 0, learned), 1e-9)
+    }
+
+    @Test
+    fun `without a learned offset the raw model is not used`() {
+        // The reported bug: still phone (held 0), raw model 47 km/h, offset
+        // never learned -> showed ~24 km/h. Must stay at the held speed.
+        assertEquals(0.0, blendedOutageSpeedMs(0.0, 47 / 3.6, 0.0, 0, offsetLearnedS = 0.0), 1e-9)
+        assertEquals(10.0, blendedOutageSpeedMs(10.0, 47 / 3.6, 0.0, 0, offsetLearnedS = 59.0), 1e-9)
     }
 
     @Test
