@@ -19,6 +19,7 @@ Writes cv_windows.csv (every window) and cv_summary.json to DHRUVA_MODEL_OUT.
 """
 import argparse
 import json
+import re
 import time
 from pathlib import Path
 
@@ -34,8 +35,18 @@ from train_speed_model import build_model
 BASE_MODEL = Path(__file__).parent / "speed_model.keras"
 
 
+def is_duplicate_copy(p: Path) -> bool:
+    """"name (1).csv" is an upload retry only if "name.csv" has the same size;
+    otherwise it is a different drive whose name clashed by letter case."""
+    m = re.match(r"^(.*) \(\d+\)$", p.stem)
+    if not m:
+        return False
+    orig = p.with_name(m.group(1) + p.suffix)
+    return orig.exists() and orig.stat().st_size == p.stat().st_size
+
+
 def load_own(level: bool) -> dict:
-    paths = [p for p in sorted(own.DRIVE_DIR.glob("*.csv")) if "(" not in p.name and p.name not in own.SKIP]
+    paths = [p for p in sorted(own.DRIVE_DIR.glob("*.csv")) if not is_duplicate_copy(p) and p.name not in own.SKIP]
     paths += [p for p in own.EXTRA_CSVS if p.exists()]
     drives = {}
     for p in paths:
