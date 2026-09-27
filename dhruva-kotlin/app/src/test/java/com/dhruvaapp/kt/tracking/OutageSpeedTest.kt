@@ -35,6 +35,21 @@ class OutageSpeedTest {
     }
 
     @Test
+    fun `held speed mixes the last reading with the 30 s average`() {
+        val w = RecentSpeedWindow(HOLD_AVERAGE_WINDOW_MS)
+        // 20 s stopped at a signal, then 10 s at 10 m/s: mean over 30 s = 10/3.
+        var t = 0L
+        repeat(200) { w.add(t, 0.0); t += 100 }
+        repeat(100) { w.add(t, 10.0); t += 100 }
+        val mean = w.mean(t)!!
+        assertEquals(10.0 / 3, mean, 0.05)
+        assertEquals(0.5 * 10 + 0.5 * mean, holdSpeedMs(10.0, mean), 1e-9)
+        // Older samples fall out of the window.
+        repeat(300) { w.add(t, 10.0); t += 100 }
+        assertEquals(10.0, w.mean(t)!!, 1e-9)
+    }
+
+    @Test
     fun `without a learned offset the raw model is not used`() {
         // The reported bug: still phone (held 0), raw model 47 km/h, offset
         // never learned -> showed ~24 km/h. Must stay at the held speed.

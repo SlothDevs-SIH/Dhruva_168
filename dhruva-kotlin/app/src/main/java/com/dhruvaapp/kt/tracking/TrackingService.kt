@@ -123,6 +123,42 @@ internal fun shouldIgnoreCoarseFix(accuracyM: Double, lastAccurateFixMs: Long, f
 internal fun outageSpeedMs(heldGpsSpeedMs: Double, stationaryTicks: Int): Double =
     if (stationaryTicks >= OUTAGE_STOP_CONFIRM_TICKS) 0.0 else heldGpsSpeedMs
 
+/** Window of the recent-speed average mixed into the held speed. */
+internal const val HOLD_AVERAGE_WINDOW_MS = 30_000L
+
+/**
+ * Speed held through a GPS loss: half the last GPS speed, half the mean GPS
+ * speed of the last 30 s (stops included). ml/held_speed_eval.py on 148 60 s
+ * and 60 120 s GPS-good windows from 38 team drives: worst-quarter drift
+ * 26.7% -> 22.8% (60 s) and 29.0% -> 23.1% (120 s), median unchanged
+ * (11.0 -> 11.2%, 12.1 -> 10.7%). The last reading alone over-trusts one
+ * moment of stop-and-go traffic.
+ */
+internal fun holdSpeedMs(lastMs: Double, recentMeanMs: Double): Double = 0.5 * lastMs + 0.5 * recentMeanMs
+
+/** Time-weighted-by-sample mean of speeds over a sliding window (10 Hz samples). */
+internal class RecentSpeedWindow(private val windowMs: Long) {
+    private val samples = ArrayDeque<Pair<Long, Double>>()
+    private var sum = 0.0
+
+    fun add(tMs: Long, speedMs: Double) {
+        samples.addLast(tMs to speedMs)
+        sum += speedMs
+        trim(tMs)
+    }
+
+    fun mean(nowMs: Long): Double? {
+        trim(nowMs)
+        return if (samples.isEmpty()) null else sum / samples.size
+    }
+
+    private fun trim(nowMs: Long) {
+        while (samples.isNotEmpty() && nowMs - samples.first().first > windowMs) {
+            sum -= samples.removeFirst().second
+        }
+    }
+}
+
 /** Share of the ML model in the outage speed (the rest is the held GPS
  * speed). Chosen by ml/blend_eval.py on 80 held-out GPS-off windows from 22
  * team drives with the mount-augmented IO-VNBD model
@@ -448,7 +484,8 @@ class TrackingService : Service(), SensorEventListener {
     private var smoothLatLon: LatLon? = null
     private var wasInertial = false
     private var lastTickMs: Long? = null
-    private var heldGpsSpeedMs = 0.0 // last trustworthy GPS speed, held through an outage
+    private var heldGpsSpeedMs = 0.0 // speed held through an outage (see holdSpeedMs)
+    private val recentGpsSpeeds = RecentSpeedWindow(HOLD_AVERAGE_WINDOW_MS)
     private var outageStationaryTicks = 0
     private var outageDistanceM = 0.0 // driven since the last fresh fix
     private var lastModelPredictionMs: Double? = null // raw model output, logged for retraining
@@ -1047,7 +1084,10 @@ class TrackingService : Service(), SensorEventListener {
         // covariance (the 2026-09-07 crash's failure class).
         val modelIndicatesStationary = model?.isLikelyStationary() ?: true
         outageStationaryTicks = if (modelIndicatesStationary) outageStationaryTicks + 1 else 0
-        if (gpsFixIsFresh && gpsSpeedIsTrustworthy) heldGpsSpeedMs = currentSpeedMs
+        if (gpsFixIsFresh && gpsSpeedIsTrustworthy) {
+            recentGpsSpeeds.add(now, currentSpeedMs)
+            heldGpsSpeedMs = holdSpeedMs(currentSpeedMs, recentGpsSpeeds.mean(now) ?: currentSpeedMs)
+        }
         val isStationaryNow = if (gnssIsLive) {
             if (gpsSpeedIsTrustworthy) currentSpeedMs < 0.25 else modelIndicatesStationary
         } else {
