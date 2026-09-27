@@ -30,3 +30,7 @@ ml/cand_*
 *.mp4
 *.MP4
 *.mov
+
+ml/own_drive_models/*.keras
+ml/own_drive_models/*.tflite
+ml/own_drive_models/*.log
