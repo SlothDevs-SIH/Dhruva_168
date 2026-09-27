@@ -61,11 +61,14 @@ def load_split(pairs: list[FilePair] | None = None) -> dict[str, list[FilePair]]
     """Returns {"train": [...], "val": [...], "test": [...]} of FilePairs."""
     pairs = pairs if pairs is not None else find_synchronised_pairs()
     names = json.loads(SPLIT_PATH.read_text())
-    by_name = {p.group: p for p in pairs}
-    missing = [g for part in names.values() for g in part if g not in by_name]
+    # splits.json was written on Windows ("a\\b"); compare separator-free so
+    # the same file works on Linux (Colab) too.
+    key = lambda g: g.replace("\\", "/")
+    by_name = {key(p.group): p for p in pairs}
+    missing = [g for part in names.values() for g in part if key(g) not in by_name]
     if missing:
         raise ValueError(f"splits.json names recordings not found under IOVNBD_ROOT: {missing[:3]}...")
-    return {k: [by_name[g] for g in v] for k, v in names.items()}
+    return {k: [by_name[key(g)] for g in v] for k, v in names.items()}
 
 
 if __name__ == "__main__":

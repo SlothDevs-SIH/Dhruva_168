@@ -21,6 +21,7 @@ Test drives (one per tester, never trained on) are scored on:
 """
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 
@@ -30,14 +31,18 @@ import tensorflow as tf
 
 from train_speed_model import build_model
 
-DRIVE_DIR = Path(r"G:\My Drive\SIH_168\DATA_CSV")
-EXTRA_CSVS = [Path.home() / "Downloads" / n for n in ("Shreyas_1.csv", "Shreyas_2.csv", "shreyas_3.csv")]
+# Own drive-recorder CSVs (the team Drive folder). Override for Colab:
+# DHRUVA_DRIVE_DIR=/content/drive/MyDrive/SIH_168/DATA_CSV
+DRIVE_DIR = Path(os.environ.get("DHRUVA_DRIVE_DIR", r"G:\My Drive\SIH_168\DATA_CSV"))
+# A tester's earlier recordings that only exist as downloads.
+_EXTRA_DIR = Path(os.environ.get("DHRUVA_EXTRA_DIR", str(Path.home() / "Downloads")))
+EXTRA_CSVS = [_EXTRA_DIR / n for n in ("Shreyas_1.csv", "Shreyas_2.csv", "shreyas_3.csv")]
 TEST_DRIVES = {"Ayush_5.csv", "Harsh_4.csv", "Shreyas_3.csv", "katraj.csv"}
 SKIP = {"harsh_test.csv", "test_ayush.csv", "Harsh_2.csv"}  # parked / a few seconds long
 WINDOW = 100
 STRIDE = 5
 FEATURES = ["ax", "ay", "az", "grx", "gry", "grz", "gx", "gy", "gz"]
-OUT = Path(__file__).parent / "own_drive_models"
+OUT = Path(os.environ.get("DHRUVA_MODEL_OUT", str(Path(__file__).parent / "own_drive_models")))
 
 
 def level_rotation(gravity: np.ndarray) -> np.ndarray:
