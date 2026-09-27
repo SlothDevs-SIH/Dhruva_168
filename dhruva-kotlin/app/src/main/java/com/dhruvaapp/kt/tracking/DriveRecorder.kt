@@ -22,6 +22,8 @@ internal val DRIVE_CSV_COLUMNS = listOf(
     "model_kmh",
     // heading diagnostics (the 180 deg arrow reports)
     "compass_err_deg", "mag_acc", "has_gps_course", "heading_trusted",
+    // GPS+ML outage speed: this phone's learned model offset
+    "model_offset_kmh",
 )
 
 /** Drift of one blackout: position error at the end over the distance

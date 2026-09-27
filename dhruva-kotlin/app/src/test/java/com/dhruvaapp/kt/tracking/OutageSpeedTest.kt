@@ -23,6 +23,24 @@ class OutageSpeedTest {
     }
 
     @Test
+    fun `GPS+ML outage speed blends held speed with the offset-corrected model`() {
+        // Held 10 m/s; model reads 18 on a phone whose offset is +6 -> 12 corrected.
+        assertEquals(0.5 * 10 + 0.5 * 12, blendedOutageSpeedMs(10.0, 18.0, 6.0, 0), 1e-9)
+        // A confirmed stop still wins.
+        assertEquals(0.0, blendedOutageSpeedMs(10.0, 18.0, 6.0, OUTAGE_STOP_CONFIRM_TICKS), 1e-9)
+        // No model output: held speed only; corrected speed never negative.
+        assertEquals(10.0, blendedOutageSpeedMs(10.0, null, 6.0, 0), 1e-9)
+        assertEquals(5.0, blendedOutageSpeedMs(10.0, 2.0, 6.0, 0), 1e-9)
+    }
+
+    @Test
+    fun `model offset converges to the phone's steady model-minus-GPS difference`() {
+        var offset = 0.0
+        repeat(3000) { offset = updatedModelOffsetMs(offset, modelMs = 17.0, gpsMs = 12.0, dtS = 0.1) } // 5 min
+        assertEquals(5.0, offset, 0.01)
+    }
+
+    @Test
     fun `network fixes are ignored while GNSS tracking is recent`() {
         val lastAccurate = 1_000_000L
         assertTrue(shouldIgnoreCoarseFix(200.0, lastAccurate, lastAccurate + 60_000))
