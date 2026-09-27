@@ -1009,13 +1009,16 @@ class TrackingService : Service(), SensorEventListener {
                 }
             }
         } else {
-            // Dead reckoning (GPS off): hold the last GPS speed, zero only
-            // on a confirmed stop — see outageSpeedMs for why not the model.
-            // The model still runs so its output is logged for retraining.
+            // Dead reckoning (GPS off): use the ML model prediction.
+            // (Previously this fell back to outageSpeedMs holding the last GPS speed).
             lastModelPredictionMs = model?.predictVelocityMs()
             val stopped = isStationaryNow
-            val effectiveSpeedMs = outageSpeedMs(heldGpsSpeedMs, outageStationaryTicks)
-            val statusText = if (stopped) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h, held)"
+            val effectiveSpeedMs = if (stopped) {
+                0.0
+            } else {
+                lastModelPredictionMs ?: heldGpsSpeedMs
+            }
+            val statusText = if (stopped) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h, ML)"
             _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
             if (!stopped) {
                 fusionFilter.updateVelocityObservation(effectiveSpeedMs, 0.8)
