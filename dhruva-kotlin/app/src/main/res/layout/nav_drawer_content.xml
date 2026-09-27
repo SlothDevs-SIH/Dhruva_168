@@ -180,7 +180,7 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <com.google.android.material.materialswitch.MaterialSwitch
+            <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/trafficSwitch"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"

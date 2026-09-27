@@ -95,7 +95,7 @@ import kotlin.math.sin
 
 private const val MAP_STYLE_URL ="https://tiles.openfreemap.org/styles/liberty" // same style as the RN app
 private const val POSITION_SOURCE_ID = "dhruva-position-source"
-private const val POSITION_PULSE_LAYER_ID = "dhruva-position-pulse-layer"
+private const val POSITION_HALO_LAYER_ID = "dhruva-position-halo-layer"
 private const val POSITION_LAYER_ID = "dhruva-position-layer"
 private const val POSITION_ARROW_LAYER_ID = "dhruva-position-arrow-layer"
 private const val DIRECTION_ARROW_IMAGE_ID = "dhruva-direction-arrow"
@@ -153,7 +153,6 @@ class MainActivity : AppCompatActivity() {
     private val searchDebounceHandler = Handler(Looper.getMainLooper())
     private var searchDebounceRunnable: Runnable? = null
     private var activeRoute: RouteData? = null
-    private var pulseAnimator: ValueAnimator? = null
     private lateinit var routeSheetBehavior: BottomSheetBehavior<*>
     private val offlinePackRepository by lazy { OfflineMapPackRepository(applicationContext, MAP_STYLE_URL) }
     private val voiceGuidance by lazy { VoiceGuidance(applicationContext) }
@@ -503,25 +502,12 @@ class MainActivity : AppCompatActivity() {
     /** Language quick-toggle + diagnostics toggle in the driver card — port
      * of DriverTopCard's onOpenLanguage/onToggleDiagnostics actions. */
     private fun setUpDriverCardActions() {
-        binding.languageQuickButton.setOnClickListener { showLanguagePicker() }
         val toggle = {
             showDiagnostics = !showDiagnostics
             binding.diagnosticsPanel.visibility = if (showDiagnostics) android.view.View.VISIBLE else android.view.View.GONE
-            binding.diagnosticsToggleButton.text = "⚙ ${getString(if (showDiagnostics) R.string.hide else R.string.info)}"
-            binding.diagnosticsToggleButton.setBackgroundResource(
-                if (showDiagnostics) R.drawable.bg_diag_toggle_active else R.drawable.bg_diag_toggle,
-            )
         }
-        binding.diagnosticsToggleButton.setOnClickListener { toggle() }
         binding.headingText.setOnClickListener { toggle() }
-        // Set the real initial label -- the layout XML's tools:text is a
-        // design-time-only placeholder (Android doesn't resolve @string/
-        // refs embedded inline within other literal text; the actual
-        // string was showing as literal "@string/info" on-device until
-        // this was set programmatically).
-        binding.diagnosticsToggleButton.text = "⚙ ${getString(R.string.info)}"
         binding.shareLocationButton.setOnClickListener { shareCurrentLocation() }
-        binding.recordDriveButton.setOnClickListener { toggleDriveRecording() }
     }
 
     /** Recording name chosen in the dialog, waiting for the screen-capture
@@ -632,10 +618,6 @@ class MainActivity : AppCompatActivity() {
     private var lastTestRunning = false
 
     private fun renderRecordingStatus(s: DhruvaFusionState) {
-        binding.recordDriveButton.text = getString(if (s.recording) R.string.stop_recording else R.string.record_drive)
-        binding.recordDriveButton.setBackgroundResource(
-            if (s.recording) R.drawable.bg_diag_toggle_active else R.drawable.bg_diag_toggle,
-        )
         if (s.blackoutResults.size > shownBlackoutResults) {
             android.widget.Toast.makeText(this, s.blackoutResults.last(), android.widget.Toast.LENGTH_LONG).show()
         }
@@ -1361,7 +1343,6 @@ class MainActivity : AppCompatActivity() {
                     drawer.trafficSwitch.isChecked = state.showTraffic
                 }
                 drawer.languageValue.text = state.languageCode.uppercase()
-                binding.languageQuickButton.text = "🌐 ${state.languageCode.uppercase()}"
                 // Offline status pill — port of App.tsx's headerRow pill
                 // (🌐 Online / 📡 Offline Mode, warn-tinted when offline).
                 binding.offlineStatusIcon.text = if (state.isOnline) "🌐" else "📡"
@@ -1727,17 +1708,12 @@ class MainActivity : AppCompatActivity() {
         )
 
         style.addSource(GeoJsonSource(POSITION_SOURCE_ID))
-        // Pulse ring first (renders underneath), then the solid dot, then
-        // the heading arrow on top — port of DhruvaMarker.tsx's layered
-        // pulseRing/markerCenter/arrow View stack. The pulse ring's
-        // radius/opacity are animated in code (startPulsingPositionRing())
-        // since MapLibre style layers have no built-in looping-animation
-        // primitive the way Animated.loop does.
+        // Translucent cyan halo underneath the actual indicator
         style.addLayer(
-            CircleLayer(POSITION_PULSE_LAYER_ID, POSITION_SOURCE_ID).withProperties(
-                PropertyFactory.circleRadius(POSITION_DOT_RADIUS),
-                PropertyFactory.circleColor("#00D9FF"), // COLORS.brandCyan
-                PropertyFactory.circleOpacity(0f),
+            CircleLayer(POSITION_HALO_LAYER_ID, POSITION_SOURCE_ID).withProperties(
+                PropertyFactory.circleRadius(POSITION_DOT_RADIUS * 2.5f),
+                PropertyFactory.circleColor("#00D9FF"), // Cyan
+                PropertyFactory.circleOpacity(0.3f), // Translucent
             ),
         )
         // User Location Indicator: Isosceles Triangle, rotated to true heading.
@@ -1757,15 +1733,9 @@ class MainActivity : AppCompatActivity() {
                 PropertyFactory.iconAllowOverlap(true),
                 PropertyFactory.iconIgnorePlacement(true),
                 PropertyFactory.iconSize(0.7f),
-                // Faded while the direction is unknown (no GPS travel yet and a
-                // disturbed compass): a confident arrow pointing 180 deg the
-                // wrong way was the reported bug.
-                PropertyFactory.iconOpacity(
-                    Expression.switchCase(Expression.get("trusted"), Expression.literal(1.0f), Expression.literal(0.3f)),
-                ),
+                PropertyFactory.iconOpacity(1.0f), // Triangle is always solid
             )
         )
-        startPulsingPositionRing(style)
     }
 
     /** Port of App.tsx's makeConfidenceCirclePolygon: a real geographic
@@ -1791,30 +1761,6 @@ class MainActivity : AppCompatActivity() {
         drawable.setBounds(0, 0, canvas.width, canvas.height)
         drawable.draw(canvas)
         return bitmap
-    }
-
-    /** Port of DhruvaMarker.tsx's 2s Animated.loop: scale 1->2.5, opacity
-     * 0.6->0.1->0 (keyframes at t=0/0.7/1). */
-    private fun startPulsingPositionRing(style: Style) {
-        pulseAnimator?.cancel()
-        pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2000
-            repeatCount = ValueAnimator.INFINITE
-            addUpdateListener { animator ->
-                val t = animator.animatedValue as Float
-                val radius = POSITION_DOT_RADIUS * (1f + t * 1.5f) // scale 1 -> 2.5
-                val opacity = if (t <= 0.7f) {
-                    0.6f - (0.6f - 0.1f) * (t / 0.7f)
-                } else {
-                    0.1f - 0.1f * ((t - 0.7f) / 0.3f)
-                }
-                style.getLayerAs<CircleLayer>(POSITION_PULSE_LAYER_ID)?.setProperties(
-                    PropertyFactory.circleRadius(radius),
-                    PropertyFactory.circleOpacity(opacity.coerceIn(0f, 1f)),
-                )
-            }
-            start()
-        }
     }
 
     private fun requestLocationPermissionsAndStart() {
@@ -1959,8 +1905,6 @@ class MainActivity : AppCompatActivity() {
         binding.gnssStatusText.setTextColor(
             ContextCompat.getColor(this, if (s.isInertialOnly || testRunning) R.color.status_warning else R.color.text_muted),
         )
-
-        binding.languageQuickButton.text = "🌐 ${viewModel.uiState.value.languageCode.uppercase()}"
     }
 
     private fun renderMapPosition(s: DhruvaFusionState) {
@@ -2062,7 +2006,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        pulseAnimator?.cancel()
         if (::binding.isInitialized) binding.mapView.onDestroy()
         voiceGuidance.shutdown()
         if (bound) {
