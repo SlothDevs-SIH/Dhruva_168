@@ -40,11 +40,17 @@ def main():
         est = t[(t.s >= a) & (t.s <= b)]
         tx, ty = xy(truth.gps_lat, truth.gps_lon)
         ex, ey = xy(est.app_lat, est.app_lon)
-        label = "GPS lost (real)" if r.type == "outage" else "GPS switched off (test)"
-        ax.plot(tx, ty, color=colors[i % 2], lw=3.5, zorder=2, label=f"True path — {label}")
+        if r.type == "outage":
+            # Real loss: no GPS in between, so only the fixes either side are
+            # known - draw them joined by a thin straight line, not a "path".
+            ax.plot([tx.iloc[0], tx.iloc[-1]], [ty.iloc[0], ty.iloc[-1]], color="#1E8A3C", lw=1.5, ls=":",
+                    zorder=2, label="Real GPS loss: last and next GPS fix (no GPS in between)")
+        else:
+            ax.plot(tx, ty, color="#1B2A6B", lw=3.5, zorder=2,
+                    label="GPS-off test: true path (real GPS logged, app ignored it)")
         ax.plot(ex, ey, color="#E8792B", lw=2, ls="--", zorder=3,
                 label="DHRUVA estimate (no GPS)" if i == 0 else None)
-        ax.scatter([tx.iloc[-1]], [ty.iloc[-1]], s=60, color=colors[i % 2], zorder=4)
+        ax.scatter([tx.iloc[-1]], [ty.iloc[-1]], s=60, color="#1E8A3C" if r.type == "outage" else "#1B2A6B", zorder=4)
         ax.scatter([ex.iloc[-1]], [ey.iloc[-1]], s=60, color="#E8792B", marker="X", zorder=5)
         ax.annotate(f"{r.bo_duration_s:.0f} s without GPS\n{r.bo_true_path_m:.0f} m driven\n"
                     f"off by {r.bo_error_m:.0f} m ({r.bo_drift_pct:.1f}%)",
