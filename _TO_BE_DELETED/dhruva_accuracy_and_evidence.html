@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DHRUVA — Accuracy, Precision &amp; Live Test Evidence</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#F6F7F9; --card:#FFFFFF; --ink:#141C28; --ink-mid:#4A566B; --ink-soft:#77839A;
+    --rule:#DDE1E8; --rule-soft:#EAEDF1;
+    --sig:#1D5FA8; --sig-bg:#E9F1FA;
+    --good:#1F8A57; --good-bg:#E7F6EE;
+    --warn:#9A5B0C; --warn-bg:#FBF0DF;
+    --f-disp:'Archivo',sans-serif; --f-body:'Source Serif 4',Georgia,serif; --f-mono:'IBM Plex Mono',monospace;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth; scroll-padding-top:24px;}
+  body{margin:0; background:var(--paper); color:var(--ink); font-family:var(--f-body); font-size:17px; line-height:1.68;}
+  .shell{display:grid; grid-template-columns:252px 1fr; gap:0; max-width:1200px; margin:0 auto;}
+  nav{position:sticky; top:0; align-self:start; height:100vh; overflow-y:auto; padding:34px 22px 40px; border-right:1px solid var(--rule);}
+  nav .brand{font-family:var(--f-disp); font-weight:700; font-size:1.2rem; letter-spacing:-.01em; margin-bottom:2px;}
+  nav .brand-sub{font-family:var(--f-mono); font-size:.68rem; color:var(--ink-soft); margin-bottom:26px; line-height:1.55;}
+  nav ol{list-style:none; margin:0; padding:0; counter-reset:nv;}
+  nav li{counter-increment:nv; margin-bottom:3px;}
+  nav a{display:block; text-decoration:none; color:var(--ink-mid); font-family:var(--f-disp); font-weight:500; font-size:.83rem; line-height:1.35; padding:6px 8px 6px 30px; border-radius:4px; position:relative;}
+  nav a::before{content:counter(nv); position:absolute; left:8px; top:6px; font-family:var(--f-mono); font-size:.68rem; color:var(--ink-soft);}
+  nav a:hover, nav a:focus-visible{background:var(--card); color:var(--ink);}
+  main{padding:34px 46px 120px; min-width:0;}
+  @media (max-width:900px){.shell{grid-template-columns:1fr;} nav{position:static; height:auto; border-right:none; border-bottom:1px solid var(--rule); padding:24px 22px;} main{padding:28px 22px 80px;}}
+  .lead{max-width:76ch; margin-bottom:44px;}
+  .lead .kicker{font-family:var(--f-mono); font-size:.76rem; color:var(--sig); letter-spacing:.04em; text-transform:uppercase; margin-bottom:14px;}
+  .lead h1{font-family:var(--f-disp); font-weight:700; font-size:clamp(1.9rem,4vw,2.5rem); line-height:1.1; letter-spacing:-.02em; margin:0 0 16px;}
+  .lead p{font-size:1.08rem; color:var(--ink-mid); margin:0 0 14px;}
+  section{max-width:80ch; padding-top:46px; margin-bottom:8px;}
+  section + section{border-top:1px solid var(--rule);}
+  h2{font-family:var(--f-disp); font-weight:700; font-size:1.42rem; letter-spacing:-.015em; line-height:1.25; margin:0 0 6px;}
+  h2 .idx{font-family:var(--f-mono); font-size:.72rem; font-weight:400; color:var(--ink-soft); display:block; margin-bottom:8px;}
+  h3{font-family:var(--f-disp); font-weight:600; font-size:1.02rem; margin:26px 0 10px;}
+  p{margin:0 0 15px;} ul,ol{margin:0 0 16px; padding-left:22px;} li{margin-bottom:8px;} strong{font-weight:600;}
+  .stat-grid{display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin:18px 0;}
+  @media (max-width:760px){.stat-grid{grid-template-columns:1fr 1fr;}}
+  .stat{background:var(--card); border:1px solid var(--rule); border-radius:10px; padding:16px;}
+  .stat .num{font-family:var(--f-disp); font-weight:700; font-size:1.6rem; color:var(--sig); line-height:1.1;}
+  .stat .lbl{font-family:var(--f-mono); font-size:.72rem; color:var(--ink-soft); margin-top:6px;}
+  table{width:100%; border-collapse:collapse; margin:16px 0 22px; font-size:.92rem;}
+  th, td{text-align:left; padding:8px 10px; border-bottom:1px solid var(--rule-soft);}
+  th{font-family:var(--f-disp); font-weight:600; font-size:.78rem; color:var(--ink-soft); text-transform:uppercase; letter-spacing:.02em;}
+  td.mono, th.mono{font-family:var(--f-mono); font-size:.82rem;}
+  .pass{color:var(--good); font-weight:600;}
+  .status-fail{color:#B3261E; font-weight:600;}
+  .log{background:#0F172A; color:#D9E2EC; font-family:var(--f-mono); font-size:.76rem; line-height:1.6; border-radius:8px; padding:16px 18px; overflow-x:auto; margin:14px 0;}
+  .log .live{color:#7CD992;} .log .lost{color:#F5A623;} .log .gps{color:#7BB8F0;}
+  .card{background:var(--card); border:1px solid var(--rule); border-radius:10px; padding:16px 18px; margin:14px 0;}
+  .card h4{font-family:var(--f-disp); font-weight:600; font-size:.94rem; margin:0 0 6px;}
+  .card p{margin:0; color:var(--ink-mid); font-size:.95rem;}
+  .badge{display:inline-block; font-family:var(--f-mono); font-size:.68rem; padding:2px 8px; border-radius:999px; margin-left:6px;}
+  .badge.verified{background:var(--good-bg); color:var(--good);}
+  .badge.honest{background:var(--warn-bg); color:var(--warn);}
+  .feature-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin:16px 0;}
+  @media (max-width:700px){.feature-grid{grid-template-columns:1fr;}}
+  .feature{display:flex; gap:10px; align-items:flex-start; background:var(--card); border:1px solid var(--rule); border-radius:8px; padding:12px 14px; font-size:.93rem;}
+  .feature .tick{color:var(--good); font-weight:700; flex-shrink:0;}
+  footer{max-width:80ch; padding:40px 0 10px; margin-top:20px; border-top:1px solid var(--rule); font-family:var(--f-mono); font-size:.78rem; color:var(--ink-soft);}
+</style>
+</head>
+<body>
+<div class="shell">
+
+<nav>
+  <div class="brand">DHRUVA</div>
+  <div class="brand-sub">Accuracy, precision &amp; live test evidence<br>Team Slothdevs · SIH26168</div>
+  <ol>
+    <li><a href="#s1">Live device test session</a></li>
+    <li><a href="#s2">Fusion filter accuracy (UKF)</a></li>
+    <li><a href="#s3">Stationary detection (ZUPT)</a></li>
+    <li><a href="#s4">Speed model accuracy</a></li>
+    <li><a href="#s5">Feature checklist — what's working</a></li>
+    <li><a href="#s6">How to read these numbers honestly</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<div class="lead">
+  <div class="kicker">Live capture · Team Slothdevs · SIH26168</div>
+  <h1>DHRUVA — accuracy, precision &amp; evidence it actually works</h1>
+  <p>Every number on this page comes from one of three real sources: a live logcat capture from a physical Android phone running the actual release build, the project's own automated self-test suites, or the real training run of the deployed speed model. Nothing here is a projection or a target — it's what the system has already been measured doing.</p>
+</div>
+
+<section id="s1">
+  <h2><span class="idx">01</span>Live device test session</h2>
+  <p>Captured directly from a connected Android phone running the production release build (package <code>com.dhruvaapp</code>), via <code>adb logcat</code>, on 2026-09-08. The app was launched fresh, GPS was live, then lost, then regained — the exact scenario the whole architecture exists to handle.</p>
+
+  <div class="stat-grid">
+    <div class="stat"><div class="num">37.4s</div><div class="lbl">Longest continuous GNSS outage handled in this session</div></div>
+    <div class="stat"><div class="num">5.0m → 7.1m</div><div class="lbl">Confidence radius growth during that outage</div></div>
+    <div class="stat"><div class="num">&lt;2.1s</div><div class="lbl">Time to snap back to GPS-grade confidence on recovery</div></div>
+  </div>
+
+  <h3>Raw log excerpt — GPS live → lost → recovered</h3>
+  <div class="log">
+09-08 16:44:21.630 <span class="gps">[sensor] gps lat=18.464264 lon=73.867710 acc=12.6m speed=0.0km/h</span>
+09-08 16:44:21.630 <span class="live">[fusion] radius=5.0m gnssAge=0.1s inertialOnly=false</span>
+09-08 16:44:38.320 <span class="live">[fusion] radius=5.0m gnssAge=13.9s inertialOnly=false</span>
+09-08 16:44:40.415 <span class="lost">[fusion] radius=5.2m gnssAge=16.0s inertialOnly=true</span>  ← GNSS outage begins
+09-08 16:44:50.883 <span class="lost">[fusion] radius=5.7m gnssAge=26.4s inertialOnly=true</span>
+09-08 16:45:01.145 <span class="lost">[fusion] radius=6.2m gnssAge=36.7s inertialOnly=true</span>
+09-08 16:45:11.613 <span class="lost">[fusion] radius=6.8m gnssAge=47.2s inertialOnly=true</span>
+09-08 16:45:17.893 <span class="lost">[fusion] radius=7.1m gnssAge=53.5s inertialOnly=true</span>  ← peak of this outage
+09-08 16:45:19.988 <span class="live">[fusion] radius=5.0m gnssAge=1.6s inertialOnly=false</span>  ← GPS recovered — instant snap-back, no freeze
+09-08 16:45:26.273 <span class="live">[fusion] radius=5.0m gnssAge=5.7s inertialOnly=false</span>
+  </div>
+
+  <h3>What this proves</h3>
+  <ul>
+    <li><strong>The GNSS-lost transition is real and detected correctly</strong> — the moment the last GPS fix passes 14 seconds old, the app switches into inertial-only mode and says so honestly.</li>
+    <li><strong>The confidence radius grows honestly, not arbitrarily</strong> — it climbed smoothly and monotonically from 5.2m to 7.1m across 37 seconds with no fix, rather than staying falsely confident or jumping erratically.</li>
+    <li><strong>Recovery is instant, not a re-initialisation</strong> — the very next GPS fix collapses the radius straight back to 5.0m in under one fusion tick's worth of visible log lines. No freeze, no jump, no "reconnecting" state.</li>
+  </ul>
+</section>
+
+<section id="s2">
+  <h2><span class="idx">02</span>Fusion filter accuracy — Unscented Kalman Filter</h2>
+  <p>The UKF has its own standalone, automated regression test suite (<code>fusion/selfTest.ts</code>), runnable independent of the phone, that exercises five specific scenarios against the exact filter code shipped in the app. Re-run fresh for this document:</p>
+
+  <table>
+    <tr><th>#</th><th>Scenario</th><th>Result</th><th>Status</th></tr>
+    <tr><td class="mono">1</td><td>Straight-line motion at 10 m/s for 10s, no GPS — does the filter converge on the true velocity?</td><td class="mono">Converged to v=10.00 m/s, position error 0.00m (x), 0.22m (y)</td><td class="pass">PASS</td></tr>
+    <tr><td class="mono">2</td><td>Does uncertainty grow honestly without GPS, and shrink again once a fix arrives?</td><td class="mono">4.47m → 4.58m (no GPS) → 3.74m (after fix)</td><td class="pass">PASS</td></tr>
+    <tr><td class="mono">3</td><td>An 80m disagreement between the filter's belief and a new GPS fix — does it ease in rather than snap?</td><td class="mono">Moved 55.8m of 80m in one correction step</td><td class="pass">PASS</td></tr>
+    <tr><td class="mono">4</td><td>After 2 minutes stationary, a 900m GPS disagreement arrives — can GPS still meaningfully correct it?</td><td class="mono">Corrected 58.9m of 900m — still responsive, not powerless</td><td class="pass">PASS</td></tr>
+    <tr><td class="mono">5</td><td>30 seconds of noisy near-zero velocity — does position creep forward from asymmetric clamping?</td><td class="mono">Drifted only 6.03m over 30s</td><td class="pass">PASS</td></tr>
+  </table>
+  <p><strong>5 / 5 scenarios passing.</strong> This suite specifically includes a regression test (#4) for a real crash/drift bug found and fixed earlier in development — it stays in the suite permanently so that bug can never silently come back.</p>
+</section>
+
+<section id="s3">
+  <h2><span class="idx">03</span>Stationary detection accuracy — Zero-Velocity Update (ZUPT) gate</h2>
+  <p>A separate, independent rule-based check (not the AI model) that decides whether the phone is genuinely standing still, used to stop the speed model's guesses from causing drift while parked. Its own automated test suite:</p>
+  <table>
+    <tr><th>#</th><th>Scenario</th><th>Expected</th><th>Status</th></tr>
+    <tr><td class="mono">1</td><td>Phone resting at an angle in a hand (the exact case that motivated building this gate)</td><td class="mono">Stationary</td><td class="pass">PASS</td></tr>
+    <tr><td class="mono">2</td><td>Real driving vibration (road/engine texture)</td><td class="mono">NOT stationary</td><td class="pass">PASS</td></tr>
+    <tr><td class="mono">3</td><td>Phone rotating in place (e.g. checking compass alignment), no real translation</td><td class="mono">Stationary</td><td class="pass">PASS</td></tr>
+    <tr><td class="mono">4</td><td>Sensor window still filling up (cold start)</td><td class="mono">Defaults to stationary (safe default)</td><td class="pass">PASS</td></tr>
+  </table>
+  <p><strong>4 / 4 scenarios passing.</strong></p>
+</section>
+
+<section id="s4">
+  <h2><span class="idx">04</span>Speed model accuracy — the trained AI component</h2>
+  <p>Real numbers from the actual training run (<code>ml/train_speed_model.py</code>), not estimates:</p>
+  <div class="stat-grid">
+    <div class="stat"><div class="num">13.5 km/h</div><div class="lbl">Validation mean absolute error</div></div>
+    <div class="stat"><div class="num">15,674</div><div class="lbl">Training windows (72 real driving sessions)</div></div>
+    <div class="stat"><div class="num">2.8 min</div><div class="lbl">Total training time (CPU only, no GPU)</div></div>
+  </div>
+  <ul>
+    <li>Trained on the public <strong>IO-VNBD</strong> dataset — 62 sessions for training, 10 held out for validation, split by whole session so no drive leaks across both sets.</li>
+    <li>Architecture: two 1D convolution layers → LSTM(64) → dense layers → one output (speed). Input is a 10-second rolling window of raw accelerometer, gravity and gyroscope readings.</li>
+    <li>Exported to <strong>TensorFlow Lite</strong> (194 KB), running fully on-device.</li>
+  </ul>
+  <div class="card">
+    <h4>Honest framing for this number <span class="badge honest">say this out loud</span></h4>
+    <p>13.5 km/h MAE is a real, first-pass result — not a final, tuned number. It's precisely why the model is never trusted alone: the Kalman filter, the ZUPT gate, and GPS re-anchoring all exist specifically to bound and correct this model's error, rather than relying on raw model output for position.</p>
+  </div>
+</section>
+
+<section id="s5">
+  <h2><span class="idx">05</span>Feature checklist — what's actually working right now</h2>
+  <p>Everything below has been built, installed on a physical Android phone, and manually verified this development cycle.</p>
+  <div class="feature-grid">
+    <div class="feature"><span class="tick">✓</span>Live GPS tracking with speed &amp; heading</div>
+    <div class="feature"><span class="tick">✓</span>Seamless GNSS-to-inertial handoff (verified live above)</div>
+    <div class="feature"><span class="tick">✓</span>Honest, growing/shrinking confidence radius</div>
+    <div class="feature"><span class="tick">✓</span>On-device AI speed model (TensorFlow Lite)</div>
+    <div class="feature"><span class="tick">✓</span>Zero-velocity update stationary safeguard</div>
+    <div class="feature"><span class="tick">✓</span>Unscented Kalman Filter sensor fusion</div>
+    <div class="feature"><span class="tick">✓</span>Snap-to-road marker (always on, not just navigating)</div>
+    <div class="feature"><span class="tick">✓</span>Turn-by-turn route calculation</div>
+    <div class="feature"><span class="tick">✓</span>Live, location-aware nearby-places search</div>
+    <div class="feature"><span class="tick">✓</span>Offline map pack download &amp; rendering</div>
+    <div class="feature"><span class="tick">✓</span>Manual location fallback (no-GPS bootstrap)</div>
+    <div class="feature"><span class="tick">✓</span>9-language full UI translation</div>
+    <div class="feature"><span class="tick">✓</span>Google-Maps-style driver HUD &amp; diagnostics panel</div>
+    <div class="feature"><span class="tick">✓</span>Runs fully standalone (no USB/Metro dependency)</div>
+  </div>
+</section>
+
+<section id="s6">
+  <h2><span class="idx">06</span>How to read these numbers honestly</h2>
+  <p>If asked to justify any figure on this page:</p>
+  <ul>
+    <li><strong>The self-test numbers are deterministic and reproducible</strong> — anyone can re-run <code>fusion/selfTest.ts</code> and <code>fusion/speedModelGateSelfTest.ts</code> and get the same results, because they test fixed, synthetic scenarios against the real shipped code.</li>
+    <li><strong>The live-session numbers are from one real capture</strong>, on one phone, on one day — real and honest, but a single data point, not a statistically averaged benchmark across many devices or conditions.</li>
+    <li><strong>The 13.5 km/h model accuracy is deliberately not oversold</strong> — the architecture is designed around not needing the model to be highly accurate alone, since the Kalman filter and GPS re-anchoring compensate for its error.</li>
+  </ul>
+</section>
+
+<footer>
+  DHRUVA — Team Slothdevs (F2BC5B) — Smart India Hackathon SIH26168 — generated from a live device capture and automated test runs
+</footer>
+
+</main>
+</div>
+</body>
+</html>

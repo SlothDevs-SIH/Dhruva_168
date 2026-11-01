@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DHRUVA</string>
+    <string name="splash_subtitle">Advanced Navigation System</string>
+    <string name="share_location_button">📍 Share</string>
+    <string name="share_location_text">My current location: %1$s\n\nhttps://www.google.com/maps?q=%2$f,%3$f</string>
+    <string name="share_location_title">Share your location</string>
+    <string name="share_location_unavailable">No GPS fix yet — can\'t share a location</string>
+    <string name="scaffold_placeholder">DHRUVA (Kotlin) — Day 1 scaffold</string>
+    <string name="menu">Menu</string>
+
+    <!-- Sidebar — English baseline (app/src/i18n/translations.ts is the
+         source of truth). Per the migration plan, the other 8 languages
+         are lowest priority (pure strings.xml translation, zero logic
+         risk) — add as values-<lang>/strings.xml whenever there's slack. -->
+    <string name="brand_subtitle">NAVIGATION BEYOND CONNECTIVITY</string>
+    <string name="language">Language</string>
+    <string name="appearance">Appearance</string>
+    <string name="light">Light</string>
+    <string name="dark">Dark</string>
+    <string name="map_view">Map View</string>
+    <string name="map_mode_default">Map</string>
+    <string name="map_mode_satellite">Satellite</string>
+    <string name="map_mode_terrain">Terrain</string>
+    <string name="live_traffic">Live Traffic</string>
+    <string name="off">Off</string>
+    <string name="on">On</string>
+    <string name="search_hint">Search destination</string>
+    <string name="exit_navigation">Exit navigation</string>
+    <string name="route_summary_format">%1$.1f km · %2$d min</string>
+    <string name="proceed_to_route">Proceed to route</string>
+    <string name="your_location">Your location</string>
+    <string name="mode_car">Car</string>
+    <string name="mode_two_wheeler">Two-wheeler</string>
+    <string name="mode_walk">Walk</string>
+    <string name="start_navigation">Start</string>
+    <string name="back">Back</string>
+    <string name="route_best">Best route</string>
+    <string name="route_offline_estimate">Approximate straight-line route (routing unavailable)</string>
+    <string name="route_loading">Finding routes…</string>
+    <string name="duration_min">%1$d min</string>
+    <string name="duration_hr_min">%1$d hr %2$d min</string>
+    <string name="distance_km">%1$.1f km</string>
+    <string name="voice_search">Voice search</string>
+    <string name="voice_search_prompt">Where do you want to go?</string>
+    <string name="voice_unavailable">Voice search isn\'t available on this device</string>
+    <string name="recent">Recent</string>
+    <string name="nearby">Nearby</string>
+    <string name="category_petrol">Petrol</string>
+    <string name="category_restaurants">Restaurants</string>
+    <string name="category_hospitals">Hospitals</string>
+    <string name="category_atms">ATMs</string>
+    <string name="map_layers">Map layers</string>
+    <string name="search_offline_hint">Offline — search unavailable</string>
+    <string name="search_offline_toast">Search is unavailable offline. Reconnect to search destinations.</string>
+    <string name="search_offline_title">Offline — Connect to internet to search</string>
+    <string name="search_offline_description">Search and live destination suggestions require an internet connection.</string>
+    <string name="monument_label">Historical Landmark</string>
+    <string name="attraction_label">Tourist Attraction</string>
+    <string name="station_label">Transit Station</string>
+    <string name="airport_label">Airport</string>
+    <string name="hospital_label">Hospital</string>
+    <string name="restaurant_label">Restaurant</string>
+    <string name="directions">Directions</string>
+    <string name="search_here">Search here</string>
+    <string name="download_offline_map">Download offline map</string>
+    <string name="downloading">Downloading…</string>
+    <string name="offline_ready">Offline map ready</string>
+    <string name="download_failed">Download failed</string>
+    <string name="tap_to_retry">tap to retry</string>
+    <string name="tap_to_redownload">tap to re-download</string>
+    <string name="tiles">tiles</string>
+    <string name="no_gps_signal_title">No GPS Signal</string>
+    <string name="tap_map_to_set_location">Tap the map to set your starting location</string>
+    <string name="speed_unit">km/h</string>
+    <string name="stopped">Stopped</string>
+    <string name="driving">Driving</string>
+    <string name="calibrated">Calibrated</string>
+    <string name="calibrate_compass">Calibrate compass</string>
+    <string name="calibrate_compass_hint">Compass needs calibration: move away from laptops, speakers or magnets and wave the phone in a figure 8.</string>
+    <string name="aligning">Aligning…</string>
+    <string name="gnss_lost_inertial">GNSS LOST · inertial only</string>
+    <string name="gnss_live">GNSS</string>
+    <string name="recenter">Recenter</string>
+    <string name="info">Info</string>
+    <string name="hide">Hide</string>
+    <string name="online">Online</string>
+    <string name="offline_mode">Offline Mode</string>
+    <string-array name="cardinal_directions">
+        <item>N</item>
+        <item>NE</item>
+        <item>E</item>
+        <item>SE</item>
+        <item>S</item>
+        <item>SW</item>
+        <item>W</item>
+        <item>NW</item>
+    </string-array>
+    <string name="record_drive">⏺ Rec</string>
+    <string name="stop_recording">■ Stop</string>
+    <string name="recording_started">Recording drive to %1$s. GPS tests run automatically while driving.</string>
+    <string name="recording_failed">Could not start recording</string>
+    <string name="recording_stopped">Recording saved: %1$s</string>
+    <string name="recording_uploading">Saved \"%1$s\". Uploading the CSV and screen video to Google Drive in the background.</string>
+    <string name="recording_name_title">Name this drive test</string>
+    <string name="recording_name_hint">e.g. baner_road_evening</string>
+    <string name="record_screen_too">Also record the screen (proof video)</string>
+    <string name="start_recording">Start</string>
+    <string name="crash_title">DHRUVA closed unexpectedly</string>
+    <string name="crash_info">Please tap Share and send this report to the DHRUVA team on WhatsApp — it tells us exactly what went wrong on this phone.</string>
+    <string name="crash_share">Share report</string>
+    <string name="crash_retry">Try opening DHRUVA again</string>
+    <string name="recording_saved_no_upload">Saved %1$s on this phone. This app build has no team upload set up, so nothing was uploaded — install the team APK and it uploads automatically.</string>
+    <string name="gps_test_started">GPS test: the app now ignores GPS for 60 s on purpose to test itself. Speed and position are estimated.</string>
+    <string name="gps_test_status">GPS TEST · GPS ignored on purpose · %1$ds left</string>
+    <string name="auto_gps_tests">Automatic GPS-off tests (60 s every few minutes)</string>
+    <string name="screen_record_declined">Screen recording not allowed: recording sensor data only.</string>
+    <string name="diagnostics_title">DIAGNOSTICS — live speed model + fusion</string>
+</resources>

@@ -1,0 +1,8 @@
+numpy
+pandas
+tensorflow
+matplotlib
+filterpy
+osmnx
+pytest
+pytest-cov

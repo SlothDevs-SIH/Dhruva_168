@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Destination pin — port of App.tsx's destinationPinBubble (🏁 in a
+     circular bubble over a pointed base). A filled map-pin shape reads
+     the same way without needing an emoji glyph baked into a bitmap. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#F87171"
+        android:pathData="M12,2 C7.58,2 4,5.58 4,10 C4,15.25 12,22 12,22 C12,22 20,15.25 20,10 C20,5.58 16.42,2 12,2 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M12,6.5 m-3.2,0 a3.2,3.2 0 1,0 6.4,0 a3.2,3.2 0 1,0 -6.4,0" />
+</vector>

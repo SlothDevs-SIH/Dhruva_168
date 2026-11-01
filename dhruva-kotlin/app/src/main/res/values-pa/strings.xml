@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only keys with real values from translations.ts's pa block are
+         overridden; the rest falls back to English automatically. -->
+    <string name="language">ਭਾਸ਼ਾ</string>
+    <string name="appearance">ਡਾਰਕ ਮੋਡ</string>
+    <string name="map_view">ਨਕਸ਼ਾ</string>
+    <string name="search_hint">ਮੰਜ਼ਿਲ ਖੋਜੋ…</string>
+    <string name="exit_navigation">ਬਾਹਰ ਨਿਕਲੋ</string>
+    <string name="no_gps_signal_title">ਕੋਈ ਜੀਪੀਐਸ ਸਿਗਨਲ ਨਹੀਂ</string>
+    <string name="tap_map_to_set_location">ਆਪਣਾ ਸ਼ੁਰੂਆਤੀ ਟਿਕਾਣਾ ਸੈੱਟ ਕਰਨ ਲਈ ਨਕਸ਼ੇ ਤੇ ਟੈਪ ਕਰੋ</string>
+    <string name="speed_unit">ਕਿਮੀ/ਘੰ</string>
+    <string name="stopped">ਰੁਕਿਆ ਹੋਇਆ</string>
+    <string name="driving">ਚੱਲ ਰਿਹਾ ਹੈ</string>
+    <string name="calibrated">ਕੈਲੀਬਰੇਟ ਕੀਤਾ</string>
+    <string name="aligning">ਸੇਧ ਬਣ ਰਹੀ ਹੈ…</string>
+    <string name="gnss_lost_inertial">GNSS ਗੁੰਮ ਗਿਆ · ਸਿਰਫ ਜੜਤਾ ਨੈਵੀਗੇਸ਼ਨ</string>
+    <string name="gnss_live">GNSS ਲਾਈਵ</string>
+    <string name="recenter">ਮੁੜ ਕੇਂਦਰਿਤ ਕਰੋ</string>
+    <string name="info">ਜਾਣਕਾਰੀ</string>
+    <string name="hide">ਲੁਕਾਓ</string>
+    <string name="online">ਆਨਲਾਈਨ</string>
+    <string name="offline_mode">ਔਫਲਾਈਨ ਮੋਡ</string>
+    <string-array name="cardinal_directions">
+        <item>ਉੱਤਰ</item>
+        <item>ਉ-ਪੂ</item>
+        <item>ਪੂਰਬ</item>
+        <item>ਦ-ਪੂ</item>
+        <item>ਦੱਖਣ</item>
+        <item>ਦ-ਪੱ</item>
+        <item>ਪੱਛਮ</item>
+        <item>ਉ-ਪੱ</item>
+    </string-array>
+    <string name="diagnostics_title">ਡਾਇਗਨੌਸਟਿਕਸ — ਸਪੀਡ ਮਾਡਲ + ਫਿਊਜ਼ਨ</string>
+</resources>

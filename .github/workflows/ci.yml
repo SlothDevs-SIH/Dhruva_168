@@ -1,0 +1,57 @@
+name: CI
+
+# Lightest-weight CI that actually protects against regressions, per
+# DHRUVA_MASTER_KOTLIN.md's own known-gaps list. The RN app/ tree (and its Jest
+# suite) was deleted 2026-09-25 once the Kotlin rewrite reached parity —
+# see dhruva-kotlin/TEST_PLAN.md for its JUnit/Espresso equivalents.
+# `kotlin` below runs the 82 pure-JUnit tests (fusion/navigation/voice
+# math, no Android framework needed) on every push/PR — closes
+# DHRUVA_MASTER_KOTLIN.md §10 item 4 ("No CI") for that half of the suite.
+# The other half (17 @RunWith(AndroidJUnit4::class) instrumented tests —
+# SpeedModelTest, MainActivityTest, PersistenceTest) still needs a real or
+# emulated device (connectedAndroidTest) and reactivecircus/android-
+# emulator-runner wired up — a real remaining gap, not a silent one.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  ml:
+    name: ML (pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: ml/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: pytest -v
+
+  kotlin:
+    name: Kotlin (JUnit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dhruva-kotlin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: chmod +x ./gradlew
+      - run: ./gradlew testDebugUnitTest --stacktrace
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kotlin-test-results
+          path: dhruva-kotlin/app/build/test-results/testDebugUnitTest/

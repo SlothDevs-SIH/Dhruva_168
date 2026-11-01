@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>DHRUVA — code ownership &amp; study guide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --paper:#F6F7F9;
+    --card:#FFFFFF;
+    --ink:#141C28;
+    --ink-mid:#4A566B;
+    --ink-soft:#77839A;
+    --rule:#DDE1E8;
+    --rule-soft:#EAEDF1;
+    --sig:#1D5FA8;
+    --sig-bg:#E9F1FA;
+    --dr:#9A5B0C;
+    --dr-bg:#FBF0DF;
+    --grn:#1E7A4C;
+    --grn-bg:#E7F5EC;
+    --f-disp:'Archivo',sans-serif;
+    --f-body:'Source Serif 4',Georgia,serif;
+    --f-mono:'IBM Plex Mono',monospace;
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth; scroll-padding-top:24px;}
+  body{
+    margin:0; background:var(--paper); color:var(--ink);
+    font-family:var(--f-body); font-size:17px; line-height:1.68;
+  }
+  .shell{display:grid; grid-template-columns:260px 1fr; gap:0; max-width:1220px; margin:0 auto;}
+
+  nav{
+    position:sticky; top:0; align-self:start; height:100vh; overflow-y:auto;
+    padding:34px 22px 40px; border-right:1px solid var(--rule);
+  }
+  nav .brand{font-family:var(--f-disp); font-weight:600; font-size:1.18rem; letter-spacing:-.01em; margin-bottom:2px;}
+  nav .brand-sub{font-family:var(--f-mono); font-size:.7rem; color:var(--ink-soft); margin-bottom:26px; line-height:1.5;}
+  nav ol{list-style:none; margin:0; padding:0; counter-reset:nv;}
+  nav li{counter-increment:nv; margin-bottom:3px;}
+  nav a{
+    display:block; text-decoration:none; color:var(--ink-mid);
+    font-family:var(--f-disp); font-weight:500; font-size:.83rem; line-height:1.35;
+    padding:6px 8px 6px 30px; border-radius:4px; position:relative;
+  }
+  nav a::before{
+    content:counter(nv); position:absolute; left:8px; top:6px;
+    font-family:var(--f-mono); font-size:.68rem; color:var(--ink-soft);
+  }
+  nav a:hover,nav a:focus-visible{background:var(--card); color:var(--ink);}
+  nav .grp{
+    font-family:var(--f-mono); font-size:.66rem; color:var(--ink-soft);
+    margin:20px 0 7px 8px; padding-top:14px; border-top:1px solid var(--rule-soft);
+  }
+  nav ol:first-of-type .grp:first-child{margin-top:0; padding-top:0; border-top:none;}
+
+  main{padding:34px 46px 120px; min-width:0;}
+  @media (max-width:900px){
+    .shell{grid-template-columns:1fr;}
+    nav{position:static; height:auto; border-right:none; border-bottom:1px solid var(--rule); padding:24px 22px;}
+    main{padding:28px 22px 80px;}
+  }
+
+  .lead{max-width:70ch; margin-bottom:44px;}
+  .lead h1{
+    font-family:var(--f-disp); font-weight:600; font-size:clamp(1.9rem,4vw,2.5rem);
+    line-height:1.12; letter-spacing:-.02em; margin:0 0 16px;
+  }
+  .lead p{font-size:1.09rem; color:var(--ink-mid); margin:0 0 14px;}
+
+  section{max-width:80ch; padding-top:46px; margin-bottom:8px;}
+  section + section{border-top:1px solid var(--rule);}
+  h2{
+    font-family:var(--f-disp); font-weight:600; font-size:1.42rem;
+    letter-spacing:-.015em; line-height:1.25; margin:0 0 6px;
+  }
+  h2 .idx{
+    font-family:var(--f-mono); font-size:.72rem; font-weight:400; color:var(--ink-soft);
+    display:block; margin-bottom:8px;
+  }
+  h3{font-family:var(--f-disp); font-weight:600; font-size:1.02rem; margin:28px 0 8px;}
+  h4{font-family:var(--f-disp); font-weight:600; font-size:.88rem; margin:18px 0 6px; color:var(--ink-mid); text-transform:uppercase; letter-spacing:.03em;}
+  p{margin:0 0 15px;}
+  section > p:first-of-type{margin-top:14px;}
+  ul,ol{margin:0 0 16px; padding-left:22px;}
+  li{margin-bottom:7px;}
+  strong{font-weight:600;}
+
+  .term{
+    font-family:var(--f-disp); font-weight:500; font-size:.94em;
+    color:var(--sig); background:var(--sig-bg);
+    padding:1px 5px; border-radius:3px; white-space:nowrap;
+  }
+
+  .badge{
+    display:inline-block; font-family:var(--f-mono); font-size:.7rem; font-weight:500;
+    padding:4px 10px; border-radius:100px; margin-bottom:16px;
+  }
+  .badge.tech{ background:var(--sig-bg); color:var(--sig); }
+
+  .filecard{
+    background:var(--card); border:1px solid var(--rule); border-radius:10px;
+    padding:16px 20px; margin:14px 0;
+  }
+  .filecard .path{
+    font-family:var(--f-mono); font-size:.86rem; font-weight:500; color:var(--ink);
+    background:var(--rule-soft); display:inline-block; padding:2px 8px; border-radius:4px;
+    margin-bottom:9px;
+  }
+  .filecard .what{color:var(--ink-mid); font-size:.96rem; margin-bottom:10px;}
+  .filecard ul{margin-bottom:0;}
+  .filecard ul li{font-size:.94rem;}
+
+  .warn{
+    border-left:3px solid var(--dr); background:var(--dr-bg);
+    padding:16px 20px; margin:18px 0; border-radius:0;
+  }
+  .warn .cue{font-family:var(--f-mono); font-size:.68rem; color:var(--dr); margin-bottom:8px;}
+  .warn p:last-child{margin-bottom:0;}
+
+  .go{
+    border-left:3px solid var(--grn); background:var(--grn-bg);
+    padding:16px 20px; margin:18px 0; border-radius:0;
+  }
+  .go .cue{font-family:var(--f-mono); font-size:.68rem; color:var(--grn); margin-bottom:8px;}
+  .go p:last-child, .go ul:last-child{margin-bottom:0;}
+
+  .mission{
+    font-size:1.08rem; color:var(--ink); font-weight:500; font-family:var(--f-disp);
+    line-height:1.4; margin:0 0 20px; padding-bottom:18px; border-bottom:1px solid var(--rule-soft);
+  }
+
+  .roles-index{list-style:none; margin:20px 0; padding:0; display:grid; gap:10px;}
+  .roles-index li{
+    background:var(--card); border:1px solid var(--rule); border-radius:10px;
+    padding:14px 18px; display:flex; align-items:baseline; gap:14px; margin-bottom:0;
+  }
+  .roles-index .n{font-family:var(--f-mono); font-size:.8rem; color:var(--ink-soft); min-width:20px;}
+  .roles-index .t{font-family:var(--f-disp); font-weight:600; font-size:.96rem;}
+  .roles-index .d{color:var(--ink-mid); font-size:.9rem;}
+
+  .qa{
+    font-family:var(--f-mono); font-size:.72rem; color:var(--sig);
+    text-transform:uppercase; letter-spacing:.03em; margin-bottom:4px;
+  }
+
+  footer{
+    max-width:80ch; padding-top:44px; margin-top:40px; border-top:1px solid var(--rule);
+    font-size:.95rem; color:var(--ink-mid);
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+<nav>
+  <div class="brand">DHRUVA</div>
+  <div class="brand-sub">Code ownership &amp; study guide<br>SIH26168 · Slothdevs · F2BC5B</div>
+  <ol>
+    <div class="grp">Start here</div>
+    <li><a href="#s1">How to use this document</a></li>
+    <div class="grp">The 6 technical roles</div>
+    <li><a href="#r1">1 · ML Engineer — Speed Model</a></li>
+    <li><a href="#r2">2 · Data Engineer — Pipeline</a></li>
+    <li><a href="#r3">3 · Mobile App Engineer</a></li>
+    <li><a href="#r4">4 · Sensor &amp; Fusion Engineer</a></li>
+    <li><a href="#r5">5 · Integration Engineer</a></li>
+    <li><a href="#r6">6 · Systems / Infra Engineer</a></li>
+    <div class="grp">Reference</div>
+    <li><a href="#s2">Files that changed owner since Day 0</a></li>
+  </ol>
+</nav>
+
+<main>
+
+<div class="lead">
+  <h1>Code ownership &amp; study guide</h1>
+  <p>Every file in the repository, as it actually exists today, assigned to one of the six technical roles from <code>dhruva_team_structure.html</code>. Where that earlier document described the <em>planned</em> split, this one reflects the <em>as-built</em> codebase — some things moved, some things got renamed, and a couple of planned files (a custom MBTiles pipeline, an int8-quantized model) turned into something different once real constraints showed up. See <a href="#s2">Section: files that changed owner</a> for exactly what shifted and why.</p>
+</div>
+
+<section id="s1">
+  <h2><span class="idx">Before you read your section</span>How to use this document</h2>
+  <p>Each role below lists the exact files you own, in plain language, plus a short list of things you need to be able to explain without notes — the kind of follow-up question a judge asks after the rehearsed answer. If you can't currently answer one of these, that's what to spend the next study session on, not the whole file end to end.</p>
+  <p>Read your own file with this document open next to it. Where a bullet references a specific line of reasoning (a bug that was found, a number that was measured, a library chosen over another), find that exact spot in the file — most of it is written directly into the code as comments, not hidden in someone's head.</p>
+  <div class="go">
+    <div class="cue">One rule that applies to every role</div>
+    <p>If a judge asks "why did you do X this way," the honest answer is almost always already written as a comment above the code that does X. Read the comment out loud in your own words — don't paraphrase from memory under pressure and risk getting the reason wrong.</p>
+  </div>
+</section>
+
+<!-- ================= ROLE 1 ================= -->
+<section id="r1">
+  <h2><span class="idx">Role 1 · Technical core</span>ML Engineer — Speed Model</h2>
+  <span class="badge tech">Technical core</span>
+  <p class="mission">The CNN-LSTM model that turns raw accelerometer/gravity/gyro vibration into an estimated speed — the one component that must exist, because it's what replaces "reading the speedometer" in a system that has no wired connection to the vehicle.</p>
+
+  <div class="filecard">
+    <div class="path">ml/train_speed_model.py</div>
+    <div class="what">Model architecture, training loop, and TFLite export — the whole model lifecycle in one script.</div>
+    <ul>
+      <li>Architecture: Conv1D layers read the local vibration shape inside a window, feeding an LSTM for temporal consistency, ending in a single Dense output — velocity in km/h.</li>
+      <li>A <code>Normalization</code> layer sits before the Conv1D stack. Without it, training loss plateaued after epoch 2 — gravity's ~9.8 m/s² scale dominated the loss surface over the much smaller gyro values, so the optimizer effectively ignored gyro. Be ready to explain <em>why</em> normalization fixed this, not just that it did.</li>
+      <li>The LSTM layer has <code>unroll=True</code> set. Without it, TFLite conversion fails with a static-shape error on <code>tf.TensorListReserve</code> — TFLite's converter can't handle a dynamically-unrolled LSTM.</li>
+      <li>Export uses <code>tf.lite.Optimize.DEFAULT</code> — this is <strong>dynamic-range quantization</strong>, not full int8. It compresses the on-disk weights (the file is 194KB) but leaves inference inputs/outputs as float32, because no representative dataset was supplied to the converter. Don't say "int8 quantized" — say "dynamic-range quantized" if asked precisely.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">ml/speed_model.tflite</div>
+    <div class="what">The deployed artifact — 194KB, this exact file is what runs live on the phone.</div>
+    <ul>
+      <li>Input shape <code>[1, 100, 9]</code> float32 — 100 timesteps × 9 channels (accel x/y/z, gravity x/y/z, gyro x/y/z). Output shape <code>[1, 1]</code> float32 — one velocity number in km/h.</li>
+      <li>This is a copy of the same file also committed at <code>app/src/assets/speed_model.tflite</code> and re-encoded as base64 in <code>app/src/assets/speedModelData.ts</code> — see Role 5 for why it exists in three places.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">ml/speed_model.keras, speed_model_best.keras</div>
+    <div class="what">Full-precision Keras checkpoints — <code>_best</code> is the lowest-validation-loss epoch, kept separately from the final epoch's weights.</div>
+  </div>
+
+  <div class="filecard">
+    <div class="path">ml/speed_model_loss_curve.png, speed_model_pred_vs_true.png, train_log.txt, train_log2.txt</div>
+    <div class="what">The evidence: the loss curve, a scatter of predicted vs. true speed, and the raw training run logs. Final validation MAE was <strong>≈13.5 km/h</strong>.</div>
+    <ul>
+      <li>This is the real, measured number — not a target, not an estimate. If asked for accuracy, this is the number to give. 13.5 km/h MAE is sizeable relative to typical urban speeds, which is precisely why the fusion filter (Role 4) treats this model's output as a noisy measurement with real uncertainty, not ground truth.</li>
+    </ul>
+  </div>
+
+  <h4>Judge questions you should own</h4>
+  <div class="filecard">
+    <div class="qa">Q — "Why CNN-LSTM instead of one big neural network for the whole pipeline?"</div>
+    <p style="margin:0">Not enough data in IO-VNBD to train one network for the entire dead-reckoning task, it wouldn't transfer across different phones' sensor grades, and it would give no clean uncertainty estimate to size the map's confidence circle. A dedicated speed model, feeding a classical fusion filter, gives both.</p>
+  </div>
+  <div class="filecard">
+    <div class="qa">Q — "Why per-window regression instead of integrating acceleration directly?"</div>
+    <p style="margin:0">Double-integrating raw acceleration accumulates error without bound — a small bias becomes a growing position error. This model estimates speed fresh from each 100-sample window's vibration signature, so one bad window doesn't corrupt the next one.</p>
+  </div>
+
+  <div class="go">
+    <div class="cue">Feeds into</div>
+    <p>The <code>.tflite</code> file goes to the <strong>Integration Engineer</strong> (Role 5), who wires it into the live app, and to the <strong>Systems/Infra Engineer</strong> (Role 6) for the standalone edge-engine script.</p>
+  </div>
+</section>
+
+<!-- ================= ROLE 2 ================= -->
+<section id="r2">
+  <h2><span class="idx">Role 2 · Technical core</span>Data Engineer — Dataset Pipeline</h2>
+  <span class="badge tech">Technical core</span>
+  <p class="mission">Everything between the raw IO-VNBD CSV files and clean, safe training windows.</p>
+
+  <div class="filecard">
+    <div class="path">ml/schema.py</div>
+    <div class="what">Normalizes six different smartphone CSV column layouts and one vehicle CSV layout into two canonical schemas.</div>
+    <ul>
+      <li>Only <strong>Structure 1</strong> (the one that labels gyro columns Yaw/Pitch/Roll) is used for v1 training. Structures 3/4 use the same column <em>positions</em> for X/Y/Z — whether those are the same physical axes as Structure 1's is explicitly flagged as <strong>unverified</strong> in this file. This is an honest open question, not a bug to hide.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">ml/data_loader.py</div>
+    <div class="what">Finds matched sensor/vehicle file pairs, loads and normalizes them, and streams fixed-size windows without loading the full dataset into memory.</div>
+    <ul>
+      <li>The <strong>session-reset bug</strong>: one file (<code>S-M.csv</code>) concatenates multiple recording sessions, so its <code>TIME SINCE START</code> column jumps backward mid-file. Slicing by row <em>position</em>, never by filtering on the raw time value, is what keeps a later session's small timestamps from aliasing into an earlier window. This is the single most concrete "we found a real data bug" story on the team — know it cold.</li>
+      <li>CSVs are <strong>Latin-1</strong> encoded, not UTF-8 — the <code>m/s²</code> and <code>μT</code> header characters are the tell that gave this away.</li>
+      <li>Only the <strong>synchronised</strong> tree (row-aligned sensor/vehicle timestamps) is used — the unsynchronised tree would need timestamp interpolation, out of scope here.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">ml/baseline_position_plot.py</div>
+    <div class="what">The naive dead-reckoning baseline — double-integrate raw acceleration with no fusion, no filter, and watch it fail.</div>
+    <ul>
+      <li>Gravity must be subtracted from the raw accelerometer reading before integrating, or the drift number is nonsensical (tens of thousands of percent). Subtracting gravity first turns it into a legible, expected number — this is what makes the baseline diagnostic instead of broken.</li>
+      <li>Result: roughly 2184% drift over a 60-second segment with no correction at all. This number exists specifically to make the fusion filter's job look as necessary as it is — don't be shy about how bad uncorrected dead reckoning really is.</li>
+    </ul>
+  </div>
+
+  <h4>Judge questions you should own</h4>
+  <div class="filecard">
+    <div class="qa">Q — "How do you know your data pipeline doesn't leak the answer into training?"</div>
+    <p style="margin:0">The label always comes from the vehicle file's ground-truth speed column, never from any GPS or sensor-file column. The model never sees real speed at inference time, only the accelerometer/gyro/gravity window.</p>
+  </div>
+
+  <div class="go">
+    <div class="cue">Feeds into</div>
+    <p>Blocks the <strong>ML Engineer</strong> (Role 1) — nothing on that track starts without clean windowed data from here.</p>
+  </div>
+</section>
+
+<!-- ================= ROLE 3 ================= -->
+<section id="r3">
+  <h2><span class="idx">Role 3 · Technical core</span>Mobile App Engineer</h2>
+  <span class="badge tech">Technical core</span>
+  <p class="mission">The React Native app shell, the map, and the offline mechanism — the part a judge actually watches on screen.</p>
+
+  <div class="filecard">
+    <div class="path">app/App.tsx</div>
+    <div class="what">The app shell: map render, the live position marker, the confidence circle, the HUD, and the offline-download button.</div>
+    <ul>
+      <li>The map style is OpenFreeMap's <code>liberty</code> style, deliberately <strong>not</strong> MapLibre's own demo style — see the constant's own comment for a confirmed, currently-open upstream bug (maplibre-native#4403): the demo style's glyph URL is on a host that breaks OfflineManager's internal URL canonicalization and crashes the app with an invalid regex, reproduced live on this exact device. Know this by name — "we hit an upstream MapLibre Native bug and worked around it by using a different tile host" is a strong, true answer to "what was your hardest bug."</li>
+      <li>The confidence circle is a real GeoJSON polygon (<code>makeConfidenceCirclePolygon</code>), sized in true metres from the fusion filter's own covariance — not a fixed-size icon. This is the concrete answer to "how is this different from a normal maps app": a normal app shows a confident dot while guessing, this one visibly grows more uncertain when it actually is.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/src/offline/offlinePack.ts</div>
+    <div class="what">Pre-downloads map tiles for an area so the app keeps rendering with zero network calls afterward.</div>
+    <ul>
+      <li>Uses MapLibre's built-in <code>OfflineManager</code>, not a hand-built MBTiles/tilemaker pipeline — a deliberate, better-scoped choice: same end-user guarantee ("download once online, then works offline") without needing external tiling tools this project doesn't have. If you were expecting to talk about a custom tile pipeline, that plan changed — see <a href="#s2">the changed-ownership section</a>.</li>
+      <li>A real bug was found and fixed here: the delete-before-redownload step was matching against a made-up string instead of the real UUID <code>OfflineManager.createPack()</code> returns, so old packs never actually got deleted and silently piled up on disk. Fixed by tracking the real returned id.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/app.json, app/index.js, app/__tests__/App.test.tsx, app/__mocks__/@maplibre/maplibre-react-native.js</div>
+    <div class="what">App registration/entry point, the top-level render smoke test, and the Jest mock that stands in for the native map module under test (since MapLibre's real native code can't run outside an actual app binary).</div>
+  </div>
+
+  <h4>Judge questions you should own</h4>
+  <div class="filecard">
+    <div class="qa">Q — "Why React Native instead of native Kotlin, or Flutter?"</div>
+    <p style="margin:0">The phone side only needs 10Hz updates — at that rate the UI framework isn't the bottleneck, team velocity is. Native would give tighter low-level sensor control but costs a full UI rewrite; the sensor layer can still move to a native module later without touching the screen.</p>
+  </div>
+  <div class="filecard">
+    <div class="qa">Q — "Does this need Wi-Fi or a cellular connection to work?"</div>
+    <p style="margin:0">Only for fetching new map tiles it hasn't cached yet. Sensor fusion and the speed model run entirely on-device with zero network calls. Tapping "Download offline map area" once, while online, removes the map's network dependency too — after that the whole app runs in airplane mode.</p>
+  </div>
+
+  <div class="go">
+    <div class="cue">Depends on</div>
+    <p>The fused position stream from <strong>Integration Engineer</strong> (Role 5) and the build/toolchain from <strong>Systems/Infra Engineer</strong> (Role 6).</p>
+  </div>
+</section>
+
+<!-- ================= ROLE 4 ================= -->
+<section id="r4">
+  <h2><span class="idx">Role 4 · Technical core</span>Sensor &amp; Fusion Engineer</h2>
+  <span class="badge tech">Technical core</span>
+  <p class="mission">Orientation estimation and the position filter — the classical half of the architecture that has to be correct for the AI half to mean anything.</p>
+
+  <div class="filecard">
+    <div class="path">app/src/fusion/orientation.ts</div>
+    <div class="what">Wraps the <code>ahrs</code> npm package's Madgwick filter — a known-good published implementation, not hand-derived quaternion math, given the deadline.</div>
+    <ul>
+      <li>A real bug was found live on-device: a single bad sensor sample permanently corrupted the Madgwick filter's internal quaternion state, which then poisoned every downstream position estimate with NaN forever. Fixed with input validation before feeding the filter, plus a self-healing rebuild of the internal AHRS instance if its output ever goes non-finite. This is a genuinely good "we found a real bug and root-caused it into a third-party library" story.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/src/fusion/unscentedKalmanFilter.ts</div>
+    <div class="what">The <strong>Unscented Kalman Filter</strong> — state <code>[x, y, v]</code> in local metres/metres/speed. Say "Unscented Kalman Filter," never just "Kalman Filter."</div>
+    <ul>
+      <li>Heading comes in externally each tick from the orientation filter, not as a state variable — so the motion model is technically linear given a fixed heading per step. The value of the UKF here specifically is that its sigma-point machinery <em>forces</em> a mathematically correct joint covariance update, which matters concretely: an earlier, simpler filter's GPS update let position uncertainty collapse over a few minutes of runtime, so GPS gradually lost the ability to correct drift at all — confirmed live, the position ran nearly 700 metres away from a solid GPS fix. The UKF rewrite fixes this by construction.</li>
+      <li>Uses <code>alpha=1, beta=2, kappa=0</code> for the sigma-point spread — deliberately not the commonly-cited <code>alpha=1e-3</code> default, which makes the central sigma-point weight blow up numerically for a state this small (3 dimensions). Know why this specific parameter choice was made if asked — it's a real numerical-stability decision, not an arbitrary one.</li>
+      <li>Includes a self-test regression scenario (in <code>selfTest.ts</code>) that specifically reproduces the exact failure pattern that caused the on-device crash — 2 minutes of stationary GPS updates, then a large simulated drift — as a permanent guard against it recurring.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/src/fusion/stationaryGate.ts</div>
+    <div class="what">A zero-velocity-update (ZUPT) gate — a standard inertial-navigation technique that forces the fusion filter's velocity input to zero when the phone is judged to be stationary.</div>
+    <ul>
+      <li>Exists because of a real finding, not a hypothetical: the speed model reported ~22-24 km/h while the phone was held stationary. Root cause is a train/test distribution gap — the IO-VNBD dataset has no "stationary, not in a vehicle at all" examples, so the model was never taught what that looks like. The fix is a rule-based gate (checking accelerometer variance and gyro magnitude over a short rolling window), not a retrained model — an honest, correctly-scoped answer if asked why this wasn't fixed "properly" in the model itself.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/src/fusion/selfTest.ts, speedModelGateSelfTest.ts, README.md</div>
+    <div class="what">Standalone test scripts (run outside Jest, plain <code>tsc</code> + <code>node</code>) validating the filter and the stationary gate against specific scenarios, plus the module's own written record of every bug found and fixed.</div>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/__mocks__/react-native-sensors.js, @react-native-community/geolocation.js, app/patches/react-native-sensors+7.3.6.patch</div>
+    <div class="what">Test doubles for the raw sensor and GPS APIs, and a build-level patch fixing a Gradle failure in the sensors library (a removed dependency repository plus missing 64-bit/emulator ABI support).</div>
+  </div>
+
+  <h4>Judge questions you should own</h4>
+  <div class="filecard">
+    <div class="qa">Q — "Why Unscented Kalman Filter and not the older Extended Kalman Filter?"</div>
+    <p style="margin:0">EKF requires hand-derived Jacobians to linearize a nonlinear model around the current estimate — error-prone and easy to get subtly wrong. UKF instead propagates a small set of sample points ("sigma points") through the real nonlinear model directly, avoiding that derivation entirely, and handles large uncertainty growth during long GNSS outages more gracefully.</p>
+  </div>
+  <div class="filecard">
+    <div class="qa">Q — "What happens during a GNSS outage?"</div>
+    <p style="margin:0">The predict step never reads GNSS at all — only the separate GPS-update step does, and an outage simply means that step stops being called. Position uncertainty (the confidence circle) grows honestly during the outage and shrinks again the moment a fix returns, easing back in rather than snapping.</p>
+  </div>
+
+  <div class="go">
+    <div class="cue">Depends on / feeds into</div>
+    <p>Needs the speed model's output via the <strong>Integration Engineer</strong> (Role 5). Its fused position stream is what Role 5 hands to the <strong>Mobile App Engineer</strong> (Role 3).</p>
+  </div>
+</section>
+
+<!-- ================= ROLE 5 ================= -->
+<section id="r5">
+  <h2><span class="idx">Role 5 · Technical core</span>Integration Engineer</h2>
+  <span class="badge tech">Technical core</span>
+  <p class="mission">Get the trained model actually running inside the live app and streaming through the fusion filter to the map — the single highest-risk task in the whole plan, because nothing reaches the screen until this works.</p>
+
+  <div class="filecard">
+    <div class="path">app/src/useDhruvaFusion.ts</div>
+    <div class="what">The central glue: sensor subscriptions, GPS watch, and the 10Hz tick loop wiring sensors → orientation → speed model → fusion filter → map. Both the map and the HUD read from this single hook, so there is exactly one fusion filter instance and one model instance running, never two silently diverging copies.</div>
+    <ul>
+      <li>A defensive coordinate-range guard lives here: even after the filter itself was fixed, an unforeseen edge case now just skips one frame's marker update instead of crashing the whole app — belt-and-suspenders on top of the actual fix in Role 4's filter.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/src/fusion/speedModel.ts</div>
+    <div class="what">Wraps <code>react-native-fast-tflite</code> — chosen because it's Nitro-modules based (JSI, zero-copy ArrayBuffers), not an older bridge-based TFLite binding, which matters at a 10Hz real-time inference rate.</div>
+    <ul>
+      <li>The exact input channel order here must match the ML pipeline's column order precisely — this is the literal seam between Role 1's model and Role 4's filter, and the file's header comment documents that order exactly, plus one still-open, honestly-flagged assumption about gyro axis labeling inherited from the dataset itself.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/src/assets/speedModelData.ts</div>
+    <div class="what">The trained model's raw bytes, embedded as a base64 string constant — this is the fix for a real, confirmed bug, not the "normal" way to load a TFLite model.</div>
+    <ul>
+      <li>The straightforward approach (<code>loadTensorflowModel(require('model.tflite'))</code>) works perfectly in a debug build but silently breaks in a <strong>release</strong> build only: the native asset loader does a plain <code>URL(path).readBytes()</code>, which needs a real URL with a protocol. Debug builds get one from Metro (<code>http://localhost:8081/...</code>); release builds hand back a bare Android resource name with no protocol at all, and the load throws. The fix bypasses that whole path — decode the bytes directly from this embedded constant and hand them straight to the TFLite module's lower-level <code>createModel()</code> call. This is precisely the kind of "worked on my machine, broke in the real build" integration bug this role exists to catch before a judge sees it.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/__mocks__/react-native-fast-tflite.js, react-native-nitro-modules.js</div>
+    <div class="what">Test doubles standing in for the native TFLite/Nitro module layer, since it only exists inside a real compiled app binary and can't run under Jest.</div>
+  </div>
+
+  <h4>Judge questions you should own</h4>
+  <div class="filecard">
+    <div class="qa">Q — "What was the hardest engineering problem on this project?"</div>
+    <p style="margin:0">Getting a model that trains fine in Python to actually run correctly inside a released Android app — the model, filter, and sensors were each individually correct, but nothing proved they'd work together on a real phone until this integration layer was built and tested on-device. The release-build asset-loading bug is a concrete, specific example: debug worked, release silently didn't, until it was root-caused and fixed.</p>
+  </div>
+
+  <div class="go">
+    <div class="cue">Depends on / feeds into</div>
+    <p>Needs deliverables from <strong>ML Engineer</strong> (Role 1) and <strong>Sensor &amp; Fusion Engineer</strong> (Role 4). Feeds the <strong>Mobile App Engineer</strong> (Role 3). This role's success is the literal success criterion for the demo working at all.</p>
+  </div>
+</section>
+
+<!-- ================= ROLE 6 ================= -->
+<section id="r6">
+  <h2><span class="idx">Role 6 · Technical core</span>Systems / Infra Engineer</h2>
+  <span class="badge tech">Technical core</span>
+  <p class="mission">Everything around the core pipeline that isn't the model, the filter, or the app screen — the build system, dependency management, and environment setup that has to work identically on everyone's machine.</p>
+
+  <div class="filecard">
+    <div class="path">app/android/build.gradle, app/android/app/build.gradle, app/android/gradle.properties</div>
+    <div class="what">The native Android build configuration — exact SDK, NDK, and CMake versions are pinned here on purpose, because MapLibre and the TFLite runtime both compile real C++/Kotlin native code across four CPU architectures, and a mismatched NDK version breaks that compile outright.</div>
+    <ul>
+      <li><code>org.gradle.workers.max=2</code> is a deliberate cap, not a default. A build with default worker counts silently died (exit code 4, no error text at all) on a machine with limited free RAM while several worker JVMs plus the native compile ran concurrently. Capping workers trades some build speed for not crashing — know this if a teammate's build mysteriously dies with no explanation.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">app/package.json, package-lock.json, babel.config.js, metro.config.js, tsconfig.json, jest.config.js, .eslintrc.js, .prettierrc.js, .watchmanconfig, Gemfile</div>
+    <div class="what">Dependency manifests and the full JS/TS toolchain configuration — what makes a fresh clone actually build the same way on any machine.</div>
+    <ul>
+      <li><code>postinstall</code> runs <code>patch-package</code> automatically, applying a required fix to the sensors library (see Role 4) — this is why a clean <code>npm install</code> is enough, no manual patching step needed.</li>
+      <li><code>jest.config.js</code>'s <code>transformIgnorePatterns</code> is extended, not replaced, from the React Native preset's default — several native-module packages ship raw TypeScript/modern JS that Jest can't parse without this, and a naive override here breaks the preset's own setup instead of fixing the real problem.</li>
+    </ul>
+  </div>
+
+  <div class="filecard">
+    <div class="path">ml/requirements.txt</div>
+    <div class="what">Python dependencies for the training pipeline — owned here as cross-team environment management, not by the ML/Data roles individually, so version conflicts get caught in one place.</div>
+  </div>
+
+  <div class="filecard">
+    <div class="path">TEAM_SETUP_GUIDE.md</div>
+    <div class="what">The onboarding document at the repo root — every tool a new machine needs installed, exact verified version numbers, and the non-obvious gotchas already solved so nobody rediscovers them by accident.</div>
+  </div>
+
+  <h4>Judge questions you should own</h4>
+  <div class="filecard">
+    <div class="qa">Q — "How do you generate your offline map tiles?"</div>
+    <p style="margin:0">The app doesn't ship a custom tile pipeline — it uses MapLibre's own built-in offline manager to cache tiles from the live style directly onto the device. See Role 3's <code>offlinePack.ts</code> for exactly how, and <a href="#s2">the changed-ownership note</a> for why this replaced an originally-planned custom MBTiles step.</p>
+  </div>
+
+  <div class="go">
+    <div class="cue">Depends on / feeds into</div>
+    <p>Keeps the environment that every other role's code actually runs in. Needs the trained model from <strong>ML Engineer</strong> (Role 1) if also producing the standalone edge-engine demonstration.</p>
+  </div>
+</section>
+
+<section id="s2">
+  <h2><span class="idx">Reference</span>Files that changed owner or scope since Day 0</h2>
+  <p>The original team-structure plan was written before the build started. A few things turned out differently once real constraints showed up — know these so nobody gets caught defending a plan that isn't what actually got built.</p>
+  <ul>
+    <li><strong>Filter type:</strong> the plan called it a "simplified Kalman filter." The as-built filter (Role 4's <code>unscentedKalmanFilter.ts</code>) is a genuine Unscented Kalman Filter, replacing an earlier linear-KF version that had a real covariance bug found and fixed on-device.</li>
+    <li><strong>Offline maps:</strong> the plan described a custom OSM-extract-to-MBTiles pipeline (Role 6). What's actually built (Role 3's <code>offlinePack.ts</code>) uses MapLibre's own <code>OfflineManager</code> instead — same end-user guarantee, no external tiling tools required.</li>
+    <li><strong>Model quantization:</strong> the plan said "int8 post-training quantization." The as-built export uses dynamic-range quantization (<code>Optimize.DEFAULT</code> with no representative dataset) — weights are compressed, but inference stays float32. Say this precisely if asked.</li>
+    <li><strong>Model loading path:</strong> not in the original plan at all — the release-build asset-loading fix (Role 5's <code>speedModelData.ts</code>) is new work that came out of testing the actual release APK, not something anyone anticipated on Day 0.</li>
+  </ul>
+</section>
+
+<footer>
+  <p>Cross-reference: <code>dhruva_team_structure.html</code> for the full role definitions and how the six technical roles connect, <code>DHRUVA_PROJECT_CONTEXT.md</code> for the complete architecture and decision log, <code>TEAM_SETUP_GUIDE.md</code> to get a fresh machine building any of this.</p>
+</footer>
+
+</main>
+</div>
+</body>
+</html>

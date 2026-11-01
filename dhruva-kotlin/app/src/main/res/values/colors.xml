@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#1565C0</color>
+
+    <!-- Light Mode Colors (Default) -->
+    <color name="background_primary">#F8FAFC</color>
+    <color name="background_secondary">#F1F5F9</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_elevated">#F8FAFC</color>
+
+    <color name="brand_cyan">#00D9FF</color>
+    <color name="brand_cyan_secondary">#06b6d4</color>
+    <color name="brand_cyan_glow">#4000D9FF</color>
+
+    <color name="text_primary">#0F172A</color>
+    <color name="text_secondary">#334155</color>
+    <color name="text_muted">#64748B</color>
+
+    <color name="border_default">#E2E8F0</color>
+    <color name="border_active">#06b6d4</color>
+
+    <color name="glass_primary">#E6FFFFFF</color>
+
+    <color name="status_success">#10B981</color>
+    <color name="status_warning">#F59E0B</color>
+    <color name="status_danger">#EF4444</color>
+
+    <!-- Directions / route preview (Google-Maps-style mode chips) -->
+    <color name="mode_chip_selected_bg">#D3E3FD</color>
+    <color name="mode_chip_selected_fg">#0B57D0</color>
+    <color name="route_eta">#188038</color>
+    <color name="start_button">#0B57D0</color>
+    <color name="search_panel_bg">#FFFFFF</color>
+    <color name="divider">#E2E8F0</color>
+
+    <!-- Sidebar aliases -->
+    <color name="sidebar_background">#FFFFFF</color>
+    <color name="sidebar_text">#0F172A</color>
+    <color name="sidebar_subtext">#475569</color>
+</resources>
