@@ -4,8 +4,9 @@
 
 Inputs (paths below): Dhruva_demo.mp4 (UI walkthrough), harsh_7.mp4 + harsh_7.csv
 (road test with a real GPS loss and a GPS-off test), demo_architecture.png.
-Section 1 (0:00-0:12) is a slot for the AI-generated tunnel clip: the text
-overlay is drawn over a dark background so the cut also works without it.
+Sections 1-3 and the close play the AI-generated clips in video/ (tunnel,
+fog truck + cockpit, pole star, tunnel exit) under animated text; their audio
+is laid on the same times (see add_audio).
 All numbers shown come from harsh_7.csv or the drive database - none invented.
 """
 import math
@@ -23,7 +24,12 @@ DEMO = ROOT / "Dhruva_demo.mp4"
 DRIVE_VIDEO = Path(r"G:\My Drive\SIH_168\DATA_VIDEO\harsh_7.mp4")
 DRIVE_CSV = Path(r"G:\My Drive\SIH_168\DATA_CSV\harsh_7.csv")
 ARCH = ROOT / "demo_architecture.png"
-OUT = ROOT / "DHRUVA_demo_raw_3min.mp4"
+OUT = ROOT / "video" / "demo final.mp4"
+AI = ROOT / "video"
+CLIP_TUNNEL = AI / "gemini_no_watermark.mp4"            # dashboard -> tunnel -> phone loses GPS
+CLIP_PROBLEM = AI / "gemini_no_watermark_2.mp4"         # fog ghat truck 0-6 s, cockpit 6-10 s
+CLIP_STAR = AI / "gemini_generated_video_d133eb58.mp4"  # pole star + glowing route
+CLIP_EXIT = AI / "gemini_no_watermark_3 (1).mp4"        # car leaves the tunnel into sunrise
 
 W, H, FPS = 1920, 1080, 30
 NAVY, ORANGE, GREEN, WHITE = (27, 42, 107), (232, 121, 43), (30, 138, 60), (255, 255, 255)
@@ -148,6 +154,57 @@ def phone_composite(frame_rgb, highlight=None, zoom=1.0):
     return img
 
 
+def clip_frame(reader, src, t, dur, zoom=(1.0, 1.06)):
+    """AI clip frame scaled to 1080p with a slow push-in."""
+    f = reader.at(src)
+    z = zoom[0] + (zoom[1] - zoom[0]) * min(1.0, t / dur)
+    h, w = f.shape[:2]
+    cw, ch = int(w / z), int(h / z)
+    x0, y0 = (w - cw) // 2, (h - ch) // 2
+    return Image.fromarray(cv2.resize(f[y0:y0 + ch, x0:x0 + cw], (W, H), interpolation=cv2.INTER_CUBIC))
+
+
+_ramp = np.linspace(0, 1, H)[:, None]
+
+
+def scrim(img, start, strength, color=(0, 0, 0)):
+    """Gradient from row `start` down to the bottom, so text reads over video."""
+    a = np.clip((_ramp - start / H) / (1 - start / H), 0, 1) ** 1.3 * strength
+    arr = np.asarray(img, dtype=np.float32)
+    arr = arr * (1 - a[..., None]) + np.array(color, np.float32) * a[..., None]
+    return Image.fromarray(arr.astype(np.uint8))
+
+
+def darken(img, k):
+    return Image.fromarray((np.asarray(img, dtype=np.float32) * k).astype(np.uint8))
+
+
+def black_fade(img, a):
+    return img if a >= 1 else darken(img, max(0.0, a))
+
+
+def texts(img, items):
+    """items: (x, y, text, size, fill, alpha, bold). Each rises 24 px as it fades in."""
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for x, y, text, size, fill, alpha, bold in items:
+        if alpha > 0:
+            d.text((x, y + 24 * (1 - alpha)), text, font=font(size, bold), fill=tuple(fill) + (int(255 * alpha),), anchor="mm")
+    return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
+
+def pill(img, text, cx, cy, size, fill, alpha):
+    if alpha <= 0:
+        return img
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    tw = font(size).getlength(text)
+    d.rounded_rectangle([cx - tw / 2 - size, cy - size * 0.9, cx + tw / 2 + size, cy + size * 0.9],
+                        radius=int(size * 0.9), fill=fill + (int(235 * alpha),))
+    d.text((cx, cy), text, font=font(size), fill=WHITE + (int(255 * alpha),), anchor="mm")
+    return Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB")
+
+
 # Positions on the phone screen (fractions of 720x1600), measured on harsh_7.
 STATUS_LINE = (0.23, 0.254, 0.79, 0.274)   # "GNSS LOST ..." / "GPS TEST ..." on the card
 RESULT_LINE = (0.035, 0.338, 0.68, 0.360)  # "Real GPS loss 60 s: 0.3% drift ..." under REC
@@ -206,17 +263,18 @@ def fade(t, dur, fin=0.5, fout=0.5):
     return min(1.0, t / fin if fin else 1.0, (dur - t) / fout if fout else 1.0)
 
 
+tunnel_reader = Reader(CLIP_TUNNEL)
+
+
 def s1_cold_open(t, dur):
-    img = Image.new("RGB", (W, H), (6, 8, 16))
-    d = ImageDraw.Draw(img)
-    a = ease((t - 1.5) / 1.2) * fade(t, dur, 0.01, 0.6)
-    col = tuple(int(c * a) for c in WHITE)
-    text_center(d, (W // 2, 470), "In tunnels, underpasses and jammed roads", 64, col)
-    text_center(d, (W // 2, 560), "navigation goes blind.", 64, tuple(int(c * a) for c in ORANGE))
-    b = ease((t - 6) / 1.0) * fade(t, dur, 0.01, 0.6)
-    text_center(d, (W // 2, 700), "GPS SIGNAL LOST", 40, tuple(int(c * b) for c in (230, 80, 70)))
-    text_center(d, (W // 2, 1020), "[ AI tunnel clip goes under this text ]", 22, (60, 64, 80), bold=False)
-    return img
+    img = clip_frame(tunnel_reader, min(9.95, t * 10 / dur), t, dur)  # 10 s clip stretched to 12 s
+    img = scrim(img, 560, 0.85)
+    out = fade(t, 7.4, 0.01, 0.6)
+    img = texts(img, [(W // 2, 850, "In tunnels, underpasses and jammed roads", 60, WHITE, ease((t - 1.0) / 1.0) * out, True),
+                      (W // 2, 930, "navigation goes blind.", 60, ORANGE, ease((t - 1.8) / 1.0) * out, True)])
+    # the clip cuts to the phone losing GPS at ~6.5 s of source (7.8 s here)
+    img = pill(img, "GPS SIGNAL LOST", W // 2, 900, 44, (200, 50, 45), ease((t - 7.8) / 0.4) * (0.8 + 0.2 * math.sin(t * 9)))
+    return black_fade(img, fade(t, dur, 0.6, 0.6))
 
 
 FACTS = [
@@ -225,46 +283,49 @@ FACTS = [
 ]
 
 
+problem_reader = Reader(CLIP_PROBLEM)
+
+
 def s2_problem(t, dur):
-    i = 0 if t < dur / 2 else 1
-    lt = t - i * dur / 2
-    a = fade(lt, dur / 2, 0.5, 0.4)
-    img = BG.copy()
-    d = ImageDraw.Draw(img)
-    text_center(d, (W // 2, 200), "THE PROBLEM IS REAL", 34, tuple(int(c * a) for c in ORANGE))
+    # the clip cuts from the ghat truck to the cockpit at 6 s: one fact per shot
+    half = dur / 2
+    i = 0 if t < half else 1
+    lt = t - i * half
+    src = t if i == 0 else 6.0 + lt * 4.0 / half
+    img = scrim(clip_frame(problem_reader, min(9.95, src), lt, half), 470, 0.9)
+    a = fade(lt, half, 0.5, 0.4)
     title, body = FACTS[i]
-    text_center(d, (W // 2, 440), title, 76, tuple(int(c * a) for c in WHITE))
-    yy = 560
-    for line in wrap(body, 42, 1300, bold=False):
-        text_center(d, (W // 2, yy), line, 42, tuple(int(c * a) for c in (210, 216, 240)), bold=False)
-        yy += 60
-    return img
+    items = [(W // 2, 730, "THE PROBLEM IS REAL", 30, ORANGE, ease(lt / 0.5) * a, True),
+             (W // 2, 810, title, 66, WHITE, ease((lt - 0.2) / 0.6) * a, True)]
+    for k, line in enumerate(wrap(body, 38, 1720, bold=False)):
+        items.append((W // 2, 900 + k * 52, line, 38, (220, 226, 245), ease((lt - 0.6) / 0.6) * a, False))
+    return black_fade(texts(img, items), fade(t, dur, 0.5, 0.5))
 
 
 def arrow_logo(d, cx, cy, s, fill):
     d.polygon([(cx, cy - s), (cx + s * 0.62, cy + s * 0.75), (cx, cy + s * 0.38), (cx - s * 0.62, cy + s * 0.75)], fill=fill)
 
 
+star_reader = Reader(CLIP_STAR)
+
+
 def s3_meet(t, dur):
-    a = fade(t, dur, 0.6, 0.5)
-    img = BG.copy()
-    d = ImageDraw.Draw(img)
-    arrow_logo(d, W // 2, 330, 90 * (0.8 + 0.2 * ease(t / 1.0)), tuple(int(c * a) for c in WHITE))
-    text_center(d, (W // 2, 520), "DHRUVA", 120, tuple(int(c * a) for c in WHITE))
-    b = ease((t - 1.2) / 0.8) * a
-    text_center(d, (W // 2, 660), "Keeps you on the right road when GPS is gone", 46, tuple(int(c * b) for c in (220, 226, 245)), bold=False)
-    text_center(d, (W // 2, 740), "Only your phone · No extra hardware · Works offline", 40, tuple(int(c * b) for c in ORANGE))
-    return img
+    img = darken(clip_frame(star_reader, min(9.95, t * 10 / dur), t, dur, zoom=(1.0, 1.04)), 0.85)
+    items = [(W // 2, 320, "DHRUVA", 120, WHITE, ease((t - 0.6) / 0.8), True),
+             (W // 2, 420, "Keeps you on the right road when GPS is gone", 44, (230, 234, 250), ease((t - 1.6) / 0.7), False),
+             (W // 2, 478, "Only your phone · No extra hardware · Works offline", 38, ORANGE, ease((t - 2.4) / 0.7), True),
+             (W // 2, 1010, "Named after Dhruva, the pole star that guided travellers", 28, (190, 198, 225), ease((t - 3.4) / 0.8), False)]
+    return black_fade(texts(img, items), fade(t, dur, 0.5, 0.5))
 
 
 demo_reader = Reader(DEMO)
-TOUR_LABELS = [(0, "Clean, focused navigation"), (7, "Voice search · one-tap Petrol, Hospitals, ATMs"),
-               (14, "Live speed, heading and GNSS status"), (19, "Map layers · light & dark"),
-               (24, "Car · Two-wheeler · Walk routes"), (29, "9 languages")]
+TOUR_LABELS = [(0, "Clean, focused navigation"), (4, "Voice search · one-tap Petrol, Hospitals, ATMs"),
+               (11, "Live speed, heading and GNSS status"), (16, "Map layers · light & dark"),
+               (21, "Car · Two-wheeler · Walk routes"), (26, "9 languages")]
 
 
 def s4_tour(t, dur):
-    src = 5.0 + t * 2.0  # Dhruva_demo 0:05 -> 1:11 at 2x
+    src = 11.0 + t * 2.0  # Dhruva_demo 0:11 -> 1:11 at 2x
     frame = demo_reader.at(src)
     img = Image.fromarray(cv2.resize(frame, (W, H)))
     label = [l for s, l in TOUR_LABELS if t >= s][-1]
@@ -426,13 +487,22 @@ def s8_arch(t, dur):
     x0, y0, x1, y1 = b[0] * AW, b[1] * AH, b[2] * AW, b[3] * AH
     # keep 16:9 around the box
     cx, cy, bw, bh = (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0
-    if bw / bh > 16 / 9:
-        bh = bw * 9 / 16
+    ratio = W / (H - 120)  # the picture area above the caption bar
+    if bw / bh > ratio:
+        bh = bw / ratio
     else:
-        bw = bh * 16 / 9
-    crop = arch.crop((int(cx - bw / 2), int(cy - bh / 2), int(cx + bw / 2), int(cy + bh / 2)))
+        bw = bh * ratio
+    # keep the camera inside the diagram where it fits (no black edges)
+    if bw <= AW:
+        cx = min(max(cx, bw / 2), AW - bw / 2)
+    if bh <= AH:
+        cy = min(max(cy, bh / 2), AH - bh / 2)
+    canvas = Image.new("RGB", (int(bw), int(bh)), WHITE)
+    left, top = int(cx - bw / 2), int(cy - bh / 2)
+    part = arch.crop((max(0, left), max(0, top), min(AW, left + int(bw)), min(AH, top + int(bh))))
+    canvas.paste(part, (max(0, -left), max(0, -top)))
     img = Image.new("RGB", (W, H), WHITE)
-    img.paste(crop.resize((W, H - 120), Image.LANCZOS), (0, 0))
+    img.paste(canvas.resize((W, H - 120), Image.LANCZOS), (0, 0))
     img = badge(img, "HOW IT WORKS", 40, 30, 28, NAVY, fade(t, dur, 0.3, 0.3))
     d = ImageDraw.Draw(img)
     d.rectangle([0, H - 120, W, H], fill=NAVY)
@@ -462,26 +532,67 @@ def s9_results(t, dur):
     return img
 
 
+exit_reader = Reader(CLIP_EXIT)
+
+
 def s10_close(t, dur):
-    a = fade(t, dur, 0.5, 0.8)
-    img = BG.copy()
-    d = ImageDraw.Draw(img)
-    arrow_logo(d, W // 2, 330, 80, tuple(int(c * a) for c in WHITE))
-    text_center(d, (W // 2, 500), "DHRUVA", 110, tuple(int(c * a) for c in WHITE))
-    text_center(d, (W // 2, 610), "Navigation Beyond Connectivity", 46, tuple(int(c * a) for c in ORANGE))
-    text_center(d, (W // 2, 760), "Team Slothdevs  ·  SIH 2026  ·  PS SIH26168", 34, tuple(int(c * a) for c in (200, 208, 236)), bold=False)
-    return img
+    img = clip_frame(exit_reader, min(9.95, 2.0 + t), t, dur, zoom=(1.0, 1.05))  # from the tunnel mouth on
+    img = scrim(img, 380, 0.92 * ease((t - 3.0) / 1.2), NAVY)
+    items = [(W // 2, 760, "DHRUVA", 110, WHITE, ease((t - 3.4) / 0.7), True),
+             (W // 2, 860, "Navigation Beyond Connectivity", 46, ORANGE, ease((t - 4.0) / 0.7), True),
+             (W // 2, 950, "Team Slothdevs  ·  SIH 2026  ·  PS SIH26168", 32, (220, 226, 245), ease((t - 4.6) / 0.7), False)]
+    return black_fade(texts(img, items), fade(t, dur, 0.4, 1.0))
 
 
-SECTIONS = [(12, s1_cold_open), (12, s2_problem), (8, s3_meet), (33, s4_tour), (40, s5_real_loss),
-            (25, s6_test), (15, s7_map), (20, s8_arch), (10, s9_results), (5, s10_close)]
+SECTIONS = [(12, s1_cold_open), (12, s2_problem), (8, s3_meet), (30, s4_tour), (40, s5_real_loss),
+            (25, s6_test), (15, s7_map), (20, s8_arch), (10, s9_results), (8, s10_close)]
+# (clip, source start s, start s in the cut, length s)
+CLIP_AUDIO = [(CLIP_TUNNEL, 0, 0, 10), (CLIP_PROBLEM, 0, 12, 10), (CLIP_STAR, 0, 24, 8), (CLIP_EXIT, 2, 172, 8)]
+
+
+def add_audio(video, out):
+    """Lay each AI clip's own sound under its section; silence elsewhere."""
+    total = sum(d for d, _ in SECTIONS)
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-i", str(video)]
+    for clip, *_ in CLIP_AUDIO:
+        cmd += ["-i", str(clip)]
+    chains = [f"[{i + 1}:a]atrim={s0}:{s0 + n},asetpts=PTS-STARTPTS,afade=t=in:d=0.3,afade=t=out:st={n - 0.8}:d=0.8,"
+              f"adelay={st * 1000}|{st * 1000}[a{i}]" for i, (_, s0, st, n) in enumerate(CLIP_AUDIO)]
+    mix = "".join(f"[a{i}]" for i in range(len(CLIP_AUDIO))) + f"amix=inputs={len(CLIP_AUDIO)}:normalize=0,apad,atrim=0:{total}[aout]"
+    cmd += ["-filter_complex", ";".join(chains + [mix]), "-map", "0:v", "-map", "[aout]", "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(out)]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def render_section(name, out):
+    """Re-render one section to its own file (for splicing after a fix)."""
+    dur, fn = next((d, f) for d, f in SECTIONS if f.__name__ == name)
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
+           "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(out)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for i in range(int(dur * FPS)):
+        proc.stdin.write(np.asarray(fn(i / FPS, dur).convert("RGB"), dtype=np.uint8).tobytes())
+    proc.stdin.close()
+    proc.wait()
+    start = sum(d for d, f in SECTIONS[:[f for _, f in SECTIONS].index(fn)])
+    return start, dur
 
 
 def main():
+    import sys
+    if len(sys.argv) > 2 and sys.argv[1] == "--only":
+        print(render_section(sys.argv[2], ROOT / f"_section_{sys.argv[2]}.mp4"))
+        return
+    if len(sys.argv) > 1 and sys.argv[1] == "--preview":  # one still per section at its midpoint
+        for dur, fn in SECTIONS:
+            for k in (0.3, 0.75):
+                fn(k * dur, dur).resize((960, 540)).save(ROOT / "video" / f"_prev_{fn.__name__}_{k}.jpg")
+        return
     total = sum(d for d, _ in SECTIONS)
+    silent = OUT.with_name("_silent.mp4")
     cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
            "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "medium",
-           "-movflags", "+faststart", str(OUT)]
+           str(silent)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     n = 0
     for dur, fn in SECTIONS:
@@ -492,6 +603,8 @@ def main():
         print(f"  {fn.__name__:<14} done ({n / FPS:6.1f} s of {total} s)", flush=True)
     proc.stdin.close()
     proc.wait()
+    add_audio(silent, OUT)
+    silent.unlink()
     print("saved", OUT)
 
 
