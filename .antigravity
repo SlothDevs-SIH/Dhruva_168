@@ -1,0 +1,29 @@
+# DHRUVA - Project Memory
+
+## Project Overview
+**Name:** DHRUVA
+**Team:** Slothdevs (Team ID F2BC5B)
+**Problem Statement:** SIH26168 — AI-ML based Intelligent Dead Reckoning system for seamless navigation (ISRO-sponsored)
+**Event:** Smart India Hackathon 2026
+
+## Architecture & Tech Stack
+- **Platform:** Native Android (Kotlin), migrated from React Native. Code resides in `dhruva-kotlin/`.
+- **Navigation/Maps:** MapLibre Android SDK, offline map packs, OSRM for routing.
+- **Machine Learning:** On-device CNN-LSTM speed model using TensorFlow Lite to estimate velocity from IMU data.
+- **Sensor Fusion:** Unscented Kalman Filter (UKF) for GNSS+INS fusion.
+- **Features:** 
+  - Voice guidance (uninterrupted through tunnels).
+  - HMM/Viterbi map matching for road disambiguation.
+  - Gyro-less fallback tier.
+  - Dark/Light theme, driver card, i18n support.
+
+## Key Implementation Details
+- GNSS is only used for the measurement update step of the UKF, allowing seamless dead reckoning.
+- Speed model takes 9 channels (accel xyz + gravity xyz + gyro xyz) over a 10-second window.
+- The state vector for UKF is `[x, y, v]` (position and scalar velocity).
+- The project has a solid test suite with JUnit and instrumented tests running in CI.
+
+## Current State & Next Steps
+- The codebase is considered the single canonical branch (`main`).
+- Future improvements could target the speed model's Mean Absolute Error (MAE), which currently stands at ~13.5 km/h.
+- Other potential areas include adding IMU bias states to the UKF state vector and implementing a dedicated two-wheeler mode (which requires a separately trained model).
