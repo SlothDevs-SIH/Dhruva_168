@@ -87,6 +87,7 @@
     <string name="car_speed_refresh">Refresh</string>
     <string name="car_speed_active">Car speed active</string>
     <string name="car_speed_unavailable">Car speed unavailable</string>
+    <string name="stop_tracking">Stop tracking</string>
     <string name="recenter">Recenter</string>
     <string name="info">Info</string>
     <string name="hide">Hide</string>

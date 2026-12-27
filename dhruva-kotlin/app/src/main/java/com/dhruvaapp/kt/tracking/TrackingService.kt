@@ -3,6 +3,7 @@ package com.dhruvaapp.kt.tracking
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -18,6 +19,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import androidx.core.app.NotificationCompat
+import com.dhruvaapp.kt.R
 import com.dhruvaapp.kt.auto.AndroidAutoConnectionState
 import com.dhruvaapp.kt.auto.CarSpeedPermissionState
 import com.dhruvaapp.kt.auto.VehicleSpeedAvailability
@@ -33,6 +35,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -407,6 +410,9 @@ data class DhruvaFusionState(
     val ukfPositionUncertaintyM: Double? = null,
     val fallbackReason: String = "initializing",
     val modelOffsetKmh: Double = 0.0,
+    /** True once the service has been explicitly stopped (user notification button,
+     * task swipe-away, or idle background timeout) so bound UI can unbind cleanly. */
+    val trackingStopped: Boolean = false,
 )
 
 /**
@@ -547,6 +553,7 @@ class TrackingService : Service(), SensorEventListener {
         blackoutEndsAtMs = 0L // a half-finished blackout is not scored
         rec.close()
         _state.value = _state.value.copy(recording = false, testBlackoutEndsAtMs = 0L, nextTestBlackoutAtMs = 0L)
+        if (!hardwareStopped && !uiVisible) scheduleIdleStopIfNeeded()
         return rec.file
     }
 
@@ -638,8 +645,55 @@ class TrackingService : Service(), SensorEventListener {
 
     @Volatile
     private var trackingStarted = false
+    @Volatile
+    private var hardwareStopped = false
+    @Volatile
+    private var uiVisible = false
+    private var idleStopJob: Job? = null
+
+    /** Notifies the service whether [com.dhruvaapp.kt.MainActivity] is currently visible.
+     * When hidden with no active route, recording, or Android Auto session, tracking shuts
+     * down after [IDLE_BACKGROUND_STOP_DELAY_MS] so GPS/sensors/ML do not drain battery. */
+    fun setUiVisible(visible: Boolean) {
+        uiVisible = visible
+        if (visible) {
+            idleStopJob?.cancel()
+            idleStopJob = null
+        } else {
+            scheduleIdleStopIfNeeded()
+        }
+    }
+
+    private fun scheduleIdleStopIfNeeded() {
+        idleStopJob?.cancel()
+        if (!shouldStopForIdleNow()) {
+            idleStopJob = null
+            return
+        }
+        idleStopJob = serviceScope.launch {
+            delay(IDLE_BACKGROUND_STOP_DELAY_MS)
+            if (shouldStopForIdleNow()) {
+                Log.i("TrackingService", "Stopping idle background tracking to save battery")
+                stopSelfAndHardware()
+            }
+        }
+    }
+
+    private fun shouldStopForIdleNow(): Boolean = TrackingLifecyclePolicy.shouldStopWhenIdle(
+        BackgroundTrackingContext(
+            uiVisible = uiVisible,
+            hasActiveRoute = activeRoutePolyline != null,
+            isRecording = recorder != null,
+            carAppSessionActive = VehicleSpeedHub.state.value.carAppSessionActive,
+        ),
+    )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            Log.i("TrackingService", "Received ACTION_STOP; shutting down tracking")
+            stopSelfAndHardware()
+            return START_NOT_STICKY
+        }
         startForeground(NOTIFICATION_ID, buildNotification())
         // Real bug caught live (2026-09-24): a Service is a per-app
         // singleton — calling startForegroundService() again on an
@@ -648,21 +702,48 @@ class TrackingService : Service(), SensorEventListener {
         // Unconditionally calling startTracking() here launched a second
         // concurrent tick-loop coroutine + sensor registration + GPS
         // watch racing the first one on the same mutable `rows` buffer in
-        // SpeedModel, producing a genuine data race (a null-array read
-        // crash in SpeedModelGate.computeIsStationary from a torn read).
-        // Idempotency guard: only actually start once per process.
-        if (!trackingStarted) {
+        // SpeedModel, producing a genuine data race.
+        // START_NOT_STICKY ensures Android never silently resurrects GPS,
+        // sensors, and TFLite in the background after the process stops.
+        if (!trackingStarted && !hardwareStopped) {
             trackingStarted = true
             startTracking()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val carSessionActive = VehicleSpeedHub.state.value.carAppSessionActive
+        if (TrackingLifecyclePolicy.shouldStopOnTaskRemoved(carSessionActive)) {
+            Log.i("TrackingService", "App removed from recents; stopping tracking and sensors")
+            if (ScreenRecordService.isRecording) {
+                startService(
+                    Intent(this, ScreenRecordService::class.java).setAction(ScreenRecordService.ACTION_STOP),
+                )
+            }
+            stopSelfAndHardware()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
-        super.onDestroy()
         stopTracking()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun stopSelfAndHardware() {
+        stopTracking()
+        _state.value = _state.value.copy(trackingStopped = true, gpsStatus = "stopped")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } else {
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
     }
 
     fun setManualOrigin(lat: Double, lon: Double) {
@@ -698,6 +779,19 @@ class TrackingService : Service(), SensorEventListener {
         locationRepository.start(serviceScope) { fix -> handleGpsFix(fix) }
         _state.value = _state.value.copy(gpsStatus = "waiting for fix…")
 
+        // When a projected Android Auto session ends while the phone UI is hidden,
+        // re-evaluate whether background tracking still has any reason to stay alive.
+        serviceScope.launch {
+            var wasCarActive = VehicleSpeedHub.state.value.carAppSessionActive
+            VehicleSpeedHub.state.collect { snap ->
+                val isCarActive = snap.carAppSessionActive
+                if (wasCarActive && !isCarActive && !uiVisible) {
+                    scheduleIdleStopIfNeeded()
+                }
+                wasCarActive = isCarActive
+            }
+        }
+
         tickJob = serviceScope.launch {
             while (isActive) {
                 tick()
@@ -707,15 +801,23 @@ class TrackingService : Service(), SensorEventListener {
     }
 
     private fun stopTracking() {
+        if (hardwareStopped) return
+        hardwareStopped = true
+        idleStopJob?.cancel()
+        idleStopJob = null
         tickJob?.cancel()
+        tickJob = null
         stopRecording()
         gyroAvailabilityTimeoutJob?.cancel()
+        gyroAvailabilityTimeoutJob = null
         gpsNeverFixedTimeoutJob?.cancel()
+        gpsNeverFixedTimeoutJob = null
         sensorManager.unregisterListener(this)
         displayManager?.unregisterDisplayListener(displayListener)
         locationRepository.stop()
         VehicleSpeedHub.stopConnectionMonitoring()
         speedModel?.close()
+        speedModel = null
     }
 
     // --- Sensors ---
@@ -971,16 +1073,29 @@ class TrackingService : Service(), SensorEventListener {
             val channel = NotificationChannel(CHANNEL_ID, "DHRUVA tracking", NotificationManager.IMPORTANCE_LOW)
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(channel)
         }
+        val stopIntent = Intent(this, TrackingService::class.java).setAction(ACTION_STOP)
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            0,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("DHRUVA")
             .setContentText("Tracking position")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.stop_tracking), stopPendingIntent)
             .build()
     }
 
     companion object {
+        const val ACTION_STOP = "com.dhruvaapp.kt.TRACKING_STOP"
         private const val CHANNEL_ID = "dhruva_tracking"
         private const val NOTIFICATION_ID = 1
+
+        fun stop(context: Context) {
+            context.stopService(Intent(context, TrackingService::class.java))
+        }
     }
 }

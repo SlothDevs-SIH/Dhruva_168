@@ -62,6 +62,9 @@ class LocationRepository(context: Context) {
     private var watching = false
     private var lastFixTimeMs = 0L
     private var watchdogJob: Job? = null
+    private var activeCancelSource: CancellationTokenSource? = null
+    @Volatile private var freshFixInFlight = false
+    @Volatile private var stopped = false
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
@@ -93,31 +96,56 @@ class LocationRepository(context: Context) {
     }
 
     fun requestFreshFix() {
+        if (stopped || freshFixInFlight) return
+        freshFixInFlight = true
         val cancelSource = CancellationTokenSource()
+        activeCancelSource = cancelSource
         val highAccuracyRequest = CurrentLocationRequest.Builder()
             .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
             .setDurationMillis(5000)
             .build()
         client.getCurrentLocation(highAccuracyRequest, cancelSource.token)
             .addOnSuccessListener { location ->
+                if (stopped) {
+                    freshFixInFlight = false
+                    return@addOnSuccessListener
+                }
                 if (location != null) {
+                    freshFixInFlight = false
                     handleLocation(location)
                 } else {
                     requestFallbackFix()
                 }
             }
-            .addOnFailureListener { requestFallbackFix() }
+            .addOnFailureListener {
+                if (stopped) {
+                    freshFixInFlight = false
+                    return@addOnFailureListener
+                }
+                requestFallbackFix()
+            }
     }
 
     private fun requestFallbackFix() {
+        if (stopped) {
+            freshFixInFlight = false
+            return
+        }
         val cancelSource = CancellationTokenSource()
+        activeCancelSource = cancelSource
         val lowAccuracyRequest = CurrentLocationRequest.Builder()
             .setPriority(Priority.PRIORITY_BALANCED_POWER_ACCURACY)
             .setDurationMillis(5000)
             .build()
         client.getCurrentLocation(lowAccuracyRequest, cancelSource.token)
-            .addOnSuccessListener { location -> location?.let { handleLocation(it) } }
-            .addOnFailureListener { Log.i(TAG, "fallback fix also failed") }
+            .addOnSuccessListener { location ->
+                freshFixInFlight = false
+                if (!stopped) location?.let { handleLocation(it) }
+            }
+            .addOnFailureListener {
+                freshFixInFlight = false
+                Log.i(TAG, "fallback fix also failed")
+            }
     }
 
     fun startWatching() {
@@ -135,12 +163,13 @@ class LocationRepository(context: Context) {
      * watchdog — mirrors the TS source's effect body starting these
      * three together after permission is confirmed. */
     fun start(scope: CoroutineScope, onFix: (GpsFix) -> Unit) {
+        stopped = false
         this.onFix = onFix
         requestFreshFix()
         startWatching()
 
         watchdogJob = scope.launch {
-            while (true) {
+            while (!stopped) {
                 delay(4000)
                 val ageSec = if (lastFixTimeMs > 0) (System.currentTimeMillis() - lastFixTimeMs) / 1000.0 else null
                 val isOffline = ageSec == null || ageSec > 14
@@ -155,8 +184,12 @@ class LocationRepository(context: Context) {
     }
 
     fun stop() {
+        stopped = true
         watchdogJob?.cancel()
         watchdogJob = null
+        activeCancelSource?.cancel()
+        activeCancelSource = null
+        freshFixInFlight = false
         if (watching) {
             client.removeLocationUpdates(locationCallback)
             watching = false

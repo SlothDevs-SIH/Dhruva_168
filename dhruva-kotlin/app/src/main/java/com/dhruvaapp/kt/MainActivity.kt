@@ -49,6 +49,8 @@ import com.dhruvaapp.kt.navigation.snapToRoute
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.DriveUpload
 import com.dhruvaapp.kt.tracking.ScreenRecordService
+import com.dhruvaapp.kt.auto.VehicleSpeedHub
+import com.dhruvaapp.kt.tracking.TrackingLifecyclePolicy
 import com.dhruvaapp.kt.tracking.TrackingService
 import com.dhruvaapp.kt.tracking.calculateBearing
 import com.dhruvaapp.kt.tracking.defaultRecordingName
@@ -146,6 +148,9 @@ class MainActivity : AppCompatActivity() {
     private val viewModel: MainViewModel by viewModels()
     private var trackingService: TrackingService? = null
     private var bound = false
+    private var bindingRequested = false
+    private var trackingRequested = false
+    private var observeJob: Job? = null
     private var maplibreMap: MapLibreMap? = null
     private var styleReady = false
     private var hasCenteredCamera = false
@@ -239,12 +244,16 @@ class MainActivity : AppCompatActivity() {
             val binder = service as TrackingService.LocalBinder
             trackingService = binder.getService()
             bound = true
+            trackingService?.setUiVisible(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
             observeState()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
+            observeJob?.cancel()
+            observeJob = null
             trackingService = null
             bound = false
+            bindingRequested = false
         }
     }
 
@@ -1781,14 +1790,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startAndBindTrackingService() {
+        trackingRequested = true
+        bindingRequested = true
         val intent = Intent(this, TrackingService::class.java)
         ContextCompat.startForegroundService(this, intent)
         bindService(intent, connection, Context.BIND_AUTO_CREATE)
     }
 
     private fun observeState() {
-        lifecycleScope.launch {
+        observeJob?.cancel()
+        observeJob = lifecycleScope.launch {
             trackingService?.state?.collect { s ->
+                if (s.trackingStopped) {
+                    if (bound) {
+                        unbindService(connection)
+                        bound = false
+                    }
+                    bindingRequested = false
+                    trackingService = null
+                    return@collect
+                }
                 renderDiagnosticsPanel(s)
                 renderDriverCard(s)
                 renderMapPosition(s)
@@ -1989,6 +2010,15 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         if (::binding.isInitialized) binding.mapView.onStart()
+        roadQueryRunnable?.let {
+            roadQueryHandler.removeCallbacks(it)
+            roadQueryHandler.post(it)
+        }
+        if (trackingRequested && !bound && !bindingRequested) {
+            startAndBindTrackingService()
+        } else {
+            trackingService?.setUiVisible(true)
+        }
     }
 
     override fun onResume() {
@@ -2002,6 +2032,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        roadQueryRunnable?.let { roadQueryHandler.removeCallbacks(it) }
+        if (!isChangingConfigurations) {
+            trackingService?.setUiVisible(false)
+        }
         if (::binding.isInitialized) binding.mapView.onStop()
         super.onStop()
     }
@@ -2018,11 +2052,21 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        roadQueryHandler.removeCallbacksAndMessages(null)
+        searchDebounceHandler.removeCallbacksAndMessages(null)
+        observeJob?.cancel()
+        observeJob = null
         if (::binding.isInitialized) binding.mapView.onDestroy()
         voiceGuidance.shutdown()
         if (bound) {
             unbindService(connection)
             bound = false
+        }
+        bindingRequested = false
+        trackingService = null
+        val carSessionActive = VehicleSpeedHub.state.value.carAppSessionActive
+        if (TrackingLifecyclePolicy.shouldStopOnActivityFinish(isFinishing, isChangingConfigurations, carSessionActive)) {
+            TrackingService.stop(this)
         }
     }
 }
