@@ -1810,16 +1810,18 @@ class MainActivity : AppCompatActivity() {
         val fused = s.fused
         binding.diagnosticsPanel.text = buildString {
             appendLine(getString(R.string.diagnostics_title))
-            appendLine("gpsStatus: ${s.gpsStatus}")
-            appendLine("hasGyroscope: ${s.hasGyroscope}")
-            appendLine("headingDeg: ${s.headingDeg?.let { "%.1f".format(it) }}")
-            appendLine("uncertaintyM: ${s.uncertaintyM?.let { "%.1f".format(it) }}")
-            appendLine("gnssAgeSec: ${s.gnssAgeSec?.let { "%.1f".format(it) }}")
-            appendLine("isInertialOnly: ${s.isInertialOnly}")
+            appendLine("mode: ${s.navigationMode} | src: ${s.activeVelocitySource}")
+            appendLine("gnss: ${s.gpsStatus} | reliable=${s.gnssReliable} | age=${s.gnssAgeSec?.let { "%.1f".format(it) }}s")
+            appendLine("androidAuto: ${s.androidAutoConnectionState} | session=${s.carAppSessionActive}")
+            appendLine("carSpeedPerm: ${s.carSpeedPermissionState} | avail=${s.vehicleSpeedAvailability}")
+            appendLine("rawCarSpeed: ${s.rawVehicleSignedSpeedKmh?.let { "%.1f".format(it) } ?: "—"} km/h | age=${s.vehicleSpeedAgeMs?.let { "${it}ms" } ?: "—"}")
+            appendLine("gnssSpeed: ${s.gnssSpeedKmh?.let { "%.1f".format(it) } ?: "—"} km/h | phoneEst: ${s.phoneEstimatedSpeedKmh?.let { "%.1f".format(it) } ?: "—"} km/h")
+            appendLine("ukfV: ${fused?.v?.let { "%.2f".format(it) } ?: "—"} m/s (${fused?.v?.let { "%.1f".format(it * 3.6) } ?: "—"} km/h) | b=${fused?.b?.let { "%.2f".format(it) } ?: "—"}")
+            appendLine("posUnc: ${s.uncertaintyM?.let { "%.1f".format(it) }}m (ukf=${s.ukfPositionUncertaintyM?.let { "%.1f".format(it) }}m) | hdgUnc: ${s.headingUncertaintyDeg?.let { "%.1f".format(it) }}°")
+            appendLine("heading: ${s.headingDeg?.let { "%.1f".format(it) }}° | gyro=${s.hasGyroscope} | inertial=${s.isInertialOnly}")
+            appendLine("reason: ${s.fallbackReason}${s.vehicleSpeedError?.let { " | err=$it" } ?: ""}")
             appendLine("modelStatus: ${s.modelStatus}")
-            appendLine("modelVelocityKmh: ${s.modelVelocityKmh?.let { "%.1f".format(it) }}")
             appendLine("fusedLatLon: ${s.fusedLatLon?.let { "%.6f, %.6f".format(it.lat, it.lon) }}")
-            appendLine("fused(x,y,v,b): ${fused?.let { "%.1f, %.1f, %.1f, %.1f".format(it.x, it.y, it.v, it.b) }}")
         }
     }
 
@@ -1883,6 +1885,15 @@ class MainActivity : AppCompatActivity() {
             // ("GPS is on but speed is stuck"): say plainly what is happening.
             val left = ((s.testBlackoutEndsAtMs - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
             getString(R.string.gps_test_status, left)
+        } else if (s.navigationMode == com.dhruvaapp.kt.fusion.NavigationMode.VEHICLE_SPEED_ASSISTED) {
+            buildString {
+                append(getString(R.string.gnss_lost_vehicle_speed))
+                s.gnssAgeSec?.let { append(" · ${Math.round(it)}s") }
+                s.uncertaintyM?.let { append(" · ±${Math.round(it)}m") }
+                if (s.hasGyroscope == false) {
+                    append(if (activeRoute != null) " · NO GYRO · road-constrained heading" else " · NO GYRO · heading may be stale")
+                }
+            }
         } else if (s.isInertialOnly) {
             buildString {
                 append(getString(R.string.gnss_lost_inertial))
@@ -1902,8 +1913,9 @@ class MainActivity : AppCompatActivity() {
             val accuracyM = s.uncertaintyM?.toInt() ?: 10
             "${getString(R.string.gnss_live)} · ${if (s.gpsStatus == "live") "±${accuracyM}m" else s.gpsStatus}"
         }
+        val gnssDegraded = s.isInertialOnly || s.navigationMode != com.dhruvaapp.kt.fusion.NavigationMode.GNSS_PRIMARY
         binding.gnssStatusText.setTextColor(
-            ContextCompat.getColor(this, if (s.isInertialOnly || testRunning) R.color.status_warning else R.color.text_muted),
+            ContextCompat.getColor(this, if (gnssDegraded || testRunning) R.color.status_warning else R.color.text_muted),
         )
     }
 

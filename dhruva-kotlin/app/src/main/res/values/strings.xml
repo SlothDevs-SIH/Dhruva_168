@@ -80,7 +80,13 @@
     <string name="calibrate_compass_hint">Compass needs calibration: move away from laptops, speakers or magnets and wave the phone in a figure 8.</string>
     <string name="aligning">Aligning…</string>
     <string name="gnss_lost_inertial">GNSS LOST · inertial only</string>
+    <string name="gnss_lost_vehicle_speed">GNSS LOST · vehicle speed</string>
     <string name="gnss_live">GNSS</string>
+    <string name="car_speed_permission_grant">Enable speed</string>
+    <string name="car_speed_permission_prompt">Allow vehicle speed for offline tracking</string>
+    <string name="car_speed_refresh">Refresh</string>
+    <string name="car_speed_active">Car speed active</string>
+    <string name="car_speed_unavailable">Car speed unavailable</string>
     <string name="recenter">Recenter</string>
     <string name="info">Info</string>
     <string name="hide">Hide</string>

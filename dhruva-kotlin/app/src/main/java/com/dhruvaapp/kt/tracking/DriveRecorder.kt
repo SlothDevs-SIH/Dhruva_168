@@ -24,6 +24,10 @@ internal val DRIVE_CSV_COLUMNS = listOf(
     "compass_err_deg", "mag_acc", "has_gps_course", "heading_trusted",
     // GPS+ML outage speed: this phone's learned model offset
     "model_offset_kmh",
+    // Android Auto vehicle-speed & navigation mode diagnostics
+    "nav_mode", "aa_conn", "aa_session", "car_speed_perm", "car_speed_avail",
+    "raw_car_speed_kmh", "gnss_speed_kmh", "phone_est_speed_kmh",
+    "vel_source", "car_speed_age_ms", "heading_unc_deg", "ukf_pos_unc_m", "fallback_reason",
 )
 
 /** Drift of one blackout: position error at the end over the distance

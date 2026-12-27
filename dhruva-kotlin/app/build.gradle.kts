@@ -126,6 +126,11 @@ dependencies {
     // Location — replaces @react-native-community/geolocation
     implementation("com.google.android.gms:play-services-location:21.3.0")
 
+    // Android Auto (projected) — CarConnection & CarHardwareManager/CarInfo speed.
+    // Deliberately omits app-automotive (Android Automotive OS-specific).
+    implementation("androidx.car.app:app:1.7.0")
+    implementation("androidx.car.app:app-projected:1.7.0")
+
     // Networking — replaces the fetch()-based calls in routing.ts
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 

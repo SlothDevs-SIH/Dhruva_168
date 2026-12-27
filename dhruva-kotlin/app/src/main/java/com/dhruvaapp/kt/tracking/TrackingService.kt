@@ -14,17 +14,20 @@ import android.hardware.display.DisplayManager
 import android.os.Binder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import androidx.core.app.NotificationCompat
-import com.dhruvaapp.kt.fusion.EulerAngles
+import com.dhruvaapp.kt.auto.AndroidAutoConnectionState
+import com.dhruvaapp.kt.auto.CarSpeedPermissionState
+import com.dhruvaapp.kt.auto.VehicleSpeedAvailability
+import com.dhruvaapp.kt.auto.VehicleSpeedHub
 import com.dhruvaapp.kt.fusion.FusionState
-import com.dhruvaapp.kt.fusion.OrientationFilter
-import com.dhruvaapp.kt.fusion.UnscentedFusionFilter
+import com.dhruvaapp.kt.fusion.NavigationMode
 import com.dhruvaapp.kt.fusion.Vector3
+import com.dhruvaapp.kt.fusion.VelocitySource
 import com.dhruvaapp.kt.fusion.azimuthFromRotationMatrix
-import com.dhruvaapp.kt.fusion.verticalYawRateRadS
 import com.dhruvaapp.kt.navigation.LatLon
-import com.dhruvaapp.kt.navigation.routeHeadingNear
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -254,6 +257,9 @@ internal fun outageRadiusM(distanceSinceFixM: Double): Double =
  * match APP_FRESH_FIX_S in ml/pipeline_eval.py. */
 private const val FRESH_GPS_FIX_S = 3.0
 
+private const val DIAG_LOG_TAG = "DhruvaNav"
+private const val DIAG_LOG_INTERVAL_MS = 1000L
+
 /** Displacement-derived course below this speed is position jitter. Must
  * match APP_MIN_COURSE_SPEED_MS in ml/pipeline_eval.py. */
 internal const val MIN_COURSE_SPEED_MS = 1.5
@@ -383,6 +389,24 @@ data class DhruvaFusionState(
     val nextTestBlackoutAtMs: Long = 0L,
     /** Results of finished blackouts this recording, newest last. */
     val blackoutResults: List<String> = emptyList(),
+    // --- Android Auto vehicle speed & dynamic navigation mode diagnostics ---
+    val navigationMode: NavigationMode = NavigationMode.PHONE_INERTIAL_FALLBACK,
+    val gnssReliable: Boolean = false,
+    val androidAutoConnectionState: AndroidAutoConnectionState = AndroidAutoConnectionState.DISCONNECTED,
+    val carAppSessionActive: Boolean = false,
+    val carSpeedPermissionState: CarSpeedPermissionState = CarSpeedPermissionState.UNKNOWN,
+    val vehicleSpeedAvailability: VehicleSpeedAvailability = VehicleSpeedAvailability.UNAVAILABLE,
+    val rawVehicleSpeedKmh: Double? = null,
+    val rawVehicleSignedSpeedKmh: Double? = null,
+    val gnssSpeedKmh: Double? = null,
+    val phoneEstimatedSpeedKmh: Double? = null,
+    val activeVelocitySource: VelocitySource = VelocitySource.INITIALIZED_PRIOR_HOLD,
+    val vehicleSpeedAgeMs: Long? = null,
+    val vehicleSpeedError: String? = null,
+    val headingUncertaintyDeg: Double? = null,
+    val ukfPositionUncertaintyM: Double? = null,
+    val fallbackReason: String = "initializing",
+    val modelOffsetKmh: Double = 0.0,
 )
 
 /**
@@ -436,27 +460,18 @@ class TrackingService : Service(), SensorEventListener {
     private var gyroAvailabilityTimeoutJob: Job? = null
 
     // --- Fusion ---
-    private val orientationFilter = OrientationFilter(TARGET_UPDATE_HZ.toDouble())
-    private val fusionFilter = UnscentedFusionFilter()
+    private val mountedAtMs = System.currentTimeMillis()
+    private val coordinator = NavigationFusionCoordinator(
+        targetUpdateHz = TARGET_UPDATE_HZ,
+        mountedAtMs = mountedAtMs,
+    )
     private var speedModel: SpeedModel? = null
+    private var lastDiagLogMs = 0L
 
-    // --- GPS-derived state (mirrors the TS refs) ---
+    // --- GPS-derived state ---
     private lateinit var locationRepository: LocationRepository
-    private var latestGpsHeadingDeg: Double? = null
-    private var prevGpsFix: Triple<Double, Double, Long>? = null // lat, lon, timeMs
-    private var prevGpsFixAccuracyM: Double? = null
-    private var latestGpsSpeedMs: Double? = null
-    private var lastGpsFixTimeMs = 0L
-    private var hasSeenRealGpsSpeed = false
-    private var latestGpsSpeedIsMeasured = false // latest fix carried a receiver (Doppler) speed
 
-    // --- Position/heading state ---
-    private var compassOffsetDeg = 2.0 // calibrated: brings raw heading directly to true North
-    private var hasGpsCourse = false // a moving-GPS heading has been seen this session
-    private var latestGpsCourseReliable = false // see isGpsCourseReliable
-
-    // Android's own fused orientation (TYPE_ROTATION_VECTOR), preferred over
-    // the raw accel+mag azimuth as the compass reference.
+    // --- Android rotation vector & magnetometer accuracy ---
     private val rotationMatrix = FloatArray(9)
     private var latestRotationVectorHeadingDeg: Double? = null
     private var latestRotationVectorTimeMs = 0L
@@ -478,33 +493,16 @@ class TrackingService : Service(), SensorEventListener {
     private fun readDisplayRotation() {
         displayRotation = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
     }
-    private var fusedHeadingDeg: Double? = null
-    private var originLatLon: LatLon? = null
-    private var targetLatLon: LatLon? = null
-    private var smoothLatLon: LatLon? = null
-    private var wasInertial = false
-    private var lastTickMs: Long? = null
-    private var heldGpsSpeedMs = 0.0 // speed held through an outage (see holdSpeedMs)
-    private val recentGpsSpeeds = RecentSpeedWindow(HOLD_AVERAGE_WINDOW_MS)
-    private var outageStationaryTicks = 0
-    private var outageDistanceM = 0.0 // driven since the last fresh fix
-    private var lastModelPredictionMs: Double? = null // raw model output, logged for retraining
-    private var modelOffsetMs = 0.0 // this phone's model offset (model - GPS), learned while GPS is live
-    private var modelOffsetLearnedS = 0.0 // moving-GPS seconds the offset has been learned over
-    private var lastAccurateFixTimeMs = 0L
-    private var routeHeadingSegmentHint: Int? = null
 
     /** Latest road the UI matched during dead reckoning; consumed by the
      * next tick (set on the main thread, read on the tick thread). */
-    private data class RoadConstraint(val point: LatLon, val bearingDeg: Double, val atMs: Long)
-    @Volatile private var pendingRoadConstraint: RoadConstraint? = null
+    @Volatile private var pendingRoadConstraint: RoadConstraintInput? = null
 
     /** Called by the map screen while dead reckoning on a matched major
      * road (or the active route) running the way the vehicle is heading. */
     fun applyRoadConstraint(point: LatLon, roadBearingDeg: Double) {
-        pendingRoadConstraint = RoadConstraint(point, roadBearingDeg, System.currentTimeMillis())
+        pendingRoadConstraint = RoadConstraintInput(point, roadBearingDeg, System.currentTimeMillis())
     }
-    private val mountedAtMs = System.currentTimeMillis()
     private var gpsNeverFixedTimeoutJob: Job? = null
 
     // --- Drive recorder + simulated GPS blackout test ---
@@ -591,22 +589,6 @@ class TrackingService : Service(), SensorEventListener {
         )
     }
 
-    /** A coarse network fix during dead reckoning: not live GNSS (no speed,
-     * no heading, no marker jump), just a pull toward it weighted by both
-     * accuracies. Replayed on the Katraj tunnel (146 s, 1.9 km): error when
-     * GPS returned 277 m with network fixes ignored, 78 m with this. */
-    private fun applyNetworkFix(fix: GpsFix) {
-        val origin = originLatLon ?: return
-        if (!wasInertial) return // GPS is fresh; nothing to correct
-        val k = networkFixGain(outageRadiusM(outageDistanceM), fix.accuracy)
-        val s = fusionFilter.getState()
-        val (fx, fy) = latLonToLocalXY(fix.lat, fix.lon, origin.lat, origin.lon)
-        fusionFilter.setPosition(s.x + k * (fx - s.x), s.y + k * (fy - s.y))
-        // The estimate is now that much more certain: shrink the radius.
-        val radius = outageRadiusM(outageDistanceM) * sqrt(1 - k)
-        outageDistanceM = max(0.0, (radius - 5.0) / OUTAGE_RADIUS_PER_M)
-    }
-
     /** While recording, a real GNSS gap (tunnel, underpass) is scored the
      * same way as a simulated one when accurate GPS returns. The true path
      * is the straight line across the gap, so the drift % is slightly
@@ -614,8 +596,9 @@ class TrackingService : Service(), SensorEventListener {
     private fun scoreRealOutage(fix: GpsFix) {
         val rec = recorder ?: return
         val before = latestRealFix ?: return
-        val gapMs = fix.timeMs - lastAccurateFixTimeMs
-        if (lastAccurateFixTimeMs == 0L || gapMs < REAL_OUTAGE_SCORE_MS) return
+        val lastAccurate = coordinator.getLastAccurateFixTimeMs()
+        val gapMs = fix.timeMs - lastAccurate
+        if (lastAccurate == 0L || gapMs < REAL_OUTAGE_SCORE_MS) return
         val shown = _state.value.fusedLatLon ?: return
         val errorM = haversineDistanceM(shown.lat, shown.lon, fix.lat, fix.lon)
         val chordM = haversineDistanceM(before.lat, before.lon, fix.lat, fix.lon)
@@ -645,8 +628,8 @@ class TrackingService : Service(), SensorEventListener {
         }
         readDisplayRotation()
         locationRepository = LocationRepository(applicationContext)
-        // The speed model is optional (outage speed is held GPS speed): a
-        // phone that can't load it must still navigate, not crash.
+        VehicleSpeedHub.startConnectionMonitoring(applicationContext)
+        // The speed model is optional: a phone that can't load it must still navigate, not crash.
         speedModel = runCatching { SpeedModel(applicationContext) }
             .onFailure { android.util.Log.e("TrackingService", "speed model failed to load; continuing without it", it) }
             .getOrNull()
@@ -683,10 +666,7 @@ class TrackingService : Service(), SensorEventListener {
     }
 
     fun setManualOrigin(lat: Double, lon: Double) {
-        originLatLon = LatLon(lat, lon)
-        fusionFilter.resetPosition(0.0, 0.0)
-        targetLatLon = LatLon(lat, lon)
-        smoothLatLon = LatLon(lat, lon)
+        coordinator.setManualOrigin(lat, lon)
         _state.value = _state.value.copy(
             uncertaintyM = 50.0, // honest "this is a guess" uncertainty, not GPS-grade precision
             fusedLatLon = LatLon(lat, lon),
@@ -710,7 +690,7 @@ class TrackingService : Service(), SensorEventListener {
         // comment. 15s comfortably clears both nested fresh-fix timeouts.
         gpsNeverFixedTimeoutJob = serviceScope.launch {
             delay(15000)
-            if (originLatLon == null) {
+            if (coordinator.getOriginLatLon() == null) {
                 _state.value = _state.value.copy(gpsNeverFixedTimeout = true)
             }
         }
@@ -734,6 +714,7 @@ class TrackingService : Service(), SensorEventListener {
         sensorManager.unregisterListener(this)
         displayManager?.unregisterDisplayListener(displayListener)
         locationRepository.stop()
+        VehicleSpeedHub.stopConnectionMonitoring()
         speedModel?.close()
     }
 
@@ -825,75 +806,16 @@ class TrackingService : Service(), SensorEventListener {
         } else if (accurate) {
             scoreRealOutage(fix)
         }
-        if (shouldIgnoreCoarseFix(fix.accuracy, lastAccurateFixTimeMs, fix.timeMs)) {
-            applyNetworkFix(fix)
-            return
-        }
+        val accepted = coordinator.onGpsFix(fix)
+        if (!accepted) return
         if (accurate) {
             latestRealFix = LatLon(fix.lat, fix.lon)
-            lastAccurateFixTimeMs = fix.timeMs
         }
-
-        lastGpsFixTimeMs = fix.timeMs
-
-        var effectiveGpsSpeed = fix.speedMs
-        var courseDistM: Double? = null
-        var courseDtSec: Double? = null
-        // A stale (cached) fix is neither a course source itself nor a valid
-        // "previous" point: the jump from it to the first real fix would
-        // read as fast motion in an arbitrary direction.
-        val prev = if (fix.courseUsable) prevGpsFix else null
-        if (prev != null) {
-            val (prevLat, prevLon, prevTimeMs) = prev
-            val dtSec = (fix.timeMs - prevTimeMs) / 1000.0
-            if (dtSec > 0.2 && dtSec < 6.0) {
-                val distM = haversineDistanceM(prevLat, prevLon, fix.lat, fix.lon)
-                courseDistM = distM
-                courseDtSec = dtSec
-                effectiveGpsSpeed = effectiveGpsSpeedMs(fix.speedMs, distM, dtSec, fix.accuracy, prevGpsFixAccuracyM)
-                if (distM > 0.8) {
-                    latestGpsHeadingDeg = calculateBearing(prevLat, prevLon, fix.lat, fix.lon)
-                }
-            }
-        }
-        prevGpsFix = if (fix.courseUsable) Triple(fix.lat, fix.lon, fix.timeMs) else null
-        prevGpsFixAccuracyM = if (fix.courseUsable) fix.accuracy else null
-
-        // Fallback to device-provided heading if displacement didn't update it.
-        fix.headingDeg?.let { heading ->
-            if (heading.isFinite() && heading >= 0) {
-                if (latestGpsHeadingDeg == null || ((effectiveGpsSpeed ?: 0.0) > 0.8)) {
-                    latestGpsHeadingDeg = heading
-                }
-            }
-        }
-
-        latestGpsSpeedMs = effectiveGpsSpeed
-        latestGpsSpeedIsMeasured = fix.speedMs != null
-        latestGpsCourseReliable = isGpsCourseReliable(
-            dopplerSpeedMs = fix.speedMs,
-            hasBearing = fix.headingDeg?.let { it.isFinite() && it >= 0 } == true,
-            displacementM = courseDistM,
-            dtSec = courseDtSec,
-            accuracyM = fix.accuracy,
+        _state.value = _state.value.copy(
+            gpsStatus = "live",
+            fusedLatLon = coordinator.getFusedLatLon() ?: LatLon(fix.lat, fix.lon),
+            gpsNeverFixedTimeout = false,
         )
-
-        _state.value = _state.value.copy(gpsStatus = "live")
-
-        // Live GPS position — moves immediately with every fix, zero lag.
-        targetLatLon = LatLon(fix.lat, fix.lon)
-        smoothLatLon = LatLon(fix.lat, fix.lon)
-        _state.value = _state.value.copy(fusedLatLon = LatLon(fix.lat, fix.lon))
-
-        if (originLatLon == null) {
-            originLatLon = LatLon(fix.lat, fix.lon)
-            fusionFilter.resetPosition(0.0, 0.0)
-            _state.value = _state.value.copy(uncertaintyM = max(fix.accuracy, 3.0))
-            return
-        }
-
-        val (x, y) = latLonToLocalXY(fix.lat, fix.lon, originLatLon!!.lat, originLatLon!!.lon)
-        fusionFilter.updateGpsPosition(x, y, gpsAccuracyToNoiseVariance(fix.accuracy))
     }
 
     // --- The fusion tick loop ---
@@ -904,9 +826,10 @@ class TrackingService : Service(), SensorEventListener {
         val now = System.currentTimeMillis()
         val blackoutEnd = blackoutEndsAtMs
         if (blackoutEnd == 0L) {
-            val gnssAge = if (lastGpsFixTimeMs != 0L) (now - lastGpsFixTimeMs) / 1000.0 else null
+            val lastFix = coordinator.getLastGpsFixTimeMs()
+            val gnssAge = if (lastFix != 0L) (now - lastFix) / 1000.0 else null
             val driving = gnssAge != null && gnssAge < FRESH_GPS_FIX_S &&
-                (latestGpsSpeedMs ?: 0.0) > BLACKOUT_MIN_START_SPEED_MS && latestRealFix != null
+                (coordinator.getLatestGpsSpeedMs() ?: 0.0) > BLACKOUT_MIN_START_SPEED_MS && latestRealFix != null
             // Waits for real driving: a blackout while parked says nothing.
             if (now >= nextBlackoutAtMs && driving) startTestBlackout(now)
         } else if (now > blackoutEnd + BLACKOUT_SCORE_TIMEOUT_MS) {
@@ -933,141 +856,35 @@ class TrackingService : Service(), SensorEventListener {
                 "app_lat" to s.fusedLatLon?.lat, "app_lon" to s.fusedLatLon?.lon,
                 "gnss_age_s" to s.gnssAgeSec, "inertial" to s.isInertialOnly, "blackout" to (blackoutEndsAtMs != 0L),
                 "display_rot" to displayRotation,
-                "model_kmh" to lastModelPredictionMs?.let { it * 3.6 },
-                "model_offset_kmh" to modelOffsetMs * 3.6,
+                "model_kmh" to coordinator.getLastModelPredictionMs()?.let { it * 3.6 },
+                "model_offset_kmh" to s.modelOffsetKmh,
                 "compass_err_deg" to latestCompassErrorDeg, "mag_acc" to magneticAccuracy,
-                "has_gps_course" to hasGpsCourse, "heading_trusted" to s.headingTrusted,
+                "has_gps_course" to coordinator.getHasGpsCourse(), "heading_trusted" to s.headingTrusted,
+                "nav_mode" to s.navigationMode.name,
+                "aa_conn" to s.androidAutoConnectionState.name,
+                "aa_session" to s.carAppSessionActive,
+                "car_speed_perm" to s.carSpeedPermissionState.name,
+                "car_speed_avail" to s.vehicleSpeedAvailability.name,
+                "raw_car_speed_kmh" to s.rawVehicleSpeedKmh,
+                "gnss_speed_kmh" to s.gnssSpeedKmh,
+                "phone_est_speed_kmh" to s.phoneEstimatedSpeedKmh,
+                "vel_source" to s.activeVelocitySource.name,
+                "car_speed_age_ms" to s.vehicleSpeedAgeMs,
+                "heading_unc_deg" to s.headingUncertaintyDeg,
+                "ukf_pos_unc_m" to s.ukfPositionUncertaintyM,
+                "fallback_reason" to s.fallbackReason,
             ),
         )
     }
 
     private fun tickFusion() {
         val now = System.currentTimeMillis()
-        // Clamped: if the coroutine scheduler stalls, an unclamped dt
-        // would integrate one huge position jump. Under-integrating a
-        // stalled interval beats teleporting.
-        val rawDt = lastTickMs?.let { (now - it) / 1000.0 } ?: (UPDATE_INTERVAL_MS / 1000.0)
-        val dt = min(rawDt, 0.5)
-        lastTickMs = now
-
+        val nowElapsed = SystemClock.elapsedRealtime()
         val accel = latestAccel ?: return // no sensor data yet
 
-        // GNSS freshness with debounced hysteresis — 14s threshold
-        // prevents flapping between "GPS on"/"GPS off" across ordinary
-        // 4-8s satellite-geometry/scheduling pauses.
-        val hasEverHadFix = lastGpsFixTimeMs != 0L
-        val gnssAge = if (hasEverHadFix) (now - lastGpsFixTimeMs) / 1000.0 else null
-        val gnssIsLive = gnssAge != null && gnssAge < 14
-
-        val euler: EulerAngles = orientationFilter.update(latestGyro, accel, latestMag, dt)
-        val rawHeading = euler.headingDeg
-        // Prefer the OS rotation-vector heading (steadier in the hand);
-        // fall back to the accel+mag azimuth if the sensor is missing/stale.
-        val rotationVectorHeading = latestRotationVectorHeadingDeg
-            ?.takeIf { now - latestRotationVectorTimeMs < 1000 }
-        val rawCompassHeading = ((rotationVectorHeading ?: rawHeading) - compassOffsetDeg + 360.0) % 360.0
-
-        // Continuously integrate gyro Z into fused heading.
-        val fusedHeading = fusedHeadingDeg
-        if (fusedHeading == null) {
-            fusedHeadingDeg = rawCompassHeading
-        } else {
-            // Rotation about true vertical, not the phone's z axis: z is
-            // only vertical when the phone lies flat, so in an upright car
-            // mount heading stopped following turns during a GPS blackout.
-            val gyroYawDeltaDeg = verticalYawRateRadS(latestGyro, latestGrav) * dt * 180.0 / PI
-            fusedHeadingDeg = (fusedHeading - gyroYawDeltaDeg + 360.0) % 360.0
-        }
-
-        val currentSpeedMs = latestGpsSpeedMs ?: 0.0
-        // Heading pulls use only a fresh fix. gnssIsLive keeps its 14 s
-        // hysteresis for status, but pulling toward the last (stale) GPS
-        // heading for 14 s into a tunnel erased any turn made there
-        // (ml/pipeline_eval.py: median drift 53% -> 37% over 14 windows).
-        val gpsFixIsFresh = gnssAge != null && gnssAge < FRESH_GPS_FIX_S
-        val hasGpsMotion = gpsFixIsFresh && currentSpeedMs > 0.6 && latestGpsCourseReliable
-
-        // "No estimate" is now null (LocationRepository maps !hasSpeed()), so a
-        // receiver-reported speed — including 0 — is a real measurement and is
-        // trusted straight away. Before, only a speed > 0.6 m/s made GPS speed
-        // "trustworthy", so indoors (Doppler honestly 0) the app fell back to
-        // the speed model, whose first prediction after start was ~30 km/h.
-        if (currentSpeedMs > 0.6) {
-            hasSeenRealGpsSpeed = true
-        }
-        val gpsSpeedIsTrustworthy = hasSeenRealGpsSpeed || (gpsFixIsFresh && latestGpsSpeedIsMeasured)
-
-        val gpsHeading = latestGpsHeadingDeg
-        if (hasGpsMotion && gpsHeading != null) {
-            val diff = angleDiffDeg(gpsHeading, fusedHeadingDeg!!)
-            fusedHeadingDeg = (fusedHeadingDeg!! + 0.35 * diff + 360.0) % 360.0
-            hasGpsCourse = true
-        } else if (!hasGpsCourse && !hasGpsMotion &&
-            magneticAccuracy != SensorManager.SENSOR_STATUS_UNRELIABLE
-        ) {
-            // No GPS course yet: the compass is the only absolute direction.
-            // Applied even with no/stale GPS (indoors, before the first fix)
-            // — requiring a fresh fix left the arrow on pure gyro there, and
-            // gyro bias made it slowly rotate on its own. Once a GPS course
-            // exists (driving), this never runs, so blackout accuracy is
-            // unaffected.
-            // Compass only until the first GPS course: inside a car it is
-            // badly distorted (IO-VNBD: ~163 deg +/- 56 deg off the real
-            // course), so pulling toward it at every red light corrupted a
-            // good GPS-derived heading (ml/drift_benchmark.py, 341 test
-            // blackouts: p90 drift 83% -> 71%).
-            val diff = angleDiffDeg(rawCompassHeading, fusedHeadingDeg!!)
-            if (abs(diff) > 2) {
-                fusedHeadingDeg = (fusedHeadingDeg!! + 0.08 * diff + 360.0) % 360.0
-            }
-        }
-        // GPS off: fusedHeadingDeg continues integrating gyro Z as-is,
-        // pulled toward the matched road's direction when there is one.
-        val roadConstraint = pendingRoadConstraint?.takeIf { !gpsFixIsFresh && now - it.atMs < 500 }
-        pendingRoadConstraint = null
-        if (roadConstraint != null) {
-            val target = roadAlignedHeadingDeg(fusedHeadingDeg!!, roadConstraint.bearingDeg)
-            fusedHeadingDeg = (fusedHeadingDeg!! + ROAD_HEADING_GAIN * angleDiffDeg(target, fusedHeadingDeg!!) + 360.0) % 360.0
-        }
-
-        var currentHeadingDeg = fusedHeadingDeg!!
-
-        val origin = originLatLon
-        if (origin == null) {
-            // Waiting for first GPS fix — hold clean initial uncertainty
-            // rather than dead-reckon into an imaginary frame.
-            _state.value = _state.value.copy(
-                headingDeg = currentHeadingDeg,
-                uncertaintyM = 5.0,
-                compassNeedsCalibration = magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW,
-                headingTrusted = isHeadingTrusted(hasGpsCourse, magneticAccuracy, latestCompassErrorDeg),
-            )
-            return
-        }
-
-        // Tier 3 gyro-less fallback: with no gyroscope, fusedHeadingDeg
-        // above never actually integrated yaw (gyroYawDeltaDeg is always
-        // 0 from an all-zero reading) — silently frozen at whatever GPS
-        // course-over-ground last set it. Substitute the active route's
-        // own bearing during a blackout instead of dead-reckoning on a
-        // stale heading; hold frozen (never hallucinate) with no route.
-        val route = activeRoutePolyline
-        if (hasGyroscope == false && !gnssIsLive && route != null) {
-            val priorState = fusionFilter.getState()
-            val priorLatLon = localXYToLatLon(priorState.x, priorState.y, origin.lat, origin.lon)
-            val routeHeading = routeHeadingNear(priorLatLon, route, 35.0, routeHeadingSegmentHint)
-            if (routeHeading != null) {
-                routeHeadingSegmentHint = routeHeading.segmentIndex
-                currentHeadingDeg = routeHeading.headingDeg
-                fusedHeadingDeg = routeHeading.headingDeg
-            }
-        }
-        val headingRad = currentHeadingDeg * PI / 180.0
-
-        // Push a sample into the speed model's rolling window.
         val model = speedModel
         val grav = latestGrav
-        if (model != null && grav != null) {
+        if (coordinator.getOriginLatLon() != null && model != null && grav != null) {
             model.pushSample(
                 SpeedModelSample(
                     accelX = accel.x, accelY = accel.y, accelZ = accel.z,
@@ -1076,160 +893,76 @@ class TrackingService : Service(), SensorEventListener {
                 ),
             )
         }
-
-        // Single unified stationary determination, applied once before
-        // predict() — downstream branches reuse this same flag rather
-        // than recomputing/reapplying their own zero-velocity update,
-        // which would double-count the same observation and over-shrink
-        // covariance (the 2026-09-07 crash's failure class).
         val modelIndicatesStationary = model?.isLikelyStationary() ?: true
-        outageStationaryTicks = if (modelIndicatesStationary) outageStationaryTicks + 1 else 0
-        if (gpsFixIsFresh && gpsSpeedIsTrustworthy) {
-            recentGpsSpeeds.add(now, currentSpeedMs)
-            heldGpsSpeedMs = holdSpeedMs(currentSpeedMs, recentGpsSpeeds.mean(now) ?: currentSpeedMs)
-        }
-        val isStationaryNow = if (gnssIsLive) {
-            if (gpsSpeedIsTrustworthy) currentSpeedMs < 0.25 else modelIndicatesStationary
-        } else {
-            outageStationaryTicks >= OUTAGE_STOP_CONFIRM_TICKS
-        }
-        if (isStationaryNow) {
-            fusionFilter.updateVelocityObservation(0.0, if (gnssIsLive) 0.3 else 1.0)
-        }
-        fusionFilter.predict(headingRad, dt)
+        val modelPredictionMs = if (coordinator.getOriginLatLon() != null) model?.predictVelocityMs() else null
+        val roadConstraint = pendingRoadConstraint
+        pendingRoadConstraint = null
+        val carSnapshot = VehicleSpeedHub.snapshotAt(nowElapsed)
 
-        if (gnssIsLive) {
-            val isStationary = isStationaryNow
-            val modelPredictionMs = model?.predictVelocityMs()
-            lastModelPredictionMs = modelPredictionMs
-            // Learn the model's per-phone offset against real GPS speed while
-            // moving (a stopped window short-circuits the model to 0).
-            if (modelPredictionMs != null && gpsFixIsFresh && gpsSpeedIsTrustworthy && currentSpeedMs > 2.0) {
-                modelOffsetMs = updatedModelOffsetMs(modelOffsetMs, modelPredictionMs, currentSpeedMs, dt)
-                modelOffsetLearnedS += dt
-            }
-            val modelFallbackMs = modelPredictionMs ?: 0.0
-            val effectiveSpeedMs = if (isStationary) {
-                0.0
-            } else if (gpsSpeedIsTrustworthy) {
-                currentSpeedMs
-            } else {
-                max(currentSpeedMs, modelFallbackMs)
-            }
-            val statusText = if (isStationary) "stationary (0 km/h)" else "GPS live (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h)"
-            _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
-
-            if (!isStationary) {
-                fusionFilter.updateVelocityObservation(effectiveSpeedMs, 0.8)
-                // Bias calibration (see UnscentedFusionFilter's doc
-                // comment): with v now pinned above, this attributes most
-                // of the residual to the bias state instead.
-                if (modelPredictionMs != null && modelPredictionMs > 0) {
-                    fusionFilter.updateModelVelocityObservation(modelPredictionMs, SPEED_MODEL_MEASUREMENT_NOISE)
-                }
-            }
-        } else {
-            // Dead reckoning (GPS off): hold the last GPS speed, zero only
-            // on a confirmed stop — see outageSpeedMs for why not the model.
-            // The model still runs so its output is logged for retraining.
-            // ML fusion: half the held GPS speed, half the mount-augmented
-            // model's speed with this phone's offset removed (see
-            // MODEL_BLEND_SHARE for the evidence).
-            lastModelPredictionMs = model?.predictVelocityMs()
-            val stopped = isStationaryNow
-            val effectiveSpeedMs = blendedOutageSpeedMs(
-                heldGpsSpeedMs, lastModelPredictionMs, modelOffsetMs, outageStationaryTicks, modelOffsetLearnedS,
-            )
-            val source = if (modelOffsetLearnedS >= MODEL_OFFSET_MIN_LEARNED_S) "GPS+ML" else "held"
-            val statusText = if (stopped) "dead-reckoning stationary" else "dead-reckoning (${"%.1f".format(effectiveSpeedMs * 3.6)} km/h, $source)"
-            _state.value = _state.value.copy(modelStatus = statusText, modelVelocityKmh = effectiveSpeedMs * 3.6)
-            if (!stopped) {
-                fusionFilter.updateVelocityObservation(effectiveSpeedMs, 0.8)
-            }
-            // Stopped: the pre-predict zero-velocity update covered it.
-        }
-
-        var fusionState = fusionFilter.getState()
-        if (roadConstraint != null && wasInertial) {
-            // Sideways correction: the matched point is the dead-reckoned
-            // position projected onto the road, so this closes cross-track
-            // error and leaves along-track progress alone.
-            val (rx, ry) = latLonToLocalXY(roadConstraint.point.lat, roadConstraint.point.lon, origin.lat, origin.lon)
-            crossTrackOffsetM(rx - fusionState.x, ry - fusionState.y, roadConstraint.bearingDeg)?.let { (cx, cy) ->
-                fusionFilter.setPosition(fusionState.x + ROAD_POSITION_GAIN * cx, fusionState.y + ROAD_POSITION_GAIN * cy)
-                fusionState = fusionFilter.getState()
-            }
-        }
-
-        outageDistanceM = if (gpsFixIsFresh) 0.0 else outageDistanceM + fusionState.v * dt
-        val stableRadius = if (gpsFixIsFresh) 5.0 else outageRadiusM(outageDistanceM)
-
-        val uptimeSec = (now - mountedAtMs) / 1000.0
-        val inertialOnly = gnssAge?.let { it > 14 } ?: (uptimeSec > 12)
-
-        _state.value = _state.value.copy(
-            headingDeg = currentHeadingDeg,
-            fused = fusionState,
-            uncertaintyM = stableRadius,
-            gnssAgeSec = gnssAge,
-            isInertialOnly = inertialOnly,
-            compassNeedsCalibration = magneticAccuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW,
-            headingTrusted = isHeadingTrusted(hasGpsCourse, magneticAccuracy, latestCompassErrorDeg),
+        val out = coordinator.tick(
+            FusionTickInput(
+                nowMs = now,
+                nowElapsedMs = nowElapsed,
+                accel = accel,
+                gyro = latestGyro,
+                mag = latestMag,
+                grav = grav,
+                rotationVectorHeadingDeg = latestRotationVectorHeadingDeg,
+                rotationVectorTimeMs = latestRotationVectorTimeMs,
+                compassErrorDeg = latestCompassErrorDeg,
+                magneticAccuracy = magneticAccuracy,
+                hasGyroscope = hasGyroscope,
+                modelIndicatesStationary = modelIndicatesStationary,
+                modelPredictionMs = modelPredictionMs,
+                activeRoutePolyline = activeRoutePolyline,
+                roadConstraint = roadConstraint,
+                vehicleSpeedSnapshot = carSnapshot,
+            ),
         )
 
-        // GPS <-> dead-reckoning hand-over, as soon as the fix goes stale
-        // (FRESH_GPS_FIX_S), not after the 14 s "GNSS lost" status delay:
-        // for those 14 s the marker used to sit frozen on the last fix
-        // (~200 m behind at 50 km/h), and dead reckoning then restarted
-        // from there. Re-anchor at the filter's own estimate instead, which
-        // has kept moving since the last fix.
-        if (!gpsFixIsFresh && !wasInertial) {
-            originLatLon?.let { o ->
-                val here = localXYToLatLon(fusionState.x, fusionState.y, o.lat, o.lon)
-                if (here.lat.isFinite() && here.lon.isFinite()) {
-                    originLatLon = here
-                    fusionFilter.setPosition(0.0, 0.0) // keeps the speed
-                    fusionState = fusionFilter.getState()
-                }
-            }
-            wasInertial = true
-        } else if (gpsFixIsFresh && wasInertial) {
-            wasInertial = false
-        }
+        _state.value = _state.value.copy(
+            fused = out.fused,
+            headingDeg = out.headingDeg,
+            headingUncertaintyDeg = out.headingUncertaintyDeg,
+            uncertaintyM = out.uncertaintyM,
+            ukfPositionUncertaintyM = out.ukfPositionUncertaintyM,
+            gnssAgeSec = out.gnssAgeSec,
+            gnssReliable = out.gnssReliable,
+            isInertialOnly = out.isInertialOnly,
+            modelStatus = out.modelStatus,
+            modelVelocityKmh = out.modelVelocityKmh,
+            fusedLatLon = out.fusedLatLon ?: _state.value.fusedLatLon,
+            compassNeedsCalibration = out.compassNeedsCalibration,
+            headingTrusted = out.headingTrusted,
+            navigationMode = out.navigationMode,
+            androidAutoConnectionState = out.androidAutoConnectionState,
+            carAppSessionActive = out.carAppSessionActive,
+            carSpeedPermissionState = out.carSpeedPermissionState,
+            vehicleSpeedAvailability = out.vehicleSpeedAvailability,
+            rawVehicleSpeedKmh = out.rawVehicleSpeedKmh,
+            rawVehicleSignedSpeedKmh = out.rawVehicleSignedSpeedKmh,
+            gnssSpeedKmh = out.gnssSpeedKmh,
+            phoneEstimatedSpeedKmh = out.phoneEstimatedSpeedKmh,
+            activeVelocitySource = out.activeVelocitySource,
+            vehicleSpeedAgeMs = out.vehicleSpeedAgeMs,
+            vehicleSpeedError = out.vehicleSpeedError,
+            fallbackReason = out.fallbackReason,
+            modelOffsetKmh = out.modelOffsetKmh,
+        )
 
-        val anchoredOrigin = originLatLon ?: return
-        if (gpsFixIsFresh && targetLatLon != null) {
-            // GPS live: direct 1:1 sync with the fix, zero lag.
-            smoothLatLon = targetLatLon
-            _state.value = _state.value.copy(fusedLatLon = targetLatLon)
-        } else {
-            // GPS off: suppress drift while stationary during the outage.
-            val isStationaryDeadReckon = fusionState.v < 0.25
-            if (isStationaryDeadReckon && smoothLatLon != null) {
-                _state.value = _state.value.copy(fusedLatLon = smoothLatLon)
-                return
-            }
-
-            val projected = localXYToLatLon(fusionState.x, fusionState.y, anchoredOrigin.lat, anchoredOrigin.lon)
-            val valid = projected.lat.isFinite() && projected.lon.isFinite() &&
-                abs(projected.lat) <= 90 && abs(projected.lon) <= 180
-            if (valid) {
-                val currentSmooth = smoothLatLon
-                smoothLatLon = if (currentSmooth == null) {
-                    projected
-                } else {
-                    val alpha = 0.80
-                    LatLon(
-                        lat = currentSmooth.lat + alpha * (projected.lat - currentSmooth.lat),
-                        lon = currentSmooth.lon + alpha * (projected.lon - currentSmooth.lon),
-                    )
-                }
-                _state.value = _state.value.copy(fusedLatLon = smoothLatLon)
-            } else if (smoothLatLon != null) {
-                // Defense in depth: never let the marker disappear if
-                // projected coordinates ever drift out of [-90,90]/[-180,180].
-                _state.value = _state.value.copy(fusedLatLon = smoothLatLon)
-            }
+        if (out.modeChangedFrom != null || now - lastDiagLogMs >= DIAG_LOG_INTERVAL_MS) {
+            lastDiagLogMs = now
+            val transition = out.modeChangedFrom?.let { " [${it.name} -> ${out.navigationMode.name}]" } ?: ""
+            Log.d(
+                DIAG_LOG_TAG,
+                "mode=${out.navigationMode}$transition gnssReliable=${out.gnssReliable} aa=${out.androidAutoConnectionState} " +
+                    "carAvail=${out.vehicleSpeedAvailability} carSpeed=${out.rawVehicleSpeedKmh?.let { "%.1f".format(it) }}km/h " +
+                    "carAge=${out.vehicleSpeedAgeMs}ms gnssSpeed=${out.gnssSpeedKmh?.let { "%.1f".format(it) }}km/h " +
+                    "phoneSpeed=${out.phoneEstimatedSpeedKmh?.let { "%.1f".format(it) }}km/h " +
+                    "ukfV=${out.fused?.v?.let { "%.2f".format(it) }}m/s src=${out.activeVelocitySource} " +
+                    "posUnc=${out.uncertaintyM?.let { "%.1f".format(it) }}m hdgUnc=${out.headingUncertaintyDeg?.let { "%.1f".format(it) }}deg " +
+                    "reason=${out.fallbackReason}",
+            )
         }
     }
 
