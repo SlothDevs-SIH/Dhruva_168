@@ -49,6 +49,8 @@ import com.dhruvaapp.kt.navigation.snapToRoute
 import com.dhruvaapp.kt.tracking.DhruvaFusionState
 import com.dhruvaapp.kt.tracking.DriveUpload
 import com.dhruvaapp.kt.tracking.ScreenRecordService
+import com.dhruvaapp.kt.auto.CarNavigationHub
+import com.dhruvaapp.kt.auto.CarNavigationMapper
 import com.dhruvaapp.kt.auto.VehicleSpeedHub
 import com.dhruvaapp.kt.tracking.TrackingLifecyclePolicy
 import com.dhruvaapp.kt.tracking.TrackingService
@@ -1187,6 +1189,7 @@ class MainActivity : AppCompatActivity() {
         wasSnappedToRoute = false
         hmmMapMatcher.reset() // switching to route-snapping; free-roam trellis is now stale
         trackingService?.activeRoutePolyline = route.coordinates
+        CarNavigationHub.setActiveRoute(route)
         voiceGuidance.startRoute(route.steps, route.destination.name)
         drawRoute(route)
         drawDestinationPin(route.destination)
@@ -1269,6 +1272,7 @@ class MainActivity : AppCompatActivity() {
         wasSnappedToRoute = false
         hmmMapMatcher.reset() // returning to free-roam HMM matching with a clean trellis
         trackingService?.activeRoutePolyline = null
+        CarNavigationHub.setActiveRoute(null)
         voiceGuidance.stopRoute()
         binding.routeSheet.visibility = android.view.View.GONE
         navigationBackCallback.isEnabled = false
@@ -1339,6 +1343,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         drawer.languageRow.setOnClickListener { showLanguagePicker() }
+
+        // Also sync route starts/stops triggered from the Android Auto car screen.
+        lifecycleScope.launch {
+            CarNavigationHub.activeRoute.collect { hubRoute ->
+                if (hubRoute === activeRoute) return@collect
+                if (hubRoute == null) {
+                    if (activeRoute != null) {
+                        stopActiveNavigation()
+                        setSearchTextSilently("")
+                    }
+                } else {
+                    hideRoutePreviewUi()
+                    previewRoutes.clear()
+                    activeRoute = hubRoute
+                    lastRouteSegmentHint = null
+                    wasSnappedToRoute = false
+                    hmmMapMatcher.reset()
+                    trackingService?.activeRoutePolyline = hubRoute.coordinates
+                    voiceGuidance.startRoute(hubRoute.steps, hubRoute.destination.name)
+                    drawRoute(hubRoute)
+                    drawDestinationPin(hubRoute.destination)
+                    showRouteSheet(hubRoute)
+                    recenterOnUser()
+                }
+            }
+        }
 
         lifecycleScope.launch {
             var lastAppliedLanguage: String? = null
@@ -1717,12 +1747,14 @@ class MainActivity : AppCompatActivity() {
         )
 
         style.addSource(GeoJsonSource(POSITION_SOURCE_ID))
-        // Translucent cyan halo underneath the actual indicator
+        // Blue circle underneath the white location triangle
         style.addLayer(
             CircleLayer(POSITION_HALO_LAYER_ID, POSITION_SOURCE_ID).withProperties(
                 PropertyFactory.circleRadius(POSITION_DOT_RADIUS * 2.5f),
-                PropertyFactory.circleColor("#00D9FF"), // Cyan
-                PropertyFactory.circleOpacity(0.3f), // Translucent
+                PropertyFactory.circleColor("#1A73E8"), // Blue
+                PropertyFactory.circleOpacity(1.0f),
+                PropertyFactory.circleStrokeColor("#FFFFFF"),
+                PropertyFactory.circleStrokeWidth(2f),
             ),
         )
         // User Location Indicator: Isosceles Triangle, rotated to true heading.
@@ -1963,6 +1995,8 @@ class MainActivity : AppCompatActivity() {
                 binding.navManeuverDistance.text = guidance.distanceText
                 binding.navManeuverInstruction.text = guidance.instruction
                 binding.routeInstruction.text = "${guidance.distanceText} · ${guidance.instruction}"
+                val remSec = CarNavigationMapper.estimateRemainingDurationSec(route, distToDestM)
+                CarNavigationHub.updateGuidance(guidance, distToDestM, remSec)
             }
         }
 
@@ -2009,6 +2043,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        CarNavigationHub.setPhoneUiVisible(true)
         if (::binding.isInitialized) binding.mapView.onStart()
         roadQueryRunnable?.let {
             roadQueryHandler.removeCallbacks(it)
@@ -2034,6 +2069,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         roadQueryRunnable?.let { roadQueryHandler.removeCallbacks(it) }
         if (!isChangingConfigurations) {
+            CarNavigationHub.setPhoneUiVisible(false)
             trackingService?.setUiVisible(false)
         }
         if (::binding.isInitialized) binding.mapView.onStop()

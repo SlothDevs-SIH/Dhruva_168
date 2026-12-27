@@ -4,13 +4,8 @@
     android:viewportWidth="36"
     android:viewportHeight="48">
     
-    <!-- Pulsing Glow/Shadow base layer (semi-transparent) -->
+    <!-- Sharp White Triangle (Solid) -->
     <path
-        android:fillColor="#4000D9FF"
-        android:pathData="M 18,2 L 34,42 L 18,36 L 2,42 Z" />
-
-    <!-- Sharp Cyan Triangle (Solid) -->
-    <path
-        android:fillColor="#06b6d4"
+        android:fillColor="#FFFFFF"
         android:pathData="M 18,4 L 32,40 L 18,34 L 4,40 Z" />
 </vector>

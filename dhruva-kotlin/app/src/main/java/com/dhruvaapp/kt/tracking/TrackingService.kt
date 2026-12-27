@@ -21,6 +21,7 @@ import android.view.Display
 import androidx.core.app.NotificationCompat
 import com.dhruvaapp.kt.R
 import com.dhruvaapp.kt.auto.AndroidAutoConnectionState
+import com.dhruvaapp.kt.auto.CarNavigationHub
 import com.dhruvaapp.kt.auto.CarSpeedPermissionState
 import com.dhruvaapp.kt.auto.VehicleSpeedAvailability
 import com.dhruvaapp.kt.auto.VehicleSpeedHub
@@ -737,6 +738,7 @@ class TrackingService : Service(), SensorEventListener {
     private fun stopSelfAndHardware() {
         stopTracking()
         _state.value = _state.value.copy(trackingStopped = true, gpsStatus = "stopped")
+        CarNavigationHub.updateFusionState(_state.value)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -753,6 +755,7 @@ class TrackingService : Service(), SensorEventListener {
             fusedLatLon = LatLon(lat, lon),
             gpsNeverFixedTimeout = false,
         )
+        CarNavigationHub.updateFusionState(_state.value)
     }
 
     private fun startTracking() {
@@ -778,6 +781,16 @@ class TrackingService : Service(), SensorEventListener {
 
         locationRepository.start(serviceScope) { fix -> handleGpsFix(fix) }
         _state.value = _state.value.copy(gpsStatus = "waiting for fix…")
+
+        // Keep activeRoutePolyline synced with routes started/stopped from Android Auto.
+        serviceScope.launch {
+            CarNavigationHub.activeRoute.collect { route ->
+                activeRoutePolyline = route?.coordinates
+                if (route == null && !uiVisible && !hardwareStopped) {
+                    scheduleIdleStopIfNeeded()
+                }
+            }
+        }
 
         // When a projected Android Auto session ends while the phone UI is hidden,
         // re-evaluate whether background tracking still has any reason to stay alive.
@@ -918,6 +931,7 @@ class TrackingService : Service(), SensorEventListener {
             fusedLatLon = coordinator.getFusedLatLon() ?: LatLon(fix.lat, fix.lon),
             gpsNeverFixedTimeout = false,
         )
+        CarNavigationHub.updateFusionState(_state.value)
     }
 
     // --- The fusion tick loop ---
@@ -1051,6 +1065,7 @@ class TrackingService : Service(), SensorEventListener {
             fallbackReason = out.fallbackReason,
             modelOffsetKmh = out.modelOffsetKmh,
         )
+        CarNavigationHub.updateFusionState(_state.value)
 
         if (out.modeChangedFrom != null || now - lastDiagLogMs >= DIAG_LOG_INTERVAL_MS) {
             lastDiagLogMs = now
